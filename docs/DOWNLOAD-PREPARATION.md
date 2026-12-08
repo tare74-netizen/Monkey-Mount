@@ -9,7 +9,7 @@ This is staging only, not a release approval. Keep the repository private. Do no
 - With a compatible Go toolchain, the root build-all.sh completed, including the three default server targets and the console release build.
 - Console build ID: `20261208T180912Z-947ac1666d4c`.
 - Console build success marker: MONKEY_KRAKEN_HOME_UNINSTALL_BUILD_OK.
-- On 2026-12-08 the maintainer reported that the newly built GitHub ELF works as before on the physical console. This is a general functional observation, not an exhaustive regression test. No new GTK desktop build or host runtime validation is claimed. Exact artifact hashes have not yet been reported.
+- On 2026-12-08 the maintainer reported that the newly built GitHub ELF works as before on the physical console. This is a general functional observation, not an exhaustive regression test. The maintainer subsequently built the optional GTK desktop target and successfully staged all five executable targets, the PS5 ZIP, the private source-review archive and build provenance. On 2026-12-08 the maintainer reported all eight staged file checksum checks passed (including the GTK archive). Exact SHA-256 values and host runtime validation remain outstanding.
 
 ## Stage the existing build without changing the source checkout
 
@@ -21,7 +21,7 @@ git show FETCH_HEAD:scripts/stage-rc2-downloads.py > /tmp/monkey-stage-rc2.py
 python3 /tmp/monkey-stage-rc2.py --root "$PWD" --build-id 20261208T180912Z-947ac1666d4c
 ```
 
-The Python helper checks the original source manifest, the expected build ID, the console ELF hash sidecar and the server Go target metadata. It stages private copies, usage notes, existing notices, build provenance, a checkout source-review archive and a SHA-256 inventory in `build/rc2-downloads-private/`. It refuses to overwrite an existing staging directory. The helper is newly prepared and must be run on the maintainer's actual build outputs before it can be considered validated.
+The Python helper checks the original source manifest, the expected build ID, the console ELF hash sidecar and the server Go target metadata. It stages private copies, usage notes, existing notices, build provenance, a checkout source-review archive and a SHA-256 inventory in `build/rc2-downloads-private/`. It refuses to overwrite an existing staging directory. The helper was run successfully on the maintainer's actual build outputs, including --include-gtk; all eight staged file checksums passed. This validates staging, not distribution approval.
 
 Planned assets:
 
