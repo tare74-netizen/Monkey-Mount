@@ -13,7 +13,7 @@ Independent homebrew content manager for PlayStation 5 (PS5), integrating Banana
 
 ## Validation
 
-**Compatibility scope:** Tested with PS5 titles and homebrew only. PS4 PKG/FPKG compatibility has not been tested and is not guaranteed.
+**Compatibility scope:** PS5 titles and homebrew: tested. PS4 titles and homebrew: not tested.
 
 The maintainer successfully built the source-review checkout and reported that the console ELF works as before on physical hardware (firmware 13.60). All four host targets built successfully; their complete runtime validation remains open. This is a release candidate, not universal compatibility certification.
 
