@@ -1,10 +1,24 @@
-# Monkey Mount — SourceGuard
+<p align="center">
+  <img src="MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-mascot.webp" width="260" alt="Monkey Mount mascot holding a disc">
+</p>
 
-**Monkey Incorporate · v4.4 RC2 · Release candidate**
+# Monkey Mount — PS5 Homebrew
 
-Monkey Mount is an independent homebrew research project for managing local and network-hosted content through a unified library. It brings together Banana Drive, Banana Network and SourceGuard on top of existing open-source runtime foundations.
+**Monkey Incorporate · v4.4 RC3.1 · Release candidate (private review)**
 
-> **Private release preparation:** This repository is being assembled for public review. Source and binary distribution are not yet approved. The current build is a release candidate, not a stable release.
+Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
+
+## Supported platforms
+
+- **Console:** PS5 with a compatible homebrew environment and ELF loader. Tested on firmware 13.60; other firmware versions are not certified by this release.
+- **Host:** Monkey Network Server 1.2.0 for Windows x64, Linux x64 and Linux ARM64, with an optional Linux x64 GTK3 desktop application.
+- **Connectivity:** Local storage, USB storage and a trusted private LAN. Network-hosted content requires the host server; local storage does not.
+
+> **Release candidate:** RC3.1 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
+
+## Downloads
+
+The selected candidate is RC3.1. Its private release draft contains 19 uploaded files, including the maintainer-tested ELF, four unchanged Network Server 1.2.0 packages, a source-review archive, provenance and license notices. RC2 remains a separate historical private draft. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and outstanding distribution checks.
 
 ## Features
 
@@ -21,24 +35,46 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 ## Development and validation
 
-The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+The maintainer selected RC3.1 after reporting successful RC3 operation and approving the compact RC3.1 interface on physical hardware. RC3.1 groups matching verified title IDs into one library entry, displays the verified active source, retains source-specific settings and presents compact controls and network status. This is a maintainer report, not a complete regression certification.
+
+**Compatibility scope:**
+
+- PS5 titles and homebrew: tested.
+- PS4 titles and homebrew: not tested.
+- Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
+- LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
+- Banana Network: Dump Forge ZSTD-MAX22 (compression level 22), tested and recommended. Aim for equivalent or better compression efficiency with a compatible packed format; alternative profiles and network LZ4 launch are not validated. Higher compression ratios reduce the amount of data transferred over the network and can improve effective read throughput because decompression takes place on the console. Actual performance also depends on decompression speed, access patterns and network latency.
+- FF/PFSC disk-image support (LVD): not included in this release.
+
+These observations do not guarantee compatibility with every title or package.
+
+The earlier RC2 release candidate was **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+
+A subsequent clean review checkout build completed with identifier `20261208T180912Z-947ac1666d4c` after verified retrieval of all six inherited inputs. The maintainer subsequently reported that this newly built ELF works as before on the physical console. Comprehensive regression testing remains open.
 
 Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
+
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
+
+A related independent project worth testing is [tom-ps5-usbnet by wujiezero](https://store.brewology.com/ps5/tom-ps5-usbnet/), an experimental user-space driver for Realtek 2.5/5/10GbE USB Ethernet adapters. Banana Network uses standard TCP/IP sockets and has no fixed 1 Gbit/s link-speed cap in its connection code.
+
+Any faster network path accessible to both Monkey Mount and the AMPR streaming runtime may improve performance without link-speed-specific changes. The separate user-space lwIP stack may require integration; interoperability has not been tested.
+
+I do not currently have access to suitable high-speed USB Ethernet hardware to test this setup myself. Community testing and feedback are welcome.
 
 ## Documentation
 
 - [Installation and usage](docs/USAGE.md)
-- [Build instructions](docs/BUILD.md)
+- [Build instructions and existing build scripts](docs/BUILD.md)
 - [Architecture and project history](docs/ARCHITECTURE.md)
 - [Credits and licensing](docs/CREDITS.md)
 - [Release notes and known limitations](docs/RELEASE-NOTES.md)
-
-Documentation is being assembled alongside the source and distribution review. No executable downloads are available from this repository yet.
+- [Network server instructions](docs/SERVER.md)
 
 ## Safety and independence
 
 Use only software and content you are legally entitled to use. Back up important data before testing. The experimental management service and network protocol are intended for trusted private networks and must not be exposed to the public internet.
 
-Monkey Mount is independent and is not affiliated with or endorsed by platform manufacturers or upstream developers. Upstream projects retain their copyright and license terms. Monkey-authored additions are designated GPL-3.0-or-later; component-specific notices and corresponding source obligations must be verified before distribution.
+Monkey Mount is independent and is not affiliated with or endorsed by platform manufacturers or upstream developers. Upstream projects retain their copyright and license terms. Monkey-authored additions are designated GPL-3.0-or-later. See the credits and licensing documentation for component-specific terms.
 
 Development includes AI-assisted coding, debugging and documentation, with project direction, integration and physical hardware testing led by Monkey Incorporate.

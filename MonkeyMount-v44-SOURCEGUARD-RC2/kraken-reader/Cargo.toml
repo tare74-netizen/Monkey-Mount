@@ -1,0 +1,11 @@
+[package]
+name = "mvd-kraken-reader"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+kraken-mount-pkg = { path = "../vendor/kraken-mount/crates/kraken-mount-pkg" }
