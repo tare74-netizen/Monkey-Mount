@@ -1,0 +1,44 @@
+# Monkey Mount — SourceGuard
+
+**Monkey Incorporate · v4.4 RC2 · Release candidate**
+
+Monkey Mount is an independent homebrew research project for managing local and network-hosted content through a unified library. It brings together Banana Drive, Banana Network and SourceGuard on top of existing open-source runtime foundations.
+
+> **Private release preparation:** This repository is being assembled for public review. Source and binary distribution are not yet approved. The current build is a release candidate, not a stable release.
+
+## Features
+
+| Component | Purpose |
+| --- | --- |
+| Banana Drive | Manages supported package containers, extracted directories and ZSTD/LZ4-packed content on internal and USB storage. |
+| Banana Network | Provides on-demand access to prepared ZSTD content hosted on a trusted local network. |
+| BananaPipe (BNP2) | Custom read-only host-content protocol and corresponding server implementation. |
+| SourceGuard | Identifies storage sources, tracks Home registration ownership and provides guarded source switching. |
+| NativeGuard | Protects native installations by pausing applicable runtime activity when a native title is active. |
+| Storage Inspector | Read-only inspection of storage and potentially unregistered content. |
+
+SourceGuard keeps source-specific compatibility profiles and distinguishes verified registrations from unknown or protected installations. The project is designed to preserve original content and saved data; experimental system operations still require backups and careful testing.
+
+## Development and validation
+
+The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+
+Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
+
+## Documentation
+
+- [Installation and usage](docs/USAGE.md)
+- [Build instructions](docs/BUILD.md)
+- [Architecture and project history](docs/ARCHITECTURE.md)
+- [Credits and licensing](docs/CREDITS.md)
+- [Release notes and known limitations](docs/RELEASE-NOTES.md)
+
+Documentation is being assembled alongside the source and distribution review. No executable downloads are available from this repository yet.
+
+## Safety and independence
+
+Use only software and content you are legally entitled to use. Back up important data before testing. The experimental management service and network protocol are intended for trusted private networks and must not be exposed to the public internet.
+
+Monkey Mount is independent and is not affiliated with or endorsed by platform manufacturers or upstream developers. Upstream projects retain their copyright and license terms. Monkey-authored additions are designated GPL-3.0-or-later; component-specific notices and corresponding source obligations must be verified before distribution.
+
+Development includes AI-assisted coding, debugging and documentation, with project direction, integration and physical hardware testing led by Monkey Incorporate.
