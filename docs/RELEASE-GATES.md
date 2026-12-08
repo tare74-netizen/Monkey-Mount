@@ -1,6 +1,6 @@
-# Private release checklist
+# Release checklist
 
-This is a release-preparation repository. Keep it private until the distribution checks have been completed.
+The source repository became public on 2026-12-09 local time. At the time of this update the RC3.1 binary release is still a draft. Open items below are retained as outstanding checks, not as completed work.
 
 - [x] RC2 development archive available.
 - [x] Developer console-target build completed.
@@ -22,8 +22,10 @@ This is a release-preparation repository. Keep it private until the distribution
 - [x] RC3.1 exact build revision and maintainer-tested ELF digest recorded; 19 private release assets uploaded. GitHub reports matching ELF and unchanged host package digests.
 - [x] Existing root build wrapper and separate build scripts present in RC3.1 source snapshot.
 - [ ] Independently verify the full RC3.1 build workflow in a fresh environment; do not claim a successful combined-wrapper run without evidence.
-- [ ] Integrate the reviewed source and documentation into main while the repository is private. This is staging only, not public distribution approval.
-- [ ] Activate and verify main branch protection when available; verify repository access.
-- [ ] Only after review, change visibility and publish the selected v4.4-rc3.1 pre-release. Do not claim stable or universal compatibility.
+- [x] Integrate the reviewed source and documentation into main (PR #2, merge b4afad4f2396d9ce0404b9791f7dcf11f1bc3633).
+- [x] Main branch protection active: pull request with one approval, no force push or branch deletion, no bypass actors listed.
+- [ ] Verify collaborator write access; the integration cannot read the full collaborator list.
+- [x] Repository visibility changed to public by the maintainer.
+- [ ] RC3.1 binary release publication remains unconfirmed. Do not claim stable or universal compatibility.
 
 Reference: [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html), particularly sections 5–6. This checklist is not a legal certification. The full GPL text and upstream notices must accompany the actual source/binary distribution.

@@ -4,7 +4,7 @@
 
 # Monkey Mount — PS5 Homebrew
 
-**Monkey Incorporate · v4.4 RC3.1 · Release candidate (private review)**
+**Monkey Incorporate · v4.4 RC3.1 · Release candidate**
 
 Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
 
@@ -18,7 +18,7 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 
 ## Downloads
 
-The selected candidate is RC3.1. Its private release draft contains 19 uploaded files, including the maintainer-tested ELF, four unchanged Network Server 1.2.0 packages, a source-review archive, provenance and license notices. RC2 remains a separate historical private draft. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and outstanding distribution checks.
+The public repository contains the RC3.1 source tree. At the time of this documentation update, the RC3.1 binary release remains a draft and is not publicly downloadable. RC2 is retained as a historical candidate. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and outstanding distribution checks.
 
 ## Features
 
