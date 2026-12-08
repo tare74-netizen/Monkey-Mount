@@ -1,0 +1,17 @@
+# Generated outputs and locally supplied binary inputs; do not commit.
+**/build/
+**/target/
+**/out/
+**/__pycache__/
+*.pyc
+*.elf
+*.sprx
+*.prx
+*.exe
+*.dll
+*.so
+*.a
+*.zip
+*.log
+.env
+.env.*

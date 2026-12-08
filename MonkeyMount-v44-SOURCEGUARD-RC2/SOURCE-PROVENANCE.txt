@@ -1,0 +1,51 @@
+MONKEY MOUNT v3.8 — Credits / handoff revision (2026-11-25)
+Upstream: Kraken Mount v0.3.1, https://github.com/quer3q/kraken-mount
+The modified runtime source is bundled in vendor/kraken-runtime, including Cargo.lock,
+platform code, build recipes and the embedded Banana Drive UI. Build uses the existing
+pinned PS5 SDK/Docker recipe. Earlier patch scripts are historical, not reapplied.
+Monkey features originated in the MonkeyVirtualDisc v0.4.9 PlayGoSyntaxFix lineage
+and Banana Drive alpha12; subsequent changes are recorded in the included diffs.
+PS5Upload (phantomptr) is a workflow reference, not embedded. ShadowMountPlus
+techniques are inherited through Kraken; no separate FF/PFSC or LVD runtime is active.
+Bundled binary components: AMPR v0.5.0, dlc_emu 0.3, pgo_stub 0.6. Their source
+references and notices are in CREDITS-EN.md and vendor/kraken-runtime/THIRD_PARTY_NOTICES.
+The exact corresponding source archives for bundled binaries and external build
+inputs are not all included. Verify and provide required corresponding source and
+notices before public redistribution; a link alone may not satisfy every obligation.
+Original v3.8 tested by the user on physical PS5 FW13.60: fast manual install/uninstall.
+This revision changes only About/Credits HTML, its matching preview and distribution
+documentation/scripts. The rebuilt ELF must be tested separately. No engine or icon
+changes were made. See V3.8-CREDITS-CHANGES.diff and CREDITS-UNCHANGED-CORE.sha256.
+
+
+2026-11-27 v3.9 revision: edits to config.rs, monkey_policy.rs, cache.rs, lib.rs,
+main.rs, web.rs, ui.html and matching UI previews; WSL build, checksum pin and regression
+tests. No change to the package reader, Home register/launch, SDK platform code,
+AMPR index format, DLC/PlayGo binaries or icon. v0.5.1 binary is not in this source-only
+archive; WSL fetches the published release and checks the pinned SHA-256. Corresponding
+source for that binary is at https://github.com/quer3q/ampr-emu-ng/tree/v0.5.1.
+
+2026-11-28 v3.9-scanfix: scan.rs bounded depth pass enabled for USB roots;
+per-root budget, shallow depth guard, skipped system directories and symlink checks.
+Build/test/docs changes only besides scan.rs. No change to other runtime modules.
+The verified AMPR 0.5.1 binary is included from the supplied v3.9 handoff.
+
+2026-11-28 v4.0-nativeguard: changes to launch.rs, web.rs, lib.rs, main.rs; build/test/docs changes. Based on supplied v3.9-scanfix; original license/credits and vendor binaries retained.
+
+2026-11-28 v4.1-nativesleep: based on v4.0-nativeguard with restored original vendor
+SHA256SUMS files. Changes limited to launch.rs, web.rs, lib.rs, main.rs,
+build/test/docs and manifests. No binary or UI changes. Event sleep is
+conditional on positive physical install evidence and successful exit tracking.
+PS5 compilation and hardware validation pending.
+
+2026-11-28 v4.2-nativeguard: based on supplied v4.1 NativeSleep + Notify.
+Changes to launch.rs, web.rs, register.rs, lib.rs, main.rs; separate deployment
+script and tests/manifests/docs. No change to binary dependencies or UI. See
+README-V4.2-NATIVEGUARD-FI.md. PS5 cross-compilation and hardware tests pending.
+
+RC2: AMPR 0.5.1 upstream source supplied by user (archive commit e1789c11bf36c2f4e9b67c5452935c1816674a2c); network additions ported from RC1 AMPR 0.5.2 tree. Both upstream licenses retained. RC2 is unbuilt source; prior RC1 user console observations are not RC2 verification.
+
+
+2026-12-08 SourceGuard RC1 (from 4.4 Preview 1): modified src/source_guard.rs, web.rs, lib.rs, monkey_policy.rs, cache.rs (profile flag accessors only), network_launch.rs (ownership management, prepared settings, optional cache retention), ui.html and matching UI previews; build version, tests and documentation updated. Modified sources carry dated notes. No changes to the package decoder, register.rs, launch.rs/NativeGuard, scan.rs, network.rs/BNP2 or either network AMPR source tree. No changes to server 1.2.0 source or binary payloads. Old generated local cache remains title-keyed and may be regenerated on switch; original source content is not a cache. RC1 has not been compiled for PS5 or tested on a console. No release-ready license certification.
+
+2026-12-08 RC2: Monkey Incorporate UI stability, shared Home presentation, version/build metadata and read-only pause reason reporting, based on the verified RC1 development archive. Existing credits/licenses and core implementation retained. See README-V4.4-SOURCEGUARD-RC2-FI.md.
