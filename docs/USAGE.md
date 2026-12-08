@@ -29,7 +29,7 @@ Local support includes the project's existing supported PKG/FPKG containers, ord
 
 ## Banana Network
 
-The host needs the entire prepared directory, not just a compressed archive. Preserve metadata, startup files, archive indexes and the directory structure. For Banana Network, use Dump Forge's ZSTD-MAX22 profile (Zstandard compression level 22). This is the only network packing profile confirmed to work in the maintainer's tests. Other compression profiles and network LZ4 launch are not validated; level 22 is a tested recommendation, not an established technical requirement.
+The host needs the entire prepared directory, not just a compressed archive. Preserve metadata, startup files, archive indexes and the directory structure. For Banana Network, use Dump Forge's ZSTD-MAX22 profile (Zstandard compression level 22), tested and recommended for maximum compression. Equivalent or better compression efficiency may also be suitable with a compatible packed format, but other profiles and network LZ4 launch have not been validated.
 
 ### Windows desktop
 
