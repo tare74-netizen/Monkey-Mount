@@ -23,7 +23,7 @@ e6f8b2273ea2d3ac74f16692de2d3facf4f890531cbc39cea1d4423253505e03  ./Monkey-Netwo
 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  ./MonkeyMount-v44-SOURCEGUARD-RC2/COPYING
 f6376850c4dd541b3aad48a58c32ca15ced4adc9f1b950690b18b1fb1bef3337  ./MonkeyMount-v44-SOURCEGUARD-RC2/CREDITS-EN.md
 8a16639bf2218f44469aaef3acb648e9df4dbb1185ed5d92dffec05e21410f98  ./MonkeyMount-v44-SOURCEGUARD-RC2/LICENSE
-778f047f6c3a385bd33ed1ee99b0dd1ee10503024296fd99e073e80845feeaee  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
+7361deed27143936ef8be3a181a286b6f5da55d6430a3eb79e4c14d4afa6c66d  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
 874c57680a9b717c7f79e237b3bf6d1232d888f439aafb6deb6b0fbd65405d64  ./MonkeyMount-v44-SOURCEGUARD-RC2/SOURCE-PROVENANCE.txt
 1f103c6a9dd07cd13a9a6f17ace6b813f47747eb9cb7e00488cb2073caaf91bb  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/config.yml
 9f82806d57a8457962e6f3d32f0f1171b43837a67f0ef5a083e246aa0cf40815  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/game-report.yml
@@ -335,8 +335,8 @@ b70a1c2d2dd2ba8f3588b90b0f678d979138b827554626e6eed72efc1964490e  ./MonkeyMount-
 2001abaea4094f86c1cf748f3dbbeb4b9c69c997f61dd9308511a20084180299  ./MonkeyMount-v44-SOURCEGUARD-RC2/network-server/bnp2.py
 c758ab94b579127026ef2b292dcb6259b46790c212893adc6fc2fdc553161547  ./MonkeyMount-v44-SOURCEGUARD-RC2/network-server/library_server.py
 2d96a862894d10427e55056c219e580ce69b7db32bdb0e2d7c2863772e6fbf83  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/icon0.png
-47d466bd9865ebddc1008539c47a13a8ff018088fe12de4f0f0d3efb00df9981  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-kraken-home-uninstall-ready.html
-badc5b2167b7406ac58ba81ef3e9d7d3eef2d43be3b2cbccc3624d36a620af0a  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-kraken-home-uninstall-ready.js
+faf3d6c0dbeb3e70a0f1f6c119ea1c08fc2e30b90e759f1a25cf67bd04b531fa  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-kraken-home-uninstall-ready.html
+5e24e860c2a6763282e0f8a83e0a2a8be88ab0e77d837761293a49a2987d30af  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-kraken-home-uninstall-ready.js
 296c1a303a6c01f498fefd4d238ca2414f0853e4cece48269c1fb21139624e3a  ./MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-mascot.webp
 a96ad62048023412c535156004a6ab8e9ad0d01b81dfdd8bf69171fea7281d18  ./MonkeyMount-v44-SOURCEGUARD-RC2/ps5-kraken-only/kraken_main.c
 4637601e9d97fe3b4263bda2e12ef36d19f003e6c526cacdfae2a50811ae6c12  ./MonkeyMount-v44-SOURCEGUARD-RC2/scripts/build_banana_ampr.sh
@@ -416,7 +416,7 @@ e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./MonkeyMount-
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/source_guard.rs
 70abe536884ae56a4f1da3a1b05cdd03936119dfe15dc8b3b630f5730d1f6431  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/storage.rs
 ff7307e8b0f3d2da3f58da4a64414b09036605190168e65c6d3b170a5068b148  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/sys.rs
-47d466bd9865ebddc1008539c47a13a8ff018088fe12de4f0f0d3efb00df9981  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/ui.html
+faf3d6c0dbeb3e70a0f1f6c119ea1c08fc2e30b90e759f1a25cf67bd04b531fa  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/ui.html
 e7e11d5a865f792a266c994d6565a6e44d679016efcdfe674cb96511d1fc2d1e  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/web.rs
 6614980d0c4bd9107ac55c4a7cfd17f8e5015d4a3b23d4b96c37a492af848083  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS
 71dfeab8689f65a491f15720df1449a3c8d9543a975e30cc71a4860a0c292655  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS-0.5.1
