@@ -20,6 +20,6 @@ Private review only. The maintainer selected RC3.1 on 2026-12-09 local time (202
 
 ## Remaining review
 
-The RC2 draft and its assets have not been replaced by this documentation update. The RC3.1 artifact was not independently inspected or hashed here. Do not mix RC2 artifact checksums or source archives with the RC3.1 build identity. Complete the distribution, corresponding-source, license-notice, privacy and hardware review before any publication. Preserve historical RC2 records separately.
+GitHub reports 19 uploaded assets for the separate private RC3.1 draft. Its reported ELF SHA-256 matches the maintainer-tested hash above; all four host package digests match the historical RC2 assets. The exact source-review archive and license notices are uploaded. This verifies asset metadata and transfer identity, not binary contents or complete corresponding source. The RC2 draft and assets remain intact. Do not mix RC2 console artifact checksums with the RC3.1 build identity. Complete the distribution, corresponding-source, license-notice, privacy and hardware review before any publication. Preserve historical RC2 records separately.
 
 Network interruption recovery and launch notifications remain future development items, not validated features of this candidate.

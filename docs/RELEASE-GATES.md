@@ -19,8 +19,11 @@ This is a release-preparation repository. Keep it private until the distribution
 - [x] Record exact build checkout and staged artifact hashes; verify eight GitHub asset digests against the local inventory. 
 - [x] Independently verify the supplied private audit archive (199 internal hashes, 435-entry project source manifest) and preserve supplementary notices. 
 - [ ] Resolve remaining corresponding-source and notice obligations, artwork and inherited SDK-built module distribution rights; inspect actual binary contents where necessary and finalize release assets. See [download plan](DOWNLOAD-PREPARATION.md).
+- [x] RC3.1 exact build revision and maintainer-tested ELF digest recorded; 19 private release assets uploaded. GitHub reports matching ELF and unchanged host package digests.
+- [x] Existing root build wrapper and separate build scripts present in RC3.1 source snapshot.
+- [ ] Independently verify the full RC3.1 build workflow in a fresh environment; do not claim a successful combined-wrapper run without evidence.
 - [ ] Integrate the reviewed source and documentation into main while the repository is private. This is staging only, not public distribution approval.
 - [ ] Activate and verify main branch protection when available; verify repository access.
-- [ ] Only after review, change visibility and publish the existing v4.4-rc2 pre-release. Do not claim stable or universal compatibility.
+- [ ] Only after review, change visibility and publish the selected v4.4-rc3.1 pre-release. Do not claim stable or universal compatibility.
 
 Reference: [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html), particularly sections 5–6. This checklist is not a legal certification. The full GPL text and upstream notices must accompany the actual source/binary distribution.

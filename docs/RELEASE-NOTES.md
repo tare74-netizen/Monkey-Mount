@@ -1,4 +1,12 @@
-# Monkey Mount v4.4 — SourceGuard RC2
+# Monkey Mount v4.4 — RC3.1 candidate
+
+**Tag: v4.4-rc3.1 | Private pre-release draft | 2026-12-09 local time**
+
+RC3.1 is the selected candidate. Matching verified title IDs are grouped into a unified library entry, source-specific settings remain separate, and the interface and network status are more compact. Monkey Network Server remains version 1.2.0. The maintainer reported successful RC3 operation and approved the RC3.1 interface on physical hardware. The exact RC3.1 build and 19 staged assets are documented in [RC3.1 candidate review](RC3.1-REVIEW.md). This is not a full regression certification or public distribution approval.
+
+---
+
+## Historical RC2 release notes
 
 **Proposed tag: v4.4-rc2 | Pre-release | 2026-12-08**
 

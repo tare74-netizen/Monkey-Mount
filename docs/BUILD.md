@@ -1,6 +1,6 @@
-# Build instructions — v4.4 RC2
+# Build instructions — v4.4 RC3.1 (private review)
 
-The source distribution is being prepared. These instructions describe the verified RC2 development layout; no executable is published here yet.
+The existing build scripts are included in the exact RC3.1 source-review snapshot. The root `build-all.sh` wrapper predates RC3.1 and calls the host and console build scripts; the host and console entry points also exist separately. The maintainer reported a successful RC3.1 console build from commit `577d8897221cfc59457e96cba309e8004dcbd8ec` (build ID `20261208T222138Z-d5f1df07dedd`). A new independent end-to-end clean-environment run of the combined wrapper has not been verified. The procedures below retain the original RC2 layout and validation history; the source directory name still contains RC2. The release assets are privately staged, not public.
 
 ## Prepare the pinned upstream inputs (private source review)
 
@@ -29,16 +29,16 @@ python3 -m unittest discover -s tests -p 'test_v44*.py' -v
 bash scripts/build_network_wsl.sh
 ```
 
-Expected version: `4.4-sourceguard-rc2`.
+Expected version for the selected RC3.1 source: `4.4-sourceguard-rc3.1`.
 
-Expected output: `build/monkey mount v4.4-sourceguard-rc2.elf`.
+Expected output: `build/monkey mount v4.4-sourceguard-rc3.1.elf`.
 
 The script verifies the source manifest, prepares the AMPR variants, checks UI consistency and builds the console runtime in Docker. It does not deploy to a host or console.
 
 The developer successfully built RC2 using the supplied script (Rust 1.99.0; build ID 20261208T154757Z-30a232350440). The subsequent clean review build completed with build ID 20261208T180912Z-947ac1666d4c. Neither output ELF has been independently inspected yet; the maintainer subsequently reported that the new ELF works as before on physical hardware; comprehensive regression checks remain open. See [DOWNLOAD-PREPARATION.md](DOWNLOAD-PREPARATION.md).
 
 ```sh
-sha256sum "build/monkey mount v4.4-sourceguard-rc2.elf"
+sha256sum "build/monkey mount v4.4-sourceguard-rc3.1.elf"
 ```
 
 Keep the hash with the exact source revision and build log. A build ID includes UTC build time and part of the source-manifest hash; reproducible bit-for-bit output has not been demonstrated.
