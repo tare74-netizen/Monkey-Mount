@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+import stat
 
 P = pathlib.Path
 
@@ -22,20 +23,34 @@ def verify(root, *args):
     subprocess.run(args, cwd=root, check=True)
 
 def archive(target, files):
+    def mode(name):
+        return 0o755 if name.endswith((".elf", ".exe")) or name.startswith("monkey-network-linux-") or name == "monkey-network-desktop" else 0o644
     if target.suffix == ".zip":
         with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as z:
             for src, name in files:
-                z.write(src, name)
+                entry = zipfile.ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | mode(name)) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(entry, src.read_bytes())
     else:
         with tarfile.open(target, "x:gz") as t:
             for src, name in files:
-                t.add(src, arcname=name, recursive=False)
+                entry = t.gettarinfo(str(src), arcname=name)
+                entry.uid = entry.gid = 0
+                entry.uname = entry.gname = ""
+                entry.mode = mode(name)
+                entry.mtime = 0
+                entry.pax_headers = {}
+                with src.open("rb") as f:
+                    t.addfile(entry, f)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=P)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--include-gtk", action="store_true")
+    parser.add_argument("--go-license", required=True, type=P, help="Exact upstream Go 1.24.13 LICENSE")
     args = parser.parse_args()
     root = args.root.resolve()
     console = root / "MonkeyMount-v44-SOURCEGUARD-RC2"
@@ -49,6 +64,9 @@ def main():
     if cmd(root, "git", "status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("Tracked changes detected; retain the exact build checkout.")
     revision = cmd(root, "git", "rev-parse", "HEAD")
+    go_license = args.go_license.resolve()
+    if cmd(root, "git", "hash-object", "--no-filters", str(go_license)) != "2a7cf70da6e498df9c11ab6a5eaa2ddd7af34da4":
+        raise SystemExit("Go 1.24.13 license blob mismatch")
     verify(root, "sha256sum", "-c", "--quiet", "SOURCE-SHA256SUMS")
     manifest = digest(console / "SHA256SUMS")
     if not args.build_id.endswith("-" + manifest[:12]):
@@ -72,6 +90,8 @@ def main():
         osname, arch = platform.split("/")
         if f"GOOS={osname}" not in info or f"GOARCH={arch}" not in info:
             raise SystemExit(f"Unexpected platform: {filename}")
+        if "go1.24.13" not in info.splitlines()[0] or f"vcs.revision={revision}" not in info or "vcs.modified=false" not in info or "-trimpath=true" not in info:
+            raise SystemExit(f"Unexpected build provenance or missing -trimpath: {filename}")
         go_info[filename] = filename + ": " + info.splitlines()[0].rsplit(": ", 1)[-1] + "\n" + "\n".join(info.splitlines()[1:])
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rc2-stage-", dir=out.parent) as tmp:
@@ -99,7 +119,7 @@ def main():
         archive(stage / "Monkey-Mount-v4.4-RC2-PS5.zip", [(raw, raw.name)] + ps5_docs)
         server_docs = common + [
             (server / "COPYING", "COPYING"),
-            (root / "GO-RUNTIME-LICENSE-REFERENCE.txt", "GO-RUNTIME-LICENSE-REFERENCE.txt"),
+            (go_license, "GO-1.24.13-LICENSE.txt"),
             (root / "docs/SERVER.md", "SERVER.md"),
             (root / "docs/CREDITS.md", "CREDITS.md"),
         ]
