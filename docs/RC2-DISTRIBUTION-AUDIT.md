@@ -21,3 +21,17 @@ Private review, 2026-12-08. This is a technical review, not legal certification 
 6. Repackage with final notices, rehash the archives, retain the tested ELF hash, and only then prepare the release tag/draft and visibility decision.
 
 No runtime source is changed by this audit.
+
+## Maintainer binary inspection — 2026-12-08
+
+The supplied file/readelf output identifies a console ELF64 x86-64 PIE, Windows x64 GUI PE32+, static Linux x64 and ARM64 ELF binaries, and dynamic Linux GTK3 x64 ELF. The GTK target declares libgtk-3.so.0, libgobject-2.0.so.0, libglib-2.0.so.0 and libc.so.6. No conclusion about statically embedded components follows solely from dynamic library entries. Git status was clean.
+
+Network module SHA-256 values as reported:
+- 0.5.2: 614e2b0db68baa953afae0e51490b03265fa25f956c1b59d04370ea6240cec03
+- 0.5.1: 404fea8f2179d81c74a1fc8df3b378a48cb27f841fb4a8423e897587d6743559
+
+readelf rejected the wrapped SPRX files. The reviewed AMPR Makefile explicitly creates the SPRX from the raw PRX using make_fself.py; verify_payload_prx.py checks FSELF magic 4f153d1d and the enclosed ELF. Inspect the raw PRX and compare the staged SPRX to the build output; no rebuild is required for this check.
+
+The Ubuntu-packaged Go toolchain has no LICENSE at GOROOT/LICENSE. The exact upstream [Go 1.24.13 license](https://github.com/golang/go/blob/go1.24.13/LICENSE) was retrieved and preserved in [licenses/GO-1.24.13-LICENSE.txt](../licenses/GO-1.24.13-LICENSE.txt). Its wording differs from the earlier generic reference. Include the exact notice in future server packages and inspect any additional applicable notices. The original source manifest and runtime are unchanged.
+
+The Linux server files contain debug information; check for local build paths in all host executables before distribution. If paths are present, rebuild only affected host binaries with appropriate path remapping and regenerate package hashes. Do not modify the tested console ELF for this purpose.
