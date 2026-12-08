@@ -42,3 +42,7 @@ Native A53/Dev Install removal, exact freed storage, comprehensive rest-mode rec
 Server Windows desktop runtime validation remains pending; Linux x64 GTK was exercised under Xvfb in the earlier server handoff. ARM64 is headless in the distributed development build. Network LZ4 launch is not validated. No automatic discovery or encrypted WAN transport is offered.
 
 Report issues with minimal reproduction steps, version/build ID, firmware, source format, compatibility settings and sanitized diagnostics. Do not attach commercial content, credentials, personal logs or saved data.
+
+## Community performance testing
+
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
