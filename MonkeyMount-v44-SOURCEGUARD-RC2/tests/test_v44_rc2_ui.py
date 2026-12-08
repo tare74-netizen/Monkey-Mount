@@ -7,7 +7,7 @@ class SourceGuardRC2(unittest.TestCase):
  def setUp(self):
   self.ui=(SRC/'ui.html').read_text();self.web=(SRC/'web.rs').read_text()
  def test_single_version_source(self):
-  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc2')
+  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3')
   self.assertIn('include_str!("monkey_version.txt")',self.web)
   self.assertEqual(self.web.count('"monkey_version": MONKEY_VERSION'),2)
   self.assertIn('option_env!("MONKEY_BUILD_ID")',self.web)
@@ -27,7 +27,8 @@ class SourceGuardRC2(unittest.TestCase):
   self.assertEqual(self.ui.count("bnButton('SourceGuard / Manage Home'"),2)
   self.assertIn('for(const g of [...bnInstalledGames,...bnGames])',self.ui)
   self.assertIn('bnInstalledGames=data.games||[]',self.ui)
-  self.assertIn('if(bnSelected&&!sgPanelHeld(panel))void sgRender(panel,bnSelected)',self.ui)
+  self.assertNotIn('setInterval(monkeyRefreshStatus,4000)',self.ui)
+  self.assertIn('explicit Home status request only',self.ui)
   self.assertIn('Last selected · ',self.ui)
  def test_real_js_sourceguard_render_request_stability(self):
   if not shutil.which('node'):self.skipTest('Node required')
@@ -49,11 +50,22 @@ krakenState={paused:true,pause_reasons:['title_running']};let q=sgRender(p,'PPSA
  def test_network_selector_uses_both_lists_and_keeps_selection(self):
   if not shutil.which('node'):self.skipTest('Node required')
   f=self.ui[self.ui.index('function bnHomeOptions(){'):self.ui.index('function bnStatus(v)')]
-  js=r"""const assert=require('node:assert/strict');let bnSelected=null,bnInstalledGames=[{title_id:'PPSA12345',title_name:'Installed title'}],bnGames=[{title_id:'PPSA12345',name:'Duplicate'},{title_id:'PPSA54321',name:'Catalog title'}],ui={view:'drive'},calls=[];function node(tag,cls,txt){return {tag,textContent:txt,value:'',dataset:{},children:[],append(x){this.children.push(x)},replaceChildren(...a){this.children=a},scrollIntoView(){}}};const elements={'bn-home-title':node('select'),'bn-home-sourceguard':node('div'),'bn-home-management':node('div')},$=id=>elements[id];const validKrakenTitle=id=>/^PPSA[0-9]{5}$/.test(id),sgPanelHeld=()=>false,sgRender=async(p,id,path,force)=>{calls.push(id);p.dataset.sgKey=JSON.stringify([id,path??null])};"""+f+r"""bnHomeOptions();assert.equal(bnSelected,'PPSA12345');assert.equal($('bn-home-title').children.length,2);assert.equal(calls.at(-1),'PPSA12345');bnFocusHome('PPSA54321',false);assert.equal(calls.at(-1),'PPSA54321');bnGames=[];bnInstalledGames=[];bnHomeOptions();assert.equal(bnSelected,'PPSA54321');assert.equal($('bn-home-title').children.length,1);assert.match($('bn-home-title').children[0].textContent,/Last selected/);console.log('Network selector simulation OK');"""
+  js=r"""const assert=require('node:assert/strict');let bnSelected=null,bnInstalledGames=[{title_id:'PPSA12345',title_name:'Installed title'}],bnGames=[{title_id:'PPSA12345',name:'Duplicate'},{title_id:'PPSA54321',name:'Catalog title'}],ui={view:'drive'},calls=[];function node(tag,cls,txt){return {tag,textContent:txt,value:'',dataset:{},children:[],append(x){this.children.push(x)},replaceChildren(...a){this.children=a},scrollIntoView(){}}};const elements={'bn-home-title':node('select'),'bn-home-sourceguard':node('div'),'bn-home-management':node('div')},$=id=>elements[id];const validKrakenTitle=id=>/^PPSA[0-9]{5}$/.test(id),sgPanelHeld=()=>false,sgRender=async(p,id,path,force)=>{calls.push(id);p.dataset.sgKey=JSON.stringify([id,path??null])};"""+f+r"""bnHomeOptions();assert.equal(bnSelected,'PPSA12345');assert.equal($('bn-home-title').children.length,2);assert.equal(calls.length,0);bnFocusHome('PPSA54321',false);assert.equal(calls.at(-1),'PPSA54321');bnGames=[];bnInstalledGames=[];bnHomeOptions();assert.equal(bnSelected,'PPSA54321');assert.equal($('bn-home-title').children.length,1);assert.match($('bn-home-title').children[0].textContent,/Last selected/);console.log('Network selector simulation OK');"""
   subprocess.run(['node','-e',js],check=True)
  def test_ui_preview_and_actual_script_identical(self):
   self.assertEqual((SRC/'ui.html').read_bytes(),(ROOT/'newui/monkey-kraken-home-uninstall-ready.html').read_bytes())
   js='\n'.join(re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',self.ui,re.S))
   self.assertEqual(js,(ROOT/'newui/monkey-kraken-home-uninstall-ready.js').read_text())
   if shutil.which('node'):subprocess.run(['node','--check',str(ROOT/'newui/monkey-kraken-home-uninstall-ready.js')],check=True)
+ def test_rc3_shared_sources_and_connection(self):
+  self.assertIn("void bnRun(rc3Connect)",self.ui)
+  self.assertNotIn("setInterval(monkeyRefreshStatus,4000)",self.ui)
+  if not shutil.which('node'):self.skipTest('Node required')
+  f=self.ui[self.ui.index('function rc3NetKey'):self.ui.index('function rc3Groups')]
+  js="const assert=require('node:assert/strict');const validKrakenTitle=id=>/^(PPSA|CUSA)[0-9]{5}$/.test(id);"+f+"""
+const rows=rc3GroupSources([{title_hint:'PPSA12345',source:'/data/a.pkg'},{title_hint:'PPSA12345',source:'/mnt/usb0/a'}],[{title_id:'PPSA12345',path:'a'}],[{title_id:'PPSA12345',remote_root:'a',host:'server',port:18773},{title_id:'PPSA12345',remote_root:'a',host:'other',port:18773}],{host:'server',port:18773});
+assert.equal(rows.length,1);assert.equal(rows[0].sources.length,4);
+assert.equal(rc3GroupSources([{source:'/data/unknown'},{source:'/mnt/usb0/unknown'}],[],[],{}).length,2);
+"""
+  subprocess.run(['node','-e',js],check=True)
 if __name__=='__main__':unittest.main()
