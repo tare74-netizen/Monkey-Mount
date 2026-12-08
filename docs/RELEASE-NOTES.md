@@ -2,7 +2,9 @@
 
 **Proposed tag: v4.4-rc2 | Pre-release | 2026-12-08**
 
-Private release preparation. No tag or public release has been created yet.
+PS5 homebrew content manager with an optional Windows/Linux network host. Tested on console firmware 13.60 with a compatible homebrew environment and ELF loader.
+
+Private release preparation. A private release draft exists; no public release has been created yet.
 
 ## Changes
 
