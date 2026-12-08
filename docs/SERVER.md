@@ -55,3 +55,7 @@ On the console, use the matching host address and BNP2 port in Banana Network, t
 ## Validation and release limitations
 
 The RC2 review records successful Go unit tests, go vet, Linux x64/ARM64 headless and Windows x64 desktop cross-compilation, and five Linux x64 protocol integration tests. These are not Windows or ARM64 runtime certification. The earlier Linux GTK desktop test was performed under Xvfb; the current source review did not rerun it. On 2026-12-08 the maintainer reported successful completion of the full clean review build, including the three default server targets. The maintainer subsequently reported a successful optional GTK build and verified private download staging for all four server variants. New host runtime testing, license and artifact review remain pending. The console and server are released together, while either may be rebuilt independently.
+
+## Community performance testing
+
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
