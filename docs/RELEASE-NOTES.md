@@ -32,7 +32,7 @@ Private release preparation. A private release draft exists; no public release h
 - PS4 titles and homebrew: not tested.
 - Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
 - LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
-- Network streaming: ZSTD-packed folders tested; network LZ4 launch is not validated.
+- Banana Network: Dump Forge ZSTD-MAX22 (Zstandard compression level 22) is the only network packing profile confirmed to work in the maintainer's tests and is the recommended profile. Other compression profiles and network LZ4 launch are not validated.
 - FF/PFSC disk-image support (LVD): not included in this release.
 
 These observations do not guarantee compatibility with every title or package.
