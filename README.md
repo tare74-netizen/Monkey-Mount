@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-mascot.webp" width="260" alt="Monkey Mount mascot holding a disc">
+</p>
+
 # Monkey Mount — PS5 Homebrew
 
 **Monkey Incorporate · v4.4 RC2 · Release candidate**
@@ -10,7 +14,11 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 - **Host:** Monkey Network Server 1.2.0 for Windows x64, Linux x64 and Linux ARM64, with an optional Linux x64 GTK3 desktop application.
 - **Connectivity:** Local storage, USB storage and a trusted private LAN. Network-hosted content requires the host server; local storage does not.
 
-> **Private release preparation:** This repository is being assembled for public review. Source and binary distribution are not yet approved. The current build is a release candidate, not a stable release.
+> **Release candidate:** RC2 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
+
+## Downloads
+
+See [GitHub Releases](https://github.com/tare74-netizen/Monkey-Mount/releases) for available release assets, including the PS5 ELF, Windows and Linux server packages, source and checksums when published.
 
 ## Features
 
@@ -44,7 +52,13 @@ A subsequent clean review checkout build completed with identifier `20261208T180
 
 Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
 
-Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance. A related independent project worth testing is [tom-ps5-usbnet by wujiezero](https://store.brewology.com/ps5/tom-ps5-usbnet/), an experimental user-space driver for Realtek 2.5/5/10GbE USB Ethernet adapters. Banana Network uses standard TCP/IP sockets and has no fixed 1 Gbit/s link-speed cap in its connection code. Any faster network path accessible to both Monkey Mount and the AMPR streaming runtime may improve performance without link-speed-specific changes. The separate user-space lwIP stack may require integration; interoperability has not been tested. I do not currently have access to suitable high-speed USB Ethernet hardware to test this setup myself. Community testing and feedback are welcome.
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
+
+A related independent project worth testing is [tom-ps5-usbnet by wujiezero](https://store.brewology.com/ps5/tom-ps5-usbnet/), an experimental user-space driver for Realtek 2.5/5/10GbE USB Ethernet adapters. Banana Network uses standard TCP/IP sockets and has no fixed 1 Gbit/s link-speed cap in its connection code.
+
+Any faster network path accessible to both Monkey Mount and the AMPR streaming runtime may improve performance without link-speed-specific changes. The separate user-space lwIP stack may require integration; interoperability has not been tested.
+
+I do not currently have access to suitable high-speed USB Ethernet hardware to test this setup myself. Community testing and feedback are welcome.
 
 ## Documentation
 
@@ -53,16 +67,12 @@ Community testing with faster network connections is welcome, especially with a 
 - [Architecture and project history](docs/ARCHITECTURE.md)
 - [Credits and licensing](docs/CREDITS.md)
 - [Release notes and known limitations](docs/RELEASE-NOTES.md)
-- [Private download preparation](docs/DOWNLOAD-PREPARATION.md)
-- [Release checklist](docs/RELEASE-GATES.md)
 - [Network server instructions](docs/SERVER.md)
-
-Documentation is being assembled alongside the source and distribution review. The executable download candidates are currently staged in a private release draft; public downloads are not yet approved.
 
 ## Safety and independence
 
 Use only software and content you are legally entitled to use. Back up important data before testing. The experimental management service and network protocol are intended for trusted private networks and must not be exposed to the public internet.
 
-Monkey Mount is independent and is not affiliated with or endorsed by platform manufacturers or upstream developers. Upstream projects retain their copyright and license terms. Monkey-authored additions are designated GPL-3.0-or-later; component-specific notices and corresponding source obligations must be verified before distribution.
+Monkey Mount is independent and is not affiliated with or endorsed by platform manufacturers or upstream developers. Upstream projects retain their copyright and license terms. Monkey-authored additions are designated GPL-3.0-or-later. See the credits and licensing documentation for component-specific terms.
 
 Development includes AI-assisted coding, debugging and documentation, with project direction, integration and physical hardware testing led by Monkey Incorporate.
