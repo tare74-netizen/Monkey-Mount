@@ -35,7 +35,7 @@ Expected output: `build/monkey mount v4.4-sourceguard-rc2.elf`.
 
 The script verifies the source manifest, prepares the AMPR variants, checks UI consistency and builds the console runtime in Docker. It does not deploy to a host or console.
 
-The developer successfully built RC2 using the supplied script (Rust 1.99.0; build ID 20261208T154757Z-30a232350440). The subsequent clean review build completed with build ID 20261208T180912Z-947ac1666d4c. Neither output ELF has been independently inspected yet; the new console hardware test is pending. See [DOWNLOAD-PREPARATION.md](DOWNLOAD-PREPARATION.md).
+The developer successfully built RC2 using the supplied script (Rust 1.99.0; build ID 20261208T154757Z-30a232350440). The subsequent clean review build completed with build ID 20261208T180912Z-947ac1666d4c. Neither output ELF has been independently inspected yet; the maintainer subsequently reported that the new ELF works as before on physical hardware; comprehensive regression checks remain open. See [DOWNLOAD-PREPARATION.md](DOWNLOAD-PREPARATION.md).
 
 ```sh
 sha256sum "build/monkey mount v4.4-sourceguard-rc2.elf"
