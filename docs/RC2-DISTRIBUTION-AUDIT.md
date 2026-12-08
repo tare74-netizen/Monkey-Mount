@@ -45,3 +45,20 @@ The maintainer subsequently ran GOFLAGS=-trimpath MONKEY_BUILD_GTK=1 bash build-
 ## Pinned upstream source preservation
 
 On 2026-12-08 the maintainer reported successful execution of scripts/collect-rc2-upstream-source.py. All six pinned Git source archives and their review inventory passed SHA-256 verification. SDK v0.43 is pinned to d9c9519116944a7f1c22d262012c53b80b3520b7 and SDK v0.45 to a7685ce8e97ce1f8a4f38253a41d54241c9124f1. Archives are staged locally for private review; the inventory and actual contents have not yet been reviewed for tracked binary objects, submodules, missing dependencies and redistribution constraints. This is source preservation, not a complete corresponding-source determination.
+
+## Upstream archive inventory — 2026-12-08
+
+The maintainer supplied the following verified archive fingerprints (private source review only):
+
+| Component | SHA-256 |
+| --- | --- |
+| AMPR 0.5.0 | 87946ae5a74ee37110d09f03c7bf52bdaecf30e7cefb9061d86f986be9095297 |
+| AMPR 0.5.1 | c152fe07d09ad5a3afe9e72372f4823467e6e28c1652bf8431dbed6c9d8b7a2c |
+| PlayGo 0.6 | 88f94e306ac603529da0adbe02f11fb2a41f32ec6f145d4901c6e93cf8147a65 |
+| DLC 0.3 | fb781789251e648e0607f0da2b1c14612e52c0569d2002624137c0e9cf813d24 |
+| SDK 0.43 | ef2a8f19749960cbc328172fd6dfc8c858d78e1f56b98ea922d9e099aca2fac9 |
+| SDK 0.45 | 564f5f7ea7244d326d8826951fd9693e039c67d9b46ff109adc8d6b47aadd6cf |
+
+The extension-based inventory reports no matching tracked binary/archive paths or submodules, and lists LICENSE in all six snapshots plus the FreeBSD copyright header in both SDK snapshots. This limited filename scan is not a comprehensive binary/content or licensing inspection. Total archive size reported approximately 7.9 MiB. Source preservation is complete for these six pinned trees; remaining dependency notices, correspondence and distribution checks stay open.
+
+A draft in the still-private repository may be used for internal staging only. Do not publish, make public, or distribute the review archives until the release gates have been closed. The final public source and notices may require additional assets and regenerated archive hashes.
