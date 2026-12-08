@@ -1,0 +1,23 @@
+# RC2 distribution audit — open items
+
+Private review, 2026-12-08. This is a technical review, not legal certification or permission to publish.
+
+## Confirmed
+
+- Build checkout a522a390ad31b2e543a9a770e461517b55eb079c exists. Maintainer-reported SHA-256 values and Go build metadata are recorded in [RC2-ARTIFACT-INVENTORY.md](RC2-ARTIFACT-INVENTORY.md).
+- Console Dockerfile pins Rust 1.99.0, PS5 Payload SDK v0.43 and SQLite 3.46.1. Network AMPR Dockerfile pins Rust 1.100.0 and SDK v0.45.
+- Both [SDK v0.43 README](https://github.com/ps5-payload-dev/sdk/blob/v0.43/README.md#license) and [v0.45 README](https://github.com/ps5-payload-dev/sdk/blob/v0.45/README.md#license) identify GPLv3-or-later as the default with BSD terms for FreeBSD includes and per-file exceptions. SDK source and applicable individual notices must be accounted for, including linked components; do not assume the SDK is only a compiler.
+- Retrieved GPLv3 license texts for [AMPR 0.5.0](https://github.com/quer3q/ampr-emu-ng/blob/v0.5.0/LICENSE), [PlayGo 0.6](https://github.com/drakmor/pgo_stub/blob/0.6/LICENSE) and [DLC 0.3](https://github.com/drakmor/dlc_emu/blob/0.3/LICENSE). Exact source refs and limits are in UPSTREAM-REVISIONS.md. Official binary hash matching does not alone establish full corresponding source or proprietary SDK redistribution rights.
+- The reviewed console Cargo.lock versions match the named directly linked crate versions in the retained Kraken notices. These notices do not alone cover the two additional network AMPR builds. Both AMPR lockfiles also list crc32fast, iced-x86, lz4_flex, spin, zstd-sys and other dependencies; determine which are actually linked and retain their applicable license notices and source.
+- Host binaries report Go 1.24.13. Three are CGO-disabled; GTK is CGO-enabled. Verify the actual toolchain's LICENSE, relevant additional Go source notices and GTK linkage. Do not bundle system shared libraries unless necessary and reviewed.
+
+## Remaining
+
+1. Inspect actual ELF and both generated network SPRX headers, dynamic dependencies, hashes, SDK-linked material and embedded assets. Header inspection is an initial check, not conclusive provenance.
+2. Preserve exact corresponding source and build instructions for inherited modules, SDK code and other components as required; verify any per-file notices and any proprietary SDK constraints. Do not include proprietary SDK packages or console system files.
+3. Review both AMPR dependency trees, SDK notices, Go standard library notices, and artwork rights. Update package notices without changing validated executables.
+4. Verify no private information or credentials in the export or final package. Retain original notices and attribution. Test host runtime targets as available and describe remaining limits.
+5. Ensure equivalent access to the complete corresponding source alongside downloads under GPLv3 section 6(d); a separate server is permitted under the conditions of that section but availability remains the distributor's responsibility. See https://www.gnu.org/licenses/gpl-3.0.html and https://www.gnu.org/licenses/gpl-faq.html.
+6. Repackage with final notices, rehash the archives, retain the tested ELF hash, and only then prepare the release tag/draft and visibility decision.
+
+No runtime source is changed by this audit.
