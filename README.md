@@ -4,7 +4,7 @@
 
 # Monkey Mount — PS5 Homebrew
 
-**Monkey Incorporate · v4.4 RC2 · Release candidate**
+**Monkey Incorporate · v4.4 RC3.1 · Release candidate (private review)**
 
 Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
 
@@ -14,11 +14,11 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 - **Host:** Monkey Network Server 1.2.0 for Windows x64, Linux x64 and Linux ARM64, with an optional Linux x64 GTK3 desktop application.
 - **Connectivity:** Local storage, USB storage and a trusted private LAN. Network-hosted content requires the host server; local storage does not.
 
-> **Release candidate:** RC2 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
+> **Release candidate:** RC3.1 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
 
 ## Downloads
 
-See [GitHub Releases](https://github.com/tare74-netizen/Monkey-Mount/releases) for available release assets, including the PS5 ELF, Windows and Linux server packages, source and checksums when published.
+The selected candidate is RC3.1. The repository and existing RC2 draft remain private; the RC3.1 download assets are not yet published. See [candidate review record](docs/RC3.1-REVIEW.md) for the recorded build identity, reported hardware observations and outstanding distribution checks.
 
 ## Features
 
@@ -35,6 +35,8 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 ## Development and validation
 
+The maintainer selected RC3.1 after reporting successful RC3 operation and approving the compact RC3.1 interface on physical hardware. RC3.1 groups matching verified title IDs into one library entry, displays the verified active source, retains source-specific settings and presents compact controls and network status. This is a maintainer report, not a complete regression certification.
+
 **Compatibility scope:**
 
 - PS5 titles and homebrew: tested.
@@ -46,7 +48,7 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 These observations do not guarantee compatibility with every title or package.
 
-The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+The earlier RC2 release candidate was **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
 
 A subsequent clean review checkout build completed with identifier `20261208T180912Z-947ac1666d4c` after verified retrieval of all six inherited inputs. The maintainer subsequently reported that this newly built ELF works as before on the physical console. Comprehensive regression testing remains open.
 
