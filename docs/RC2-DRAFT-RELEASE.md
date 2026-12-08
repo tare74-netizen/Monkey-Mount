@@ -19,7 +19,7 @@ Independent homebrew content manager for PlayStation 5 (PS5), integrating Banana
 - PS4 titles and homebrew: not tested.
 - Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
 - LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
-- Banana Network: Dump Forge ZSTD-MAX22 (Zstandard compression level 22) is the only network packing profile confirmed to work in the maintainer's tests and is the recommended profile. Other compression profiles and network LZ4 launch are not validated.
+- Banana Network: Dump Forge ZSTD-MAX22 (compression level 22), tested and recommended. Aim for equivalent or better compression efficiency with a compatible packed format; alternative profiles and network LZ4 launch are not validated.
 - FF/PFSC disk-image support (LVD): not included in this release.
 
 These observations do not guarantee compatibility with every title or package.
