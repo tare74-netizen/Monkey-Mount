@@ -36,3 +36,7 @@ The currently staged files are internal review candidates. Complete correspondin
 Use only legally authorized content on a trusted private network. Keep backups. Do not expose the network service to the internet.
 
 See the repository documentation for credits, usage, build instructions and known limitations. Upstream projects retain their copyright and license terms. No affiliation or endorsement is implied.
+
+## Community performance testing
+
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
