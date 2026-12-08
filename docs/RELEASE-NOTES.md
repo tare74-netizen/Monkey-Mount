@@ -17,7 +17,7 @@ Private release preparation. No tag or public release has been created yet.
 ## Evidence
 
 - Developer build completed successfully: 4.4-sourceguard-rc2, build 20261208T154757Z-30a232350440.
-- Maintainer reported successful verified upstream input retrieval and clean review build: 20261208T180912Z-947ac1666d4c. Hardware testing of this new ELF and artifact inspection remain pending. See [download preparation](DOWNLOAD-PREPARATION.md).
+- Maintainer reported successful verified upstream input retrieval and clean review build: 20261208T180912Z-947ac1666d4c. On 2026-12-08 the maintainer reported that the new ELF works as before on the physical console. Comprehensive regression testing and artifact inspection remain pending. See [download preparation](DOWNLOAD-PREPARATION.md).
 - Developer reported good gameplay on physical hardware with no observed gameplay-impacting issues in tested sessions. The report does not certify every title or management operation.
 - Archived host checks: 102 tests, 96 passed, 2 failed, 4 skipped. Six new RC2 checks passed. The two failures also occurred in RC1 (historical exact-source assertions for v37/v38).
 - JavaScript syntax, simulated polling behavior, protected-core comparisons and package integrity checks are recorded in the RC2 test report. These do not replace physical browser tests.
