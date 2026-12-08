@@ -23,3 +23,20 @@ d69fb4fb8083c8e0df505cd8f4cafc473da6eb7dac35d2000af5509ac3991a9d  Monkey-Mount-v
 ```
 
 All eight checks passed in the maintainer's terminal. If any packages are regenerated (including updated documentation or notices), regenerate their checksums and retain the original ELF hash for comparison. The private source-review archive is not yet a complete corresponding-source distribution. Full license review, binary inspection and remaining host runtime tests are open.
+
+## Revised private staging — 2026-12-08
+
+The four host binaries were rebuilt with GOFLAGS=-trimpath; the maintainer reported zero matches for the tested private path prefixes and the same console ELF hash. The updated staging helper requires the exact Go 1.24.13 license blob and matching trimmed host provenance. The maintainer reported all eight updated checksum checks passed. The following supersede the initial archive hashes above for the revised private candidates.
+
+```text
+af331ce9178eea8a397bc7c59075bca76a0625461248fe08fb327ebffda12009  BUILD-PROVENANCE.txt
+d6c465ba74d9b92352d5c8aef8c0e1fcf3d2caf175ecd2501d965e89f1e99d8c  Monkey-Mount-v4.4-RC2-PS5.zip
+d69fb4fb8083c8e0df505cd8f4cafc473da6eb7dac35d2000af5509ac3991a9d  Monkey-Mount-v4.4-RC2-source-review.tar.gz
+95a69edb8d1a5bc80eda32d803fb7dc422e907d4128724a3ac566166c5f44f6b  Monkey-Mount-v4.4-RC2.elf
+3abcb558bec789b7e031a32cfece284215be599a6e4040ea66355324ca42d0f8  Monkey-Network-Server-v1.2.0-Linux-ARM64.tar.gz
+7c469fd68c989b4c45c2846e0e49e1e02ed58588c9da659ee02fe57c34477f6b  Monkey-Network-Server-v1.2.0-Linux-Desktop-x64.tar.gz
+9403da728d644563f298f7bafac6f4137cb85acb61c99b29d01ffa2317b23380  Monkey-Network-Server-v1.2.0-Linux-x64.tar.gz
+95dcd7af3dca95b436a07a87327d592f2e128595a2228809767ec3f99d2ed7b1  Monkey-Network-Server-v1.2.0-Windows-x64.zip
+```
+
+These remain private candidate artifacts, not approved for distribution. The console ELF and exact checkout source archive hashes are unchanged; the other six hashes changed. The new packages have not been independently inspected by the reviewer.
