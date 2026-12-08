@@ -1,10 +1,10 @@
-# Build instructions — v4.4 RC3.1 (private review)
+# Build instructions — v4.4 RC3.1
 
-The existing build scripts are included in the exact RC3.1 source-review snapshot. The root `build-all.sh` wrapper predates RC3.1 and calls the host and console build scripts; the host and console entry points also exist separately. The maintainer reported a successful RC3.1 console build from commit `577d8897221cfc59457e96cba309e8004dcbd8ec` (build ID `20261208T222138Z-d5f1df07dedd`). A new independent end-to-end clean-environment run of the combined wrapper has not been verified. The procedures below retain the original RC2 layout and validation history; the source directory name still contains RC2. The release assets are privately staged, not public.
+The existing build scripts are included in the exact RC3.1 source-review snapshot. The root `build-all.sh` wrapper predates RC3.1 and calls the host and console build scripts; the host and console entry points also exist separately. The maintainer reported a successful RC3.1 console build from commit `577d8897221cfc59457e96cba309e8004dcbd8ec` (build ID `20261208T222138Z-d5f1df07dedd`). A new independent end-to-end clean-environment run of the combined wrapper has not been verified. The procedures below retain the original RC2 layout and validation history; the source directory name still contains RC2. The source repository is public; the binary release remained a draft when this documentation was updated.
 
-## Prepare the pinned upstream inputs (private source review)
+## Prepare the pinned upstream inputs
 
-The 436-file source review snapshot is now imported on the private review branch. Work from the repository root. Verify the source snapshot before fetching dependencies:
+The original source review snapshot has been incorporated into the current source tree. Work from the repository root. Verify the source snapshot before fetching dependencies:
 
 ```sh
 sha256sum -c --quiet SOURCE-SHA256SUMS

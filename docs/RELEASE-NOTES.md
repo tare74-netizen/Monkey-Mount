@@ -1,6 +1,6 @@
 # Monkey Mount v4.4 — RC3.1 candidate
 
-**Tag: v4.4-rc3.1 | Private pre-release draft | 2026-12-09 local time**
+**Tag: v4.4-rc3.1 | Pre-release candidate (binary draft) | 2026-12-09 local time**
 
 RC3.1 is the selected candidate. Matching verified title IDs are grouped into a unified library entry, source-specific settings remain separate, and the interface and network status are more compact. Monkey Network Server remains version 1.2.0. The maintainer reported successful RC3 operation and approved the RC3.1 interface on physical hardware. The exact RC3.1 build and 19 staged assets are documented in [RC3.1 candidate review](RC3.1-REVIEW.md). This is not a full regression certification or public distribution approval.
 
@@ -12,7 +12,7 @@ RC3.1 is the selected candidate. Matching verified title IDs are grouped into a 
 
 PS5 homebrew content manager with an optional Windows/Linux network host. Tested on console firmware 13.60 with a compatible homebrew environment and ELF loader.
 
-Private release preparation. A private release draft exists; no public release has been created yet.
+Historical RC2 release preparation record. RC2 was staged as a draft.
 
 ## Changes
 
