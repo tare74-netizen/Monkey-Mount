@@ -4,7 +4,7 @@ The source distribution is being prepared. These instructions describe the verif
 
 ## Prepare the pinned upstream inputs (private source review)
 
-Once the 436-file source review snapshot has been imported, work from the repository root. Verify the source snapshot before fetching dependencies:
+The 436-file source review snapshot is now imported on the private review branch. Work from the repository root. Verify the source snapshot before fetching dependencies:
 
 ```sh
 sha256sum -c --quiet SOURCE-SHA256SUMS
@@ -14,7 +14,7 @@ python3 scripts/prepare-upstream-inputs.py
 
 The helper checks the file size, SHA-256 and upstream Git blob identity for all six inherited local runtime inputs. It uses immutable Kraken and Dump Forge commit URLs, not latest releases. It refuses to overwrite different existing inputs. Downloaded files are local-only and must not be committed. The maintainer's original private ZIP is no longer required for this proposed preparation path.
 
-The helper was exercised offline against the actual RC2 inputs: all six verified, the already-present input check passed, corrupt existing input was rejected without overwriting it, and a bad final download was rejected before writing any downloaded file. Live HTTPS retrieval and a clean console build have not yet been tested. Source availability and redistribution obligations remain release gates. This helper is not a substitute for corresponding source, nor a public release approval.
+The helper was exercised offline against the actual RC2 inputs: all six verified, the already-present input check passed, corrupt existing input was rejected without overwriting it, and a bad final download was rejected before writing any downloaded file. On 2026-12-08 the maintainer reported successful live HTTPS retrieval of all six inputs and a successful full build from the review checkout. Source availability and redistribution obligations remain release gates. This helper is not a substitute for corresponding source, nor a public release approval.
 
 ## Console target
 
@@ -35,7 +35,7 @@ Expected output: `build/monkey mount v4.4-sourceguard-rc2.elf`.
 
 The script verifies the source manifest, prepares the AMPR variants, checks UI consistency and builds the console runtime in Docker. It does not deploy to a host or console.
 
-The developer successfully built RC2 using the supplied script (Rust 1.99.0; build ID 20261208T154757Z-30a232350440). The exact output ELF has not yet been supplied for independent artifact inspection.
+The developer successfully built RC2 using the supplied script (Rust 1.99.0; build ID 20261208T154757Z-30a232350440). The subsequent clean review build completed with build ID 20261208T180912Z-947ac1666d4c. Neither output ELF has been independently inspected yet; the new console hardware test is pending. See [DOWNLOAD-PREPARATION.md](DOWNLOAD-PREPARATION.md).
 
 ```sh
 sha256sum "build/monkey mount v4.4-sourceguard-rc2.elf"
