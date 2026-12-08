@@ -27,7 +27,16 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 ## Development and validation
 
-**Compatibility scope:** PS5 titles and homebrew: tested. PS4 titles and homebrew: not tested.
+**Compatibility scope:**
+
+- PS5 titles and homebrew: tested.
+- PS4 titles and homebrew: not tested.
+- Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
+- LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
+- Network streaming: ZSTD-packed folders tested; network LZ4 launch is not validated.
+- FF/PFSC disk-image support (LVD): not included in this release.
+
+These observations do not guarantee compatibility with every title or package.
 
 The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
 
