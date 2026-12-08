@@ -1,8 +1,14 @@
-# Monkey Mount — SourceGuard
+# Monkey Mount — PS5 Homebrew
 
 **Monkey Incorporate · v4.4 RC2 · Release candidate**
 
-Monkey Mount is an independent homebrew research project for managing local and network-hosted content through a unified library. It brings together Banana Drive, Banana Network and SourceGuard on top of existing open-source runtime foundations.
+Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
+
+## Supported platforms
+
+- **Console:** PS5 with a compatible homebrew environment and ELF loader. Tested on firmware 13.60; other firmware versions are not certified by this release.
+- **Host:** Monkey Network Server 1.2.0 for Windows x64, Linux x64 and Linux ARM64, with an optional Linux x64 GTK3 desktop application.
+- **Connectivity:** Local storage, USB storage and a trusted private LAN. Network-hosted content requires the host server; local storage does not.
 
 > **Private release preparation:** This repository is being assembled for public review. Source and binary distribution are not yet approved. The current build is a release candidate, not a stable release.
 
@@ -38,7 +44,7 @@ Earlier development builds demonstrated smooth ZSTD streaming on a standard giga
 - [Release checklist](docs/RELEASE-GATES.md)
 - [Network server instructions](docs/SERVER.md)
 
-Documentation is being assembled alongside the source and distribution review. No executable downloads are available from this repository yet.
+Documentation is being assembled alongside the source and distribution review. The executable download candidates are currently staged in a private release draft; public downloads are not yet approved.
 
 ## Safety and independence
 
