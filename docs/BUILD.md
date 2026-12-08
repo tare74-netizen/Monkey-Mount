@@ -2,6 +2,20 @@
 
 The source distribution is being prepared. These instructions describe the verified RC2 development layout; no executable is published here yet.
 
+## Prepare the pinned upstream inputs (private source review)
+
+Once the 436-file source review snapshot has been imported, work from the repository root. Verify the source snapshot before fetching dependencies:
+
+```sh
+sha256sum -c --quiet SOURCE-SHA256SUMS
+python3 scripts/prepare-upstream-inputs.py --fetch
+python3 scripts/prepare-upstream-inputs.py
+```
+
+The helper checks the file size, SHA-256 and upstream Git blob identity for all six inherited local runtime inputs. It uses immutable Kraken and Dump Forge commit URLs, not latest releases. It refuses to overwrite different existing inputs. Downloaded files are local-only and must not be committed. The maintainer's original private ZIP is no longer required for this proposed preparation path.
+
+The helper was exercised offline against the actual RC2 inputs: all six verified, the already-present input check passed, corrupt existing input was rejected without overwriting it, and a bad final download was rejected before writing any downloaded file. Live HTTPS retrieval and a clean console build have not yet been tested. Source availability and redistribution obligations remain release gates. This helper is not a substitute for corresponding source, nor a public release approval.
+
 ## Console target
 
 Use Linux or WSL2 with Docker, Bash, Python 3 and standard command-line tools. Docker must be running; the first build needs internet access to obtain the pinned dependencies. Prefer a separate working directory and retain the previous release candidate. Do not use historical deployment helpers.
