@@ -1,0 +1,30 @@
+# Monkey Mount v4.4 — SourceGuard RC2
+
+**Proposed tag: v4.4-rc2 | Pre-release | 2026-12-08**
+
+Private release preparation. No tag or public release has been created yet.
+
+## Changes
+
+- Prevents unnecessary SourceGuard panel clearing and DOM replacement during polling; suppresses overlapping requests and stale responses.
+- Adds visible shared Home management in Banana Network, with selection and entry points from catalog and installed lists.
+- Presents saved and prepared compatibility profiles as readable text. Raw technical data is separated from the normal view.
+- Unifies runtime version display and build identification.
+- Exposes read-only pause reason information.
+- Retains RC1 guarded switching, source-specific profiles, existing PlayGo policy, read-only storage inspection and ownership safeguards.
+- No changes to the underlying Banana Drive/Network engines, BNP2, AMPR runtime source, NativeGuard or Server 1.2.0 in this hotfix.
+
+## Evidence
+
+- Developer build completed successfully: 4.4-sourceguard-rc2, build 20261208T154757Z-30a232350440.
+- Developer reported good gameplay on physical hardware with no observed gameplay-impacting issues in tested sessions. The report does not certify every title or management operation.
+- Archived host checks: 102 tests, 96 passed, 2 failed, 4 skipped. Six new RC2 checks passed. The two failures also occurred in RC1 (historical exact-source assertions for v37/v38).
+- JavaScript syntax, simulated polling behavior, protected-core comparisons and package integrity checks are recorded in the RC2 test report. These do not replace physical browser tests.
+
+## Known limitations
+
+Native A53/Dev Install removal, exact freed storage, comprehensive rest-mode recovery, interruption/rollback and all source-switch combinations require further hardware validation. SourceGuard's network view is not a permanent offline-host inventory. Source identity is path-based locally; the local cache remains title-keyed. Home icon graphics are unchanged. Prepared settings are not runtime module introspection.
+
+Server Windows desktop runtime validation remains pending; Linux x64 GTK was exercised under Xvfb in the earlier server handoff. ARM64 is headless in the distributed development build. Network LZ4 launch is not validated. No automatic discovery or encrypted WAN transport is offered.
+
+Report issues with minimal reproduction steps, version/build ID, firmware, source format, compatibility settings and sanitized diagnostics. Do not attach commercial content, credentials, personal logs or saved data.
