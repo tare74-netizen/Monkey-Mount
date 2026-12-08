@@ -28,7 +28,7 @@ The debug variants listed in upstream manifests are not RC2 build inputs.
 
 ## Modified network AMPR source
 
-The current RC2 source trees were compared byte-for-byte to separately supplied AMPR 0.5.1 and 0.5.2 source archives. These archives were the baseline for the comparison; independent tag/commit correspondence is still to be verified.
+The current RC2 source trees were compared byte-for-byte to separately supplied AMPR 0.5.1 and 0.5.2 source archives. The original development archives were the initial baseline. Independent Git blob comparisons of the reviewed build commit a522a390ad31b2e543a9a770e461517b55eb079c against upstream commits e1789c11bf36c2f4e9b67c5452935c1816674a2c (0.5.1) and ae5e1d1ec6834a4bdc8daf8f9990292f093db0fb (0.5.2) subsequently confirmed 142 identical, six modified, three added and zero removed files in each reviewed network tree.
 
 | Version | Baseline files | Identical | Modified | Added | Removed |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -43,8 +43,8 @@ The reviewed source export preserves the modified build inputs. Do not substitut
 
 ## Remaining build and release gates
 
-1. Obtain and preserve exact corresponding source revisions, build scripts and license notices for the six inherited binaries. Matching published fingerprints resolves the binary-identity question, not the full source or toolchain question.
+1. Six inherited binary identities and their pinned upstream source snapshots are preserved and checksum-verified. Matching published fingerprints resolves binary identity, not all source, toolchain or redistribution questions.
 2. Check any external/proprietary SDK dependency in the upstream compatibility-module build recipes. Do not distribute proprietary SDK contents. Document prerequisites honestly; distinguish building Monkey from independently rebuilding every upstream binary.
-3. Validate a fresh checkout with all legitimately distributable, pinned build inputs. Verify the console build and test the resulting ELF on physical hardware. The review ZIP currently requires the original private archive to restore six withheld build inputs and is not a standalone public source release.
-4. Record hashes for the actual tested ELF and the generated network modules. Build timestamps/toolchain and dependency availability may differ; no bit-for-bit reproducibility claim is made.
+3. The maintainer successfully ran scripts/prepare-upstream-inputs.py --fetch to retrieve and verify all six exact inputs, built the reviewed checkout, and reported the new console ELF works as before on physical hardware. The original private archive is no longer required to retrieve these six files. The exact upstream module build and redistribution review remains open.
+4. Tested ELF SHA-256 95a69edb8d1a5bc80eda32d803fb7dc422e907d4128724a3ac566166c5f44f6b; network module fingerprints and private release asset hashes are recorded in RC2-DISTRIBUTION-AUDIT.md and RC2-ARTIFACT-INVENTORY.md. Build timestamps/toolchain and dependency availability may differ; no bit-for-bit reproducibility claim is made.
 5. Keep the repository private until release gates are closed. Do not publish an incomplete source release or replace validated components just to simplify packaging.
