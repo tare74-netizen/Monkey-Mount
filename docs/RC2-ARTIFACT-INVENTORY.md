@@ -40,3 +40,7 @@ d69fb4fb8083c8e0df505cd8f4cafc473da6eb7dac35d2000af5509ac3991a9d  Monkey-Mount-v
 ```
 
 These remain private candidate artifacts, not approved for distribution. The console ELF and exact checkout source archive hashes are unchanged; the other six hashes changed. The new packages have not been independently inspected by the reviewer.
+
+## Private release upload verification
+
+GitHub Releases API confirms draft=true, prerelease=true, target a522a390ad31b2e543a9a770e461517b55eb079c, and nine uploaded assets. All eight published-by-API asset SHA-256 values match the revised local inventory above. SHA256SUMS.txt itself has GitHub-reported SHA-256 3e4087c49525c79559b4afb886d9ab2480fdc0f55a52e1b7a038637eb12212c0. Draft upload is not publication approval. Remaining corresponding-source and dependency notice checks are open.
