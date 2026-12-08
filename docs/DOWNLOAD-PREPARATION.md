@@ -9,7 +9,7 @@ This is staging only, not a release approval. Keep the repository private. Do no
 - With a compatible Go toolchain, the root build-all.sh completed, including the three default server targets and the console release build.
 - Console build ID: `20261208T180912Z-947ac1666d4c`.
 - Console build success marker: MONKEY_KRAKEN_HOME_UNINSTALL_BUILD_OK.
-- New console hardware validation is pending. No new GTK desktop build or host runtime validation is claimed. Exact artifact hashes have not yet been reported.
+- On 2026-12-08 the maintainer reported that the newly built GitHub ELF works as before on the physical console. This is a general functional observation, not an exhaustive regression test. No new GTK desktop build or host runtime validation is claimed. Exact artifact hashes have not yet been reported.
 
 ## Stage the existing build without changing the source checkout
 
