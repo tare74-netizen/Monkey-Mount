@@ -2,7 +2,7 @@
 
 **Monkey Incorporate | Pre-release candidate**
 
-Independent homebrew research project integrating Banana Drive, Banana Network, SourceGuard and NativeGuard, with Monkey Network Server 1.2.0.
+Independent homebrew content manager for PlayStation 5 (PS5), integrating Banana Drive, Banana Network, SourceGuard and NativeGuard, with Monkey Network Server 1.2.0 for Windows and Linux hosts. Requires a compatible homebrew environment and ELF loader on the console. Tested on firmware 13.60; other firmware versions have not been certified.
 
 ## Downloads (private staging)
 
