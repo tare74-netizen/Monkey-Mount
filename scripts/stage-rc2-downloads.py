@@ -72,7 +72,7 @@ def main():
         osname, arch = platform.split("/")
         if f"GOOS={osname}" not in info or f"GOARCH={arch}" not in info:
             raise SystemExit(f"Unexpected platform: {filename}")
-        go_info[filename] = info
+        go_info[filename] = filename + ": " + info.splitlines()[0].rsplit(": ", 1)[-1] + "\n" + "\n".join(info.splitlines()[1:])
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rc2-stage-", dir=out.parent) as tmp:
         stage = P(tmp) / "downloads"
