@@ -13,7 +13,16 @@ Independent homebrew content manager for PlayStation 5 (PS5), integrating Banana
 
 ## Validation
 
-**Compatibility scope:** PS5 titles and homebrew: tested. PS4 titles and homebrew: not tested.
+**Compatibility scope:**
+
+- PS5 titles and homebrew: tested.
+- PS4 titles and homebrew: not tested.
+- Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
+- LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
+- Network streaming: ZSTD-packed folders tested; network LZ4 launch is not validated.
+- FF/PFSC disk-image support (LVD): not included in this release.
+
+These observations do not guarantee compatibility with every title or package.
 
 The maintainer successfully built the source-review checkout and reported that the console ELF works as before on physical hardware (firmware 13.60). All four host targets built successfully; their complete runtime validation remains open. This is a release candidate, not universal compatibility certification.
 
