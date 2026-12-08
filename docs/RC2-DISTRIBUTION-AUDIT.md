@@ -35,3 +35,7 @@ readelf rejected the wrapped SPRX files. The reviewed AMPR Makefile explicitly c
 The Ubuntu-packaged Go toolchain has no LICENSE at GOROOT/LICENSE. The exact upstream [Go 1.24.13 license](https://github.com/golang/go/blob/go1.24.13/LICENSE) was retrieved and preserved in [licenses/GO-1.24.13-LICENSE.txt](../licenses/GO-1.24.13-LICENSE.txt). Its wording differs from the earlier generic reference. Include the exact notice in future server packages and inspect any additional applicable notices. The original source manifest and runtime are unchanged.
 
 The Linux server files contain debug information; check for local build paths in all host executables before distribution. If paths are present, rebuild only affected host binaries with appropriate path remapping and regenerate package hashes. Do not modify the tested console ELF for this purpose.
+
+## Host build path check
+
+The maintainer reported the expected FSELF magic 4f153d1d in all five inspected libSceAmpr.sprx copies. The string scan for private path prefixes returned 4 matches in Windows x64, 4 in GTK x64, 3 in Linux ARM64 and 3 in Linux x64. These are counts of matching strings, not necessarily unique paths. Rebuild only the host targets with Go -trimpath, repeat the path check, verify the host build metadata, and regenerate host packages and checksums. Preserve the existing tested console ELF and its recorded SHA-256. Do not treat this remediation as closure of the remaining licensing gates.
