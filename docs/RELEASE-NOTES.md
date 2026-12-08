@@ -26,7 +26,7 @@ Private release preparation. A private release draft exists; no public release h
 
 ## Known limitations
 
-**Compatibility scope:** Tested with PS5 titles and homebrew only. PS4 PKG/FPKG compatibility has not been tested and is not guaranteed.
+**Compatibility scope:** PS5 titles and homebrew: tested. PS4 titles and homebrew: not tested.
 
 Native A53/Dev Install removal, exact freed storage, comprehensive rest-mode recovery, interruption/rollback and all source-switch combinations require further hardware validation. SourceGuard's network view is not a permanent offline-host inventory. Source identity is path-based locally; the local cache remains title-keyed. Home icon graphics are unchanged. Prepared settings are not runtime module introspection.
 
