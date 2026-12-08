@@ -372,8 +372,8 @@ async function rc3RenderProfile(root,e,controls){
  const net=e.kind==='network';const p=net?(rc3Profiles.get(e.key)||await bnReq('profile',{path:e.path,action:'get'})):(await api({operation:'advanced_settings',source:e.path})).overrides;
  if(net)rc3Profiles.set(e.key,p);
  if(!root.isConnected||token!==rc3ProfileToken||rc3Key!==e.key)return;
- const spec=rc3ProfileSpec(e),form=node('form','rc3-profile'),grid=node('div','setting-grid'),initial={},fields={};
- const note=node('p','detail-muted','Saved source profile. Changes apply on the next Install / Mount or safe PKG scan.');
+ const spec=rc3ProfileSpec(e),form=node('form','rc3-profile'),grid=node('div','setting-grid'),initial={},fields={},help=node('details','rc3-profile-help');help.append(node('summary',null,'About these options'));
+ const note=node('p','detail-muted rc3-profile-note','Saved source profile. Changes apply on the next Install / Mount or safe PKG scan.');
  const save=button('Save game settings','primary');save.type='submit';save.disabled=true;
  const setDirty=()=>{rc3Dirty=Object.keys(fields).some(k=>(fields[k].type==='checkbox'?fields[k].checked:fields[k].value)!==initial[k]);save.disabled=!rc3Dirty||rc3Saving;controls(rc3Dirty||rc3Saving);note.textContent=rc3Dirty?'Unsaved changes — save before mounting.':'Saved source profile.';};
  for(const [key,label,opts] of spec.selects){const field=node('div','setting-field'),lab=node('label',null,label),select=node('select','native-select');select.name=key;select.id=lab.htmlFor='rc3-profile-'+key;
@@ -381,10 +381,10 @@ async function rc3RenderProfile(root,e,controls){
  select.value=p[key]??(key==='mode'?'managed':'auto');if(!select.value)throw Error('Unknown saved '+key+' option');
  if(key==='mode'&&e.game.status==='duplicate')select.disabled=true;
  if(key==='ampr'&&!net&&e.game.format==='debug_pkg'&&select.value==='off')throw Error('PKG requires AMPR; review its saved profile in diagnostics.');
- initial[key]=select.value;fields[key]=select;field.append(lab,select,sgHint(key,net));grid.append(field);}
- for(const [key,label] of spec.checks){const field=node('label','setting-field'),input=node('input');input.type='checkbox';input.name=key;input.checked=p[key]===true;initial[key]=input.checked;fields[key]=input;field.append(input,node('span',null,label),sgHint(key,net));grid.append(field);}
+ initial[key]=select.value;fields[key]=select;field.append(lab,select);const hint=sgHint(key,net);hint.textContent=label+': '+hint.textContent;help.append(hint);grid.append(field);}
+ for(const [key,label] of spec.checks){const field=node('label','setting-field rc3-check'),input=node('input');input.type='checkbox';input.name=key;input.checked=p[key]===true;initial[key]=input.checked;fields[key]=input;field.append(input,node('span',null,label));const hint=sgHint(key,net);hint.textContent=label+': '+hint.textContent;help.append(hint);grid.append(field);}
  if(!net&&fields.playgo)fields.playgo.addEventListener('change',()=>{if(fields.playgo.value==='off')fields.force_playgo.checked=false;});
- form.addEventListener('change',setDirty);form.append(grid,note,save);root.replaceChildren(form);controls(false);
+ form.addEventListener('change',setDirty);form.append(grid,note,save,help);root.replaceChildren(form);controls(false);
  form.addEventListener('submit',async ev=>{
  ev.preventDefault();if(!rc3Dirty||rc3Saving||ui.busy||bnBusy||rc3Operation||rc3Key!==e.key)return;
  rc3Saving=true;save.disabled=true;controls(true);
@@ -833,7 +833,7 @@ async function bnRun(fn,track=false){if(bnBusy||ui.busy)return;bnBusy=true;let t
 async function bnLoad(){if(bnLoaded)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;await bnInstalled();bnStatus('Settings loaded.');});}
 async function rc3RefreshNetwork(automatic=false){if(rc3Dirty||rc3Saving||ui.busy||bnBusy)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');return;}if(automatic&&(krakenState?.running||[]).length){rc3NetworkStatus('Network refresh deferred while a title is running. Use Rescan when ready.');return;}await bnInstalled();await bnScan(false);});}
 async function bnSave(){const v=await bnReq('settings',bnRead());bnApply(v);rc3Profiles.clear();return v;}
-function rc3NetworkStatus(message,error=false){$('bn-connection').textContent=message;const el=$('rc3-network-summary');el.textContent=message;el.className='message-box'+(error?' error':'');}
+function rc3NetworkStatus(message,error=false){$('bn-connection').textContent=message;const el=$('rc3-network-summary');el.textContent=message;el.className='rc3-network-status'+(error?' error':message.startsWith('Network connected')?' connected':'');}
 async function rc3Connect(){await bnSave();bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');bnStatus('Settings saved.');return;}await bnInstalled();await bnScan(true);}
 const bnLabels={available:'Available',network:'Network Home owner',native:'Console install protected',local_or_foreign:'Local / other Home entry',other_network:'Other network source',pending:'Pending network operation',unknown:'Ownership not verified'};
 function bnOwnership(game){const o=game.ownership||{state:'unknown'};const el=document.createElement('span');el.title='Ownership at last catalog or installed-list refresh; open SourceGuard for current shared Home evidence.';el.className='bn-state '+(o.state==='available'||(o.state==='network'&&o.mount==='mounted')?'good':'warn');el.textContent='Last list: '+(bnLabels[o.state]||o.state)+(o.running?' · Running':'')+(o.mount?' · Mount: '+o.mount:'');return el;}

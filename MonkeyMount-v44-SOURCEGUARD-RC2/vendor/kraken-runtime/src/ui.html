@@ -76,8 +76,31 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 .rc3-source input{margin-top:4px;accent-color:var(--yellow);flex-shrink:0}.rc3-source span{min-width:0;overflow-wrap:anywhere}
 .rc3-source small{display:block;color:var(--muted);margin-top:4px;line-height:1.45}
 .rc3-game-icon{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--panel2)}
-.rc3-profile .setting-grid{grid-template-columns:1fr;gap:10px}.rc3-profile .setting-field{min-width:0}.rc3-profile label{overflow-wrap:anywhere}
-.rc3-profile .setting-field .detail-muted{margin:4px 0}.rc3-home-status{margin:8px 0;overflow-wrap:anywhere}
+.rc3-profile .setting-grid{grid-template-columns:minmax(0,1fr);gap:7px}
+.rc3-profile .setting-field{min-width:0;gap:4px}
+.rc3-profile .setting-field label,.rc3-profile .rc3-check span{font-size:12px;line-height:1.35;overflow-wrap:anywhere;font-weight:650}
+.rc3-profile .setting-field select,#rc3-settings-source{width:100%;height:auto;min-height:34px;padding:6px 8px;border-radius:8px;font-size:12px}
+.rc3-profile .rc3-check{display:flex;align-items:center;gap:9px;min-height:32px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.rc3-profile .rc3-check input[type=checkbox]{appearance:auto;width:17px;height:17px;min-width:17px;min-height:17px;flex:none;margin:0;padding:0;accent-color:var(--accent)}
+.rc3-profile .rc3-profile-help{margin:8px 0;font-size:11px;color:var(--muted);line-height:1.45}
+.rc3-profile .rc3-profile-help summary{cursor:pointer;color:var(--accent2);padding:5px 0}
+.rc3-profile .rc3-profile-help p{word-break:normal;overflow-wrap:anywhere;margin:5px 0}
+.rc3-profile .btn{width:100%;min-height:36px;padding:7px 10px;margin-top:5px}
+.rc3-profile .rc3-profile-note{font-size:11px;line-height:1.45;word-break:normal;margin:7px 0}
+#source-details h3:not(.detail-title){font-size:13px;margin:12px 0 6px}
+#source-details .rc3-source{padding:7px 8px;gap:8px;margin:4px 0}
+#source-details .rc3-source b{font-size:12px}
+#source-details .rc3-source small{font-size:10px;margin-top:2px;line-height:1.4}
+#source-details .rc3-home-status{word-break:normal}
+#source-details .action-stack{gap:6px;margin-top:12px}
+#source-details .action-stack .btn{min-height:36px;padding:7px 9px}
+#rc3-network-summary{display:flex;align-items:center;gap:8px;min-height:24px;padding:3px 0;margin:-8px 0 12px;border:0;border-radius:0;background:transparent;color:var(--muted);font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+#rc3-network-summary::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--muted)}
+#rc3-network-summary.connected::before{background:var(--green)}
+#rc3-network-summary.error{color:var(--red)}
+#rc3-network-summary.error::before{background:var(--red)}
+@media(max-width:800px){.rc3-profile .rc3-check{min-height:40px}.rc3-profile .setting-field select,#rc3-settings-source{min-height:40px}}
+.rc3-home-status{margin:8px 0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -110,7 +133,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <section id="view-library" class="view active" aria-labelledby="library-title">
  <div class="heading"><h1 id="library-title">The Banana Arcade 🍌</h1><p>Local and network titles in one library. Select a title, then its source.</p></div>
  <div class="hero"><div class="hero-copy"><span class="tag"><i class="dot"></i> BANANA DRIVE · ONE SLOT</span><h2 id="hero-title">Go bananas. Mount one game.</h2><p id="hero-description">Your original game files stay untouched. When the PS5 native runtime is connected, choose a game for the one virtual slot. No monkey business with your saves.</p><button class="btn primary" data-view="drive">Network settings <svg><use href="#i-arrow"/></svg></button></div><div class="hero-art" aria-hidden="true"><img src="/assets/monkey-mascot.webp" alt="" decoding="async"></div></div>
- <div id="rc3-network-summary" class="message-box" role="status" aria-live="polite">Network not checked.</div><div class="library-controls"><div><h2 class="section-title">Discovered games <span id="game-count" style="color:#96a7c4;font-size:12px"></span></h2><p class="section-sub" id="filter-count">Searching the banana stash…</p></div><div class="control-set"><label class="searchbox"><span class="sr-only">Search games</span><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search games or IDs…" autocomplete="off"></label><label><span class="sr-only">Filter format</span><select id="format-filter" class="native-select"><option value="all">All formats</option><option value="pkg">PKG / FPKG</option><option value="local">Local sources</option><option value="ssd">Internal SSD</option><option value="usb">USB storage</option><option value="network">Network sources</option><option value="installed">Installed Home titles</option><option value="folder">Folders</option><option value="other">Other</option></select></label></div></div>
+ <div id="rc3-network-summary" class="rc3-network-status" role="status" aria-live="polite">Network not checked.</div><div class="library-controls"><div><h2 class="section-title">Discovered games <span id="game-count" style="color:#96a7c4;font-size:12px"></span></h2><p class="section-sub" id="filter-count">Searching the banana stash…</p></div><div class="control-set"><label class="searchbox"><span class="sr-only">Search games</span><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search games or IDs…" autocomplete="off"></label><label><span class="sr-only">Filter format</span><select id="format-filter" class="native-select"><option value="all">All formats</option><option value="pkg">PKG / FPKG</option><option value="local">Local sources</option><option value="ssd">Internal SSD</option><option value="usb">USB storage</option><option value="network">Network sources</option><option value="installed">Installed Home titles</option><option value="folder">Folders</option><option value="other">Other</option></select></label></div></div>
  <div class="library-layout"><div id="game-grid" class="cards" aria-label="Discovered game sources"><div class="empty">Loading library…</div></div><aside id="source-details" class="detail-panel" aria-label="Selected game details"><div class="detail-icon"><svg><use href="#i-disc"/></svg></div><h3 class="detail-title">Pick your banana 🍌</h3><p class="detail-muted">Pick a game from the jungle. Monkey Mount handles the complicated stuff.</p></aside></div>
 </section>
 <section id="view-drive" class="view" aria-labelledby="drive-title"><div class="heading"><h1 id="drive-title">Network settings</h1><p>Set the server address once. Check connection saves settings and loads the advertised game library into Banana Drive. Configure physical game folders on the server application.</p></div>
@@ -572,8 +595,8 @@ async function rc3RenderProfile(root,e,controls){
  const net=e.kind==='network';const p=net?(rc3Profiles.get(e.key)||await bnReq('profile',{path:e.path,action:'get'})):(await api({operation:'advanced_settings',source:e.path})).overrides;
  if(net)rc3Profiles.set(e.key,p);
  if(!root.isConnected||token!==rc3ProfileToken||rc3Key!==e.key)return;
- const spec=rc3ProfileSpec(e),form=node('form','rc3-profile'),grid=node('div','setting-grid'),initial={},fields={};
- const note=node('p','detail-muted','Saved source profile. Changes apply on the next Install / Mount or safe PKG scan.');
+ const spec=rc3ProfileSpec(e),form=node('form','rc3-profile'),grid=node('div','setting-grid'),initial={},fields={},help=node('details','rc3-profile-help');help.append(node('summary',null,'About these options'));
+ const note=node('p','detail-muted rc3-profile-note','Saved source profile. Changes apply on the next Install / Mount or safe PKG scan.');
  const save=button('Save game settings','primary');save.type='submit';save.disabled=true;
  const setDirty=()=>{rc3Dirty=Object.keys(fields).some(k=>(fields[k].type==='checkbox'?fields[k].checked:fields[k].value)!==initial[k]);save.disabled=!rc3Dirty||rc3Saving;controls(rc3Dirty||rc3Saving);note.textContent=rc3Dirty?'Unsaved changes — save before mounting.':'Saved source profile.';};
  for(const [key,label,opts] of spec.selects){const field=node('div','setting-field'),lab=node('label',null,label),select=node('select','native-select');select.name=key;select.id=lab.htmlFor='rc3-profile-'+key;
@@ -581,10 +604,10 @@ async function rc3RenderProfile(root,e,controls){
  select.value=p[key]??(key==='mode'?'managed':'auto');if(!select.value)throw Error('Unknown saved '+key+' option');
  if(key==='mode'&&e.game.status==='duplicate')select.disabled=true;
  if(key==='ampr'&&!net&&e.game.format==='debug_pkg'&&select.value==='off')throw Error('PKG requires AMPR; review its saved profile in diagnostics.');
- initial[key]=select.value;fields[key]=select;field.append(lab,select,sgHint(key,net));grid.append(field);}
- for(const [key,label] of spec.checks){const field=node('label','setting-field'),input=node('input');input.type='checkbox';input.name=key;input.checked=p[key]===true;initial[key]=input.checked;fields[key]=input;field.append(input,node('span',null,label),sgHint(key,net));grid.append(field);}
+ initial[key]=select.value;fields[key]=select;field.append(lab,select);const hint=sgHint(key,net);hint.textContent=label+': '+hint.textContent;help.append(hint);grid.append(field);}
+ for(const [key,label] of spec.checks){const field=node('label','setting-field rc3-check'),input=node('input');input.type='checkbox';input.name=key;input.checked=p[key]===true;initial[key]=input.checked;fields[key]=input;field.append(input,node('span',null,label));const hint=sgHint(key,net);hint.textContent=label+': '+hint.textContent;help.append(hint);grid.append(field);}
  if(!net&&fields.playgo)fields.playgo.addEventListener('change',()=>{if(fields.playgo.value==='off')fields.force_playgo.checked=false;});
- form.addEventListener('change',setDirty);form.append(grid,note,save);root.replaceChildren(form);controls(false);
+ form.addEventListener('change',setDirty);form.append(grid,note,save,help);root.replaceChildren(form);controls(false);
  form.addEventListener('submit',async ev=>{
  ev.preventDefault();if(!rc3Dirty||rc3Saving||ui.busy||bnBusy||rc3Operation||rc3Key!==e.key)return;
  rc3Saving=true;save.disabled=true;controls(true);
@@ -1033,7 +1056,7 @@ async function bnRun(fn,track=false){if(bnBusy||ui.busy)return;bnBusy=true;let t
 async function bnLoad(){if(bnLoaded)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;await bnInstalled();bnStatus('Settings loaded.');});}
 async function rc3RefreshNetwork(automatic=false){if(rc3Dirty||rc3Saving||ui.busy||bnBusy)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');return;}if(automatic&&(krakenState?.running||[]).length){rc3NetworkStatus('Network refresh deferred while a title is running. Use Rescan when ready.');return;}await bnInstalled();await bnScan(false);});}
 async function bnSave(){const v=await bnReq('settings',bnRead());bnApply(v);rc3Profiles.clear();return v;}
-function rc3NetworkStatus(message,error=false){$('bn-connection').textContent=message;const el=$('rc3-network-summary');el.textContent=message;el.className='message-box'+(error?' error':'');}
+function rc3NetworkStatus(message,error=false){$('bn-connection').textContent=message;const el=$('rc3-network-summary');el.textContent=message;el.className='rc3-network-status'+(error?' error':message.startsWith('Network connected')?' connected':'');}
 async function rc3Connect(){await bnSave();bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');bnStatus('Settings saved.');return;}await bnInstalled();await bnScan(true);}
 const bnLabels={available:'Available',network:'Network Home owner',native:'Console install protected',local_or_foreign:'Local / other Home entry',other_network:'Other network source',pending:'Pending network operation',unknown:'Ownership not verified'};
 function bnOwnership(game){const o=game.ownership||{state:'unknown'};const el=document.createElement('span');el.title='Ownership at last catalog or installed-list refresh; open SourceGuard for current shared Home evidence.';el.className='bn-state '+(o.state==='available'||(o.state==='network'&&o.mount==='mounted')?'good':'warn');el.textContent='Last list: '+(bnLabels[o.state]||o.state)+(o.running?' · Running':'')+(o.mount?' · Mount: '+o.mount:'');return el;}

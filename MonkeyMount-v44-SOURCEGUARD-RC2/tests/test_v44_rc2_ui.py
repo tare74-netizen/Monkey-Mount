@@ -7,7 +7,7 @@ class SourceGuardRC2(unittest.TestCase):
  def setUp(self):
   self.ui=(SRC/'ui.html').read_text();self.web=(SRC/'web.rs').read_text()
  def test_single_version_source(self):
-  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3')
+  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3.1')
   self.assertIn('include_str!("monkey_version.txt")',self.web)
   self.assertEqual(self.web.count('"monkey_version": MONKEY_VERSION'),2)
   self.assertIn('option_env!("MONKEY_BUILD_ID")',self.web)
