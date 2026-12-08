@@ -1,0 +1,57 @@
+# Monkey Network Server 1.2.0
+
+Monkey Network Server is an integral part of Monkey Mount 4.4 SourceGuard RC2, not a separate release or repository. It implements the host side of Banana Network's BNP2 read-only content protocol. It does not run console software on the host.
+
+## Source layout
+
+The reviewed source snapshot contains the server under `Monkey-Network-Server-v1.2.0/source/`, including the Go application, Windows and Linux platform implementations, native desktop interfaces, embedded HTTP dashboard, tests and Python protocol reference. The server-specific COPYING file and Linux service examples are retained.
+
+The review ZIP is not yet imported into the repository. This document describes the intended source layout after that import.
+
+## Build the server independently
+
+Install Go 1.23 or a compatible later version. The server has no external Go module dependencies. From the repository root, after importing the reviewed source:
+
+```sh
+bash build-servers.sh
+```
+
+The script runs the Go tests and go vet before producing:
+
+| Target | File under build/server/ |
+| --- | --- |
+| Windows x64 desktop | MonkeyNetworkServer.exe |
+| Linux x64 headless / local dashboard | monkey-network-linux-x64 |
+| Linux ARM64 headless / local dashboard | monkey-network-linux-arm64 |
+
+For the optional Linux x64 GTK3 desktop build, install the C compiler, pkg-config and GTK3 development package, then run:
+
+```sh
+MONKEY_BUILD_GTK=1 bash build-servers.sh
+```
+
+Output: `build/server/monkey-network-desktop`. On Windows, with Go installed, run `build-server.ps1` from PowerShell to build only the Windows desktop executable.
+
+The console build is not required to build the host server. The root `build-all.sh` builds both, once the console's pinned local inputs are available.
+
+## Deploy and operate
+
+Use a trusted LAN only. Select the complete prepared content directory in the native desktop GUI, set the bind address to the host LAN IPv4, configure the allowed client IPv4 and BNP2 port (default 18773), save and start. Add more library roots with unique aliases if required. Do not expose BNP2 to the internet.
+
+Linux headless example:
+
+```sh
+./build/server/monkey-network-linux-x64 --config /path/to/monkey-server.json \
+  --root /path/to/library --bind HOST_LAN_IP --allow CONSOLE_LAN_IP \
+  --port 18773 --no-ui
+```
+
+Replace the example paths and address placeholders. Configuration is persisted; retain a backup before changing it. The optional CLI browser dashboard uses a separate local HTTP port (18774 by default); `--no-ui` disables the HTTP listener. The provided systemd example must be adapted to a non-root service account, binary location, configuration path and storage permissions before enabling it.
+
+Keep the host and network connection available while using network-hosted content. Close running titles before changing the library, configuration or server process. BNP2 does not provide transport encryption or cryptographic client authentication. Use host firewall rules and network isolation.
+
+On the console, use the matching host address and BNP2 port in Banana Network, test the connection, then browse the library. See [USAGE.md](USAGE.md) for the SourceGuard workflow.
+
+## Validation and release limitations
+
+The RC2 review records successful Go unit tests, go vet, Linux x64/ARM64 headless and Windows x64 desktop cross-compilation, and five Linux x64 protocol integration tests. These are not Windows or ARM64 runtime certification. The earlier Linux GTK desktop test was performed under Xvfb; the current source review did not rerun it. Executable distribution remains pending license and artifact review. The console and server are released together, while either may be rebuilt independently.
