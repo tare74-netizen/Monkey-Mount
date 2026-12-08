@@ -27,7 +27,7 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 ## Development and validation
 
-**Compatibility scope:** Tested with PS5 titles and homebrew only. PS4 PKG/FPKG compatibility has not been tested and is not guaranteed.
+**Compatibility scope:** PS5 titles and homebrew: tested. PS4 titles and homebrew: not tested.
 
 The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
 
