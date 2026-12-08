@@ -44,6 +44,8 @@ A subsequent clean review checkout build completed with identifier `20261208T180
 
 Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
 
+Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
+
 ## Documentation
 
 - [Installation and usage](docs/USAGE.md)
