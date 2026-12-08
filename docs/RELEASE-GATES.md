@@ -15,7 +15,8 @@ This is a release-preparation repository. Keep it private until the distribution
 - [x] Initial hardware check of the GitHub-built ELF: maintainer reports it works as before.
 - [ ] Complete additional hardware regression checks and host runtime tests.
 - [ ] Record additional hardware checks and known limits (source-switch failure, rollback, native removal, rest mode).
-- [ ] Stage exact artifact SHA-256 checksums, release notes, corresponding-source archive and issue reporting instructions. Private staging helper and [download plan](DOWNLOAD-PREPARATION.md) prepared; actual outputs still need review.
+- [x] Stage private download candidates including all five executable targets; maintainer reports all eight SHA-256 checks passed.
+- [ ] Record exact artifact hashes and source revision, inspect staged packages, finalize release notes and complete corresponding-source archive and notices. See [download plan](DOWNLOAD-PREPARATION.md).
 - [ ] Only after review, change visibility and create the v4.4-rc2 pre-release. Do not claim stable or universal compatibility.
 
 Reference: [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html), particularly sections 5–6. This checklist is not a legal certification. The full GPL text and upstream notices must accompany the actual source/binary distribution.
