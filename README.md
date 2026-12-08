@@ -23,6 +23,8 @@ SourceGuard keeps source-specific compatibility profiles and distinguishes verif
 
 The current release candidate is **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
 
+A subsequent clean review checkout build completed with identifier `20261208T180912Z-947ac1666d4c` after verified retrieval of all six inherited inputs. Hardware validation of that exact build is pending.
+
 Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
 
 ## Documentation
@@ -32,6 +34,9 @@ Earlier development builds demonstrated smooth ZSTD streaming on a standard giga
 - [Architecture and project history](docs/ARCHITECTURE.md)
 - [Credits and licensing](docs/CREDITS.md)
 - [Release notes and known limitations](docs/RELEASE-NOTES.md)
+- [Private download preparation](docs/DOWNLOAD-PREPARATION.md)
+- [Release checklist](docs/RELEASE-GATES.md)
+- [Network server instructions](docs/SERVER.md)
 
 Documentation is being assembled alongside the source and distribution review. No executable downloads are available from this repository yet.
 
