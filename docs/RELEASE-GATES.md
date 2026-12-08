@@ -12,7 +12,8 @@ This is a release-preparation repository. Keep it private until the distribution
 - [ ] Inspect the final ELF, both network SPRX variants and host binaries for source correspondence and any proprietary objects or material that must not be distributed.
 - [ ] Remove historical logs, personal paths/IPs, credentials, obsolete deployment helpers, unnecessary historical files and commercial content examples from the public export, without removing mandatory upstream notices.
 - [x] Regenerate and verify the source manifest; maintainer reports successful clean export build.
-- [ ] Complete hardware tests of the exact newly built ELF and host outputs.
+- [x] Initial hardware check of the GitHub-built ELF: maintainer reports it works as before.
+- [ ] Complete additional hardware regression checks and host runtime tests.
 - [ ] Record additional hardware checks and known limits (source-switch failure, rollback, native removal, rest mode).
 - [ ] Stage exact artifact SHA-256 checksums, release notes, corresponding-source archive and issue reporting instructions. Private staging helper and [download plan](DOWNLOAD-PREPARATION.md) prepared; actual outputs still need review.
 - [ ] Only after review, change visibility and create the v4.4-rc2 pre-release. Do not claim stable or universal compatibility.
