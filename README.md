@@ -6,30 +6,42 @@
 
 **Monkey Incorporate · v4.4 RC3.1 · Release candidate**
 
-## ⬇️ Download Monkey Mount v4.4 RC3.1
+Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
+
+Manage supported content on internal storage, USB storage and a trusted private network from a unified library and browser-based interface.
+
+## Downloads — v4.4 RC3.1
+
+> **Experimental pre-release:** compatibility is limited to tested configurations.
+
+### PS5 application
 
 **Console application:** [Monkey Mount RC3.1 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Mount-v4.4-RC3.1.elf)
 
-> **Tested environment and compatibility:** The maintainer's current test environment for **Monkey Mount v4.4 RC3.1** on PS5 firmware 13.60 consists of **Relapse, ELF Loader and KSLite 1.15 DR Test 3 Stable**. **KSLite 1.15 DR Test 3 Stable** is recommended when native A53 / Dev Install support is needed and has provided the best results in the maintainer's tests. **KSLite 1.11** has also been tested for ordinary Monkey Mount use when native installation through the Dev menu is not needed. Native installation is optional; a compatible KSLite runtime is still required. Users are advised to stick with a compatible version that has already worked reliably in their own setup, rather than changing a working configuration unnecessarily. Other versions and firmware combinations have not been verified.
+### Monkey Network Server 1.2.0
 
-**Monkey Network Server 1.2.0 — required for Banana Network / BananaPipe:**
-
-Download the console application and **one** server package matching your host computer:
+Required only for Banana Network / BananaPipe. Local Banana Drive use does not require the server.
 
 - [Windows x64 — desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Windows-x64.zip)
 - [Linux x64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-x64.tar.gz)
 - [Linux x64 — GTK3 desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-Desktop-x64.tar.gz)
 - [Linux ARM64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-ARM64.tar.gz)
 
-Banana Drive works with supported internal and USB storage without a network server. To access network-hosted content using Banana Network, the Monkey Network Server must also be running on a trusted private LAN.
-
 [**All RC3.1 release files, source code, licenses and checksums**](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc3.1) · [Server documentation](docs/SERVER.md)
 
-Public pre-release · Windows and Linux network servers, console application, source archive, licenses and SHA-256 checksums.
+## Tested environment and compatibility
 
-Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
+The maintainer's current test environment for **Monkey Mount v4.4 RC3.1** on PS5 firmware 13.60 consists of **Relapse, ELF Loader and KSLite 1.15 DR Test 3 Stable**.
 
-**Browser-based management:** Open the Monkey Mount management interface from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
+- **KSLite 1.15 DR Test 3 Stable** is recommended when native A53 / Dev Install support is needed and has provided the best results in the maintainer's tests.
+- **KSLite 1.11** has also been tested for ordinary Monkey Mount use when native installation through the Dev menu is not needed.
+- Native installation is optional; a compatible KSLite runtime is still required.
+
+**Recommendation:** Users are advised to stick with a compatible version that has already worked reliably in their own setup, rather than changing a working configuration unnecessarily. Other versions and firmware combinations have not been verified.
+
+## Browser-based management
+
+Open the Monkey Mount management interface from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
 
 ## Credits and acknowledgements
 
@@ -45,7 +57,6 @@ Monkey Mount is an independently developed project by Monkey Incorporate, built 
 
 Existing upstream engines, codecs and compatibility libraries are not claimed as original Monkey work. All respective copyright and license terms remain applicable. See the [complete credits and licensing record](docs/CREDITS.md) for precise component attribution, including inherited research and individual compatibility-code authors. Acknowledgements do not imply endorsement.
 
-
 ## Supported platforms
 
 - **Console:** PS5 with a compatible homebrew environment and ELF loader. Tested on firmware 13.60; other firmware versions are not certified by this release.
@@ -54,7 +65,7 @@ Existing upstream engines, codecs and compatibility libraries are not claimed as
 
 > **Release candidate:** RC3.1 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
 
-## Downloads
+## Release status
 
 The public repository contains the RC3.1 source tree. The RC3.1 binary release was published on 2026-12-09 as a public pre-release, not a stable release. RC2 is retained as a historical candidate. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and the scope of the completed checks and remaining review items.
 
