@@ -10,7 +10,7 @@
 
 **Console application:** [Monkey Mount RC3.1 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Mount-v4.4-RC3.1.elf)
 
-> **Important compatibility requirement:** According to the maintainer's hardware testing, correct operation of RC3.1 requires a compatible environment with native A53 / Dev Install support. The tested KSLite version is **1.15 DR Test 3 Stable** on PS5 firmware 13.60. Other versions with equivalent support may work but have not been verified.
+> **Important compatibility requirement:** KSLite **1.15 DR Test 3 Stable** is recommended because it has provided the best results in the maintainer's hardware testing on PS5 firmware 13.60. Using native A53 / Dev Install functionality is optional. However, a compatible KSLite version with the required runtime support is still necessary for other Monkey Mount functionality, even when native installation is not used. Alternative versions have not been verified.
 
 **Monkey Network Server 1.2.0 — required for Banana Network / BananaPipe:**
 
