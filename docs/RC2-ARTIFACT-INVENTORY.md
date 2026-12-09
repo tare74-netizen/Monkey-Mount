@@ -1,5 +1,7 @@
 # RC2 private artifact inventory — 2026-12-08
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 Maintainer-reported checksums from successfully verified private download staging. These are not independently rehashed by the repository reviewer because the binary assets remain on the maintainer's machine. No public release is authorized by this record.
 
 - Exact build checkout: `a522a390ad31b2e543a9a770e461517b55eb079c` (confirmed retrievable from GitHub).

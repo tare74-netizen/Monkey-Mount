@@ -1,5 +1,7 @@
 # Clean build validation — 2026-12-08
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 The private review branch `review/rc2-source` was successfully pushed from the maintainer's WSL environment. The maintainer then reported successful verification of SOURCE-SHA256SUMS followed by live HTTPS retrieval of all six inherited runtime inputs using scripts/prepare-upstream-inputs.py --fetch.
 
 All six passed size, SHA-256 and upstream Git blob verification. No files from the original private development archive were needed for this preparation step.

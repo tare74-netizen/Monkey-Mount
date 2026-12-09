@@ -1,5 +1,7 @@
 # Pinned upstream revisions — RC2
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 The following commit identities were retrieved from GitHub's commit endpoints for the named tags. They complement [RUNTIME-PROVENANCE.md](RUNTIME-PROVENANCE.md); they are not evidence of independently reproduced binaries.
 
 | Upstream | Tag | Commit |

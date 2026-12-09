@@ -1,12 +1,12 @@
 # Monkey Network Server 1.2.0
 
-Monkey Network Server is an integral part of Monkey Mount 4.4 SourceGuard RC2, not a separate release or repository. It implements the host side of Banana Network's BNP2 read-only content protocol. It does not run console software on the host.
+Monkey Network Server is an integral part of Monkey Mount 4.4 SourceGuard RC3.1; the host server version remains 1.2.0. It implements the host side of Banana Network's BNP2 read-only content protocol. It does not run console software on the host.
 
 ## Source layout
 
 The reviewed source snapshot contains the server under `Monkey-Network-Server-v1.2.0/source/`, including the Go application, Windows and Linux platform implementations, native desktop interfaces, embedded HTTP dashboard, tests and Python protocol reference. The server-specific COPYING file and Linux service examples are retained.
 
-The reviewed source is now imported on the private review branch.
+The source is available in the public repository. See [RC3.1 candidate review](RC3.1-REVIEW.md) for the published host archives and validation scope.
 
 ## Build the server independently
 
@@ -46,7 +46,7 @@ Linux headless example:
   --port 18773 --no-ui
 ```
 
-Replace the example paths and address placeholders. Configuration is persisted; retain a backup before changing it. The optional CLI browser dashboard uses a separate local HTTP port (18774 by default); `--no-ui` disables the HTTP listener. The provided systemd example must be adapted to a non-root service account, binary location, configuration path and storage permissions before enabling it.
+Replace the example paths and address placeholders. Configuration is persisted; retain a backup before changing it. The optional CLI browser dashboard binds to the host's loopback interface on HTTP port 18774 by default; it is distinct from the console-hosted management interface accessible from a computer on the trusted LAN. The `--no-ui` flag disables the HTTP listener. The provided systemd example must be adapted to a non-root service account, binary location, configuration path and storage permissions before enabling it.
 
 Keep the host and network connection available while using network-hosted content. Close running titles before changing the library, configuration or server process. BNP2 does not provide transport encryption or cryptographic client authentication. Use host firewall rules and network isolation.
 
@@ -54,7 +54,7 @@ On the console, use the matching host address and BNP2 port in Banana Network, t
 
 ## Validation and release limitations
 
-The RC2 review records successful Go unit tests, go vet, Linux x64/ARM64 headless and Windows x64 desktop cross-compilation, and five Linux x64 protocol integration tests. These are not Windows or ARM64 runtime certification. The earlier Linux GTK desktop test was performed under Xvfb; the current source review did not rerun it. On 2026-12-08 the maintainer reported successful completion of the full clean review build, including the three default server targets. The maintainer subsequently reported a successful optional GTK build and verified private download staging for all four server variants. New host runtime testing, license and artifact review remain pending. The console and server are released together, while either may be rebuilt independently.
+The RC2 review records successful Go unit tests, go vet, Linux x64/ARM64 headless and Windows x64 desktop cross-compilation, and five Linux x64 protocol integration tests. These are not Windows or ARM64 runtime certification. The earlier Linux GTK desktop test was performed under Xvfb; the current source review did not rerun it. On 2026-12-08 the maintainer reported successful completion of the full clean review build, including the three default server targets. The maintainer subsequently reported a successful optional GTK build and verified historical private download staging for all four server variants. The four variants were subsequently published with RC3.1. On 2026-12-09 the maintainer reported a fresh main checkout, successful host unit tests and all four host builds; see [RC3.1 candidate review](RC3.1-REVIEW.md). New host runtime testing, license and artifact review remain pending. The console and server are released together, while either may be rebuilt independently.
 
 ## Community performance testing
 

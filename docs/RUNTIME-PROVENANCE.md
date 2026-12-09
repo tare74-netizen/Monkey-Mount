@@ -1,5 +1,7 @@
 # Runtime provenance — v4.4 SourceGuard RC2
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 Audit date: 2026-12-08. Private release review; not a redistribution approval.
 
 ## Inherited local runtime binary fingerprints

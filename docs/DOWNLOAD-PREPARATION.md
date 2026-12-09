@@ -1,5 +1,7 @@
 # RC2 download preparation — private review
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 This is staging only, not a release approval. Keep the repository private. Do not tag or publish until the hardware, artifact inspection, corresponding source and licensing gates are complete.
 
 ## Verified maintainer results (2026-12-08)

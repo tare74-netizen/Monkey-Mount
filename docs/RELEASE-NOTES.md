@@ -4,6 +4,11 @@
 
 RC3.1 is the selected candidate. Matching verified title IDs are grouped into a unified library entry, source-specific settings remain separate, and the interface and network status are more compact. Monkey Network Server remains version 1.2.0. The maintainer reported successful RC3 operation and approved the RC3.1 interface on physical hardware. The exact RC3.1 build and 19 published assets are documented in [RC3.1 candidate review](RC3.1-REVIEW.md). Publication was confirmed on 2026-12-09. This is not a full regression certification or legal certification.
 
+
+**Browser-based management:** Open the Monkey Mount management interface from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
+
+For current usage, see [RC3.1 usage](USAGE.md). The historical RC2 records below are retained for provenance; they do not identify the currently published console binary.
+
 ---
 
 ## Historical RC2 release notes

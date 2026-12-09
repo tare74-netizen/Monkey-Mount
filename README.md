@@ -14,6 +14,8 @@ Public pre-release · Windows and Linux network servers, console application, so
 
 Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
 
+**Browser-based management:** Open the Monkey Mount management interface from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
+
 ## Credits and acknowledgements
 
 Monkey Mount is an independently developed project by Monkey Incorporate, built upon existing open-source technologies and research. Its aim is to explore new ideas, combine existing technologies and extend their capabilities. The developers and projects listed below are acknowledged solely as upstream sources of software, research or inspiration; they are not members of the Monkey Mount project or Monkey Incorporate, and their inclusion does not imply collaboration, participation, affiliation or endorsement. Special thanks to:
@@ -45,6 +47,7 @@ The public repository contains the RC3.1 source tree. The RC3.1 binary release w
 
 | Component | Purpose |
 | --- | --- |
+| Web management | Console-hosted browser interface accessible from a computer on the same trusted private LAN. |
 | Banana Drive | Manages supported package containers, extracted directories and ZSTD/LZ4-packed content on internal and USB storage. |
 | Banana Network | Provides on-demand access to prepared ZSTD content hosted on a trusted local network. |
 | BananaPipe (BNP2) | Custom read-only host-content protocol and corresponding server implementation. |
@@ -63,13 +66,13 @@ The maintainer selected RC3.1 after reporting successful RC3 operation and appro
 - PS5 titles and homebrew: tested.
 - PS4 titles and homebrew: not tested.
 - Local formats tested during development: compatible PKG/FPKG packages, plain extracted folders and Zstandard (ZSTD)-packed folders.
-- LZ4-packed folders: supported by the local runtime; full RC2 compatibility is not established.
+- LZ4-packed folders: supported by the local runtime; full RC3.1 compatibility has not been established.
 - Banana Network: Dump Forge ZSTD-MAX22 (compression level 22), tested and recommended. Aim for equivalent or better compression efficiency with a compatible packed format; alternative profiles and network LZ4 launch are not validated. Higher compression ratios reduce the amount of data transferred over the network and can improve effective read throughput because decompression takes place on the console. Actual performance also depends on decompression speed, access patterns and network latency.
 - FF/PFSC disk-image support (LVD): not included in this release.
 
 These observations do not guarantee compatibility with every title or package.
 
-The earlier RC2 release candidate was **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+For historical context only, the earlier RC2 release candidate was **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
 
 A subsequent clean review checkout build completed with identifier `20261208T180912Z-947ac1666d4c` after verified retrieval of all six inherited inputs. The maintainer subsequently reported that this newly built ELF works as before on the physical console. Comprehensive regression testing remains open.
 

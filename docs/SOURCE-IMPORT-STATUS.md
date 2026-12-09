@@ -1,5 +1,7 @@
 # RC2 source import status
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 Private release preparation — 8 December 2026.
 
 The reviewed source snapshot is ready for import into a separate review branch. It preserves the tested RC2 runtime source, platform code, both network AMPR source trees and Go application source. The build directory layout has deliberately not been reorganized.
