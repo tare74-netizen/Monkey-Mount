@@ -1,5 +1,7 @@
 # Source review validation — 8 December 2026
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 The source export is derived from the exact RC2 development archive (SHA-256 `4159966d41cd17bbe2c1990f9d9b1482735be102c796d7acb9d5132c3a0e0cfc`). This is a private review snapshot, not a public release or a replacement for the tested console build.
 
 | Check | Result |

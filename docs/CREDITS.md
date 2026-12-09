@@ -18,7 +18,7 @@ Monkey Incorporate is responsible for project direction, integration, Banana Dri
 - **Klaus Klein and The NetBSD Foundation, Inc.** — BSD-2-Clause lockf compatibility implementation.
 - **[PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk), FreeBSD, Rust, LLVM, SQLite, Go, GTK and compression-library contributors** — platform and build foundations, runtime libraries and dependencies. Applicable versions and copyright notices belong in the corresponding distribution.
 
-Thanks to the wider homebrew community. Acknowledgements do not imply endorsement.
+Thanks to the wider homebrew community. The listed upstream developers and projects are acknowledged solely as sources of software, research or inspiration; they are not members of Monkey Mount or Monkey Incorporate. These acknowledgements do not imply collaboration, participation, affiliation or endorsement.
 
 ## AI-assisted development
 

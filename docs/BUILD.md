@@ -20,7 +20,7 @@ The helper was exercised offline against the actual RC2 inputs: all six verified
 
 Use Linux or WSL2 with Docker, Bash, Python 3 and standard command-line tools. Docker must be running; the first build needs internet access to obtain the pinned dependencies. Prefer a separate working directory and retain the previous release candidate. Do not use historical deployment helpers.
 
-From the RC2 console source directory:
+From the console source directory (the historical RC2 directory name is retained for RC3.1):
 
 ```sh
 cat vendor/kraken-runtime/src/monkey_version.txt

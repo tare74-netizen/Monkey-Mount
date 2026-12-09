@@ -1,6 +1,6 @@
 # Installation and usage
 
-**Monkey Mount 4.4 SourceGuard RC2 — release candidate**
+**Monkey Mount 4.4 SourceGuard RC3.1 — release candidate**
 
 This guide assumes an existing compatible homebrew environment and content you are legally entitled to use. Back up saved data and keep the previous working build. Never run two mount managers during the same console boot. The management service is intended only for a trusted private network.
 
@@ -13,9 +13,9 @@ This guide assumes an existing compatible homebrew environment and content you a
 
 ## First launch
 
-Start from a fresh console boot with your already working compatible environment. Load only the RC2 ELF with your existing loader. No automatic deployment or jailbreak host is provided by this project. Open the management interface in a browser on the trusted LAN at `http://CONSOLE_LAN_IP:18765/`. Replace CONSOLE_LAN_IP with the actual address. Wait for the library scan.
+Start from a fresh console boot with your already working compatible environment. Load only the RC3.1 ELF with your existing loader. No automatic deployment or jailbreak host is provided by this project. Open the console-hosted management interface from a computer's web browser on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/`. Replace CONSOLE_LAN_IP with the actual address. Wait for the library scan. No separate PC management application is required. The console interface is distinct from the optional host-local server dashboard. Never expose either management interface to the public internet.
 
-Check `/api/health` on that same service. Expect `monkey_version` to be `4.4-sourceguard-rc2`. The build ID identifies the particular build. Inspect `pause_reasons`, `engine_stopped` and `native_sleep` if processing is paused. Do not bypass an active safety guard. Refresh the browser if an older UI remains cached.
+Check `/api/health` on that same service. Expect `monkey_version` to be `4.4-sourceguard-rc3.1`. The build ID identifies the particular build. Inspect `pause_reasons`, `engine_stopped` and `native_sleep` if processing is paused. Do not bypass an active safety guard. Refresh the browser if an older UI remains cached.
 
 ## Banana Drive
 
@@ -58,7 +58,7 @@ The server reads source files only. BNP2 has no transport encryption or cryptogr
 
 ## SourceGuard and compatibility
 
-The Home management panel is shared between Game library and Banana Network. A known title can have several local paths and network candidates. Only one verified active registration should be used at a time. Network candidates reflect the last successful browse, not a permanent inventory of offline hosts.
+RC3.1 groups matching verified title IDs into one library entry while retaining individual sources and source-specific settings. The Home management panel is shared between Game library and Banana Network. A known title can have several local paths and network candidates. Only one verified active registration should be used at a time. Network candidates reflect the last successful browse, not a permanent inventory of offline hosts.
 
 Close the running title before switching sources. Review the destination, version and profile. Use the explicit switch action only for a verified Monkey-owned registration. A native or uncertain owner is protected. A queued switch is not success: wait for verified status. If it reports needs_review or partial registration, stop and investigate. Do not delete unknown data to clear a conflict.
 

@@ -1,5 +1,7 @@
 # Monkey Mount v4.4 — SourceGuard RC2
 
+> **Historical RC2 record:** This document preserves the earlier review or staging state. The current public pre-release is RC3.1; see the [RC3.1 candidate review](RC3.1-REVIEW.md), [current release notes](RELEASE-NOTES.md) and [release checklist](RELEASE-GATES.md). Historical instructions and test results are not current publication status or RC3.1 certification.
+
 **Monkey Incorporate | Pre-release candidate**
 
 Independent homebrew content manager for PlayStation 5 (PS5), integrating Banana Drive, Banana Network, SourceGuard and NativeGuard, with Monkey Network Server 1.2.0 for Windows and Linux hosts. Requires a compatible homebrew environment and ELF loader on the console. Tested on firmware 13.60; other firmware versions have not been certified.
