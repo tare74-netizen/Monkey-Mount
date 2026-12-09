@@ -8,7 +8,20 @@
 
 ## ⬇️ Download Monkey Mount v4.4 RC3.1
 
-[**Download RC3.1 — GitHub Releases**](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc3.1)
+**Console application:** [Monkey Mount RC3.1 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Mount-v4.4-RC3.1.elf)
+
+**Monkey Network Server 1.2.0 — required for Banana Network / BananaPipe:**
+
+Download the console application and **one** server package matching your host computer:
+
+- [Windows x64 — desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Windows-x64.zip)
+- [Linux x64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-x64.tar.gz)
+- [Linux x64 — GTK3 desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-Desktop-x64.tar.gz)
+- [Linux ARM64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-ARM64.tar.gz)
+
+Banana Drive works with supported internal and USB storage without a network server. To access network-hosted content using Banana Network, the Monkey Network Server must also be running on a trusted private LAN.
+
+[**All RC3.1 release files, source code, licenses and checksums**](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc3.1) · [Server documentation](docs/SERVER.md)
 
 Public pre-release · Windows and Linux network servers, console application, source archive, licenses and SHA-256 checksums.
 
