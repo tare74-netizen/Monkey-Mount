@@ -2,7 +2,7 @@
 
 **Monkey Incorporate — independent homebrew research and development, 2026**
 
-Monkey Mount 4.4 SourceGuard RC2 / Monkey Network Server 1.2.0.
+Monkey Mount 4.4 SourceGuard RC3.1 / Monkey Network Server 1.2.0.
 
 Monkey Incorporate is responsible for project direction, integration, Banana Drive management extensions and interface, Banana Network architecture, BananaPipe (BNP2), host applications, network integration, cache ownership safeguards, SourceGuard, diagnostics and hardware testing. Existing upstream engines, codecs and compatibility libraries are not claimed as original Monkey work.
 
@@ -28,6 +28,6 @@ AI-assisted tools were used for implementation assistance, code generation, sour
 
 Monkey-authored additions and the host server are designated GNU GPL-3.0-or-later. Kraken and AMPR retain their upstream GPL notices; the inherited PlayGo and DLC components are identified by their upstream GPL notices. Other dependencies retain their own licenses. Preserve all original copyright and license texts. This credits page supplements, not replaces, those texts and complete corresponding source.
 
-**Distribution review pending:** the exact corresponding source and build scripts for inherited local AMPR 0.5.0/0.5.1, PlayGo Stub 0.6 and DLC Emulator 0.3, exact dependency licenses, Go/GTK distribution notices and final ELF inspection are not yet all verified. No public binary distribution is approved by this page. See [release gates](RELEASE-GATES.md).
+**License review record (2026-12-09):** the maintainer's preceding review identified Monkey Mount, Kraken, AMPR, PlayGo Stub and DLC Emulator as GPL-family components (recorded as GPLv3-or-later in that review), and identified GPL/BSD file-specific terms in the PS5 Payload SDK. Rust and Go license texts were collected, upstream credits were retained, and modified component sources were recorded as retained. The public RC3.1 release includes license and notice files. This records the completed license-identification review; it does not independently establish complete corresponding source for every distributed binary, all SDK-derived distribution rights, exact third-party notice coverage or final binary inspection. See [release gates](RELEASE-GATES.md).
 
 Monkey Mount is independent and is not affiliated with or endorsed by Sony Interactive Entertainment or the upstream developers. PlayStation and PS5 are trademarks of their respective owners. Use only software and content you are legally entitled to use.

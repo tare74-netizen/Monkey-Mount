@@ -37,6 +37,8 @@ NativeGuard is the existing protection layer for native installations. Storage I
 - 4.4 SourceGuard RC1: source selection, persistent profiles and guarded ownership switching.
 - 4.4 SourceGuard RC2: UI polling stability, shared Home presentation, readable settings, version/build metadata and pause reason reporting.
 
+- 4.4 SourceGuard RC3.1: selected compact interface candidate, unified library presentation and retained per-source settings; host server version remains 1.2.0. Public pre-release published 2026-12-09.
+
 ## Performance observations
 
 Earlier development sessions on standard 1 Gbit/s Ethernet reported smooth streaming after initial loading for tested content. Initial loading could be longer than a local installation. No universal frame-time, bandwidth or compatibility claim is made. The RC2 developer subsequently reported good gameplay without observed gameplay-impacting issues during the sessions tested.

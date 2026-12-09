@@ -20,6 +20,10 @@ The maintainer selected RC3.1 on 2026-12-09 local time (2026-12-08 UTC). Retain 
 
 ## Remaining review
 
-GitHub reports 19 uploaded assets for the separate RC3.1 release draft. Its reported ELF SHA-256 matches the maintainer-tested hash above; all four host package digests match the historical RC2 assets. The exact source-review archive and license notices are uploaded. This verifies asset metadata and transfer identity, not binary contents or complete corresponding source. The RC2 draft and assets remain intact. Do not mix RC2 console artifact checksums with the RC3.1 build identity. The source repository is now public; binary publication and the remaining distribution, corresponding-source, license-notice, privacy and hardware checks are separate matters. Preserve historical RC2 records separately.
+GitHub reports 19 uploaded assets for the RC3.1 pre-release. Its reported ELF SHA-256 matches the maintainer-tested hash above; all four host package digests match the historical RC2 assets. The exact source-review archive and license notices are uploaded. This verifies asset metadata and transfer identity, not binary contents or complete corresponding source. The RC2 draft and assets remain intact. Do not mix RC2 console artifact checksums with the RC3.1 build identity. The source repository and binary pre-release are now public (published 2026-12-09 at 00:00:32 UTC). Publication and the remaining corresponding-source, notice, privacy and hardware checks are separate matters. Preserve historical RC2 records separately.
+
+## Clean host build confirmation
+
+On 2026-12-09 the maintainer reported a fresh main checkout at `60d59b31f5eaa0c1615cb15168455ae099556731`, verified source hashes and successful host unit tests and all four host builds using Go 1.23.0. GTK dependencies resolved in the test environment. The tracked working tree remained clean. These local host binaries are not claimed to be byte-identical to the previously published host archives. The release tag retains the original artifact build revision.
 
 Network interruption recovery and launch notifications remain future development items, not validated features of this candidate.
