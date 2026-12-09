@@ -16,7 +16,7 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 
 ## Credits and acknowledgements
 
-Monkey Mount builds on the work of the PlayStation homebrew and open-source communities. Special thanks to:
+Monkey Mount is an independently developed project by Monkey Incorporate, built upon existing open-source technologies and research. Its aim is to explore new ideas, combine existing technologies and extend their capabilities. The developers and projects listed below are acknowledged solely as upstream sources of software, research or inspiration; they are not members of the Monkey Mount project or Monkey Incorporate, and their inclusion does not imply collaboration, participation, affiliation or endorsement. Special thanks to:
 
 - **[quer3q](https://github.com/quer3q) and contributors** — [Kraken Mount](https://github.com/quer3q/kraken-mount) and [ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng), whose runtime foundations are integrated and modified here; [PS5 Dump Forge](https://github.com/quer3q/ps5-dump-forge) for the packed-format ecosystem and build-recipe lineage.
 - **[drakmor](https://github.com/drakmor) and contributors** — AMPR emulator, ShadowMountPlus, PlayGo Stub and DLC Emulator; upstream research, inherited foundations and compatibility components.
