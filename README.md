@@ -41,7 +41,7 @@ The maintainer's current test environment for **Monkey Mount v4.4 RC3.1** on PS5
 
 ## Browser-based management
 
-Open the Monkey Mount management interface from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
+Monkey Mount can be managed directly on the PS5. As an additional option, the same management interface can also be accessed from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
 
 ## Credits and acknowledgements
 
@@ -73,7 +73,7 @@ The public repository contains the RC3.1 source tree. The RC3.1 binary release w
 
 | Component | Purpose |
 | --- | --- |
-| Web management | Console-hosted browser interface accessible from a computer on the same trusted private LAN. |
+| Web management | Console-hosted management interface, also accessible from a computer on the same trusted private LAN. |
 | Banana Drive | Manages supported package containers, extracted directories and ZSTD/LZ4-packed content on internal and USB storage. |
 | Banana Network | Provides on-demand access to prepared ZSTD content hosted on a trusted local network. |
 | BananaPipe (BNP2) | Custom read-only host-content protocol and corresponding server implementation. |
