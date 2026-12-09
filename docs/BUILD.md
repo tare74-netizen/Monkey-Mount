@@ -1,6 +1,6 @@
 # Build instructions — v4.4 RC3.1
 
-The existing build scripts are included in the exact RC3.1 source-review snapshot. The root `build-all.sh` wrapper predates RC3.1 and calls the host and console build scripts; the host and console entry points also exist separately. The maintainer reported a successful RC3.1 console build from commit `577d8897221cfc59457e96cba309e8004dcbd8ec` (build ID `20261208T222138Z-d5f1df07dedd`). A new independent end-to-end clean-environment run of the combined wrapper has not been verified. The procedures below retain the original RC2 layout and validation history; the source directory name still contains RC2. The source repository is public; the binary release remained a draft when this documentation was updated.
+The existing build scripts are included in the exact RC3.1 source-review snapshot. The root `build-all.sh` wrapper predates RC3.1 and calls the host and console build scripts; the host and console entry points also exist separately. The maintainer reported a successful RC3.1 console build from commit `577d8897221cfc59457e96cba309e8004dcbd8ec` (build ID `20261208T222138Z-d5f1df07dedd`). A new independent end-to-end clean-environment run of the combined wrapper has not been verified. The procedures below retain the original RC2 layout and validation history; the source directory name still contains RC2. The source repository and RC3.1 pre-release are public. On 2026-12-09 the maintainer also verified a fresh main checkout at `60d59b31f5eaa0c1615cb15168455ae099556731`: source hashes, host unit tests and all four host builds passed, with a clean tracked working tree. This host-only validation is distinct from the original release artifact build.
 
 ## Prepare the pinned upstream inputs
 
@@ -45,7 +45,7 @@ Keep the hash with the exact source revision and build log. A build ID includes 
 
 ## Host server
 
-The server source uses Go 1.23 or compatible later tooling. The root build-servers.sh expects the directory Monkey-Network-Server-v1.2.0/source. From the combined distribution root:
+The server source uses Go 1.23 or compatible later tooling. The clean host build used Go 1.23.0 explicitly because Ubuntu's Go 1.22.2 automatic toolchain selection attempted to download the unavailable unqualified `go1.23` toolchain. This records the successful test, not a recommendation to use an outdated toolchain for future releases. The root build-servers.sh expects the directory Monkey-Network-Server-v1.2.0/source. From the combined distribution root:
 
 ```sh
 bash build-servers.sh

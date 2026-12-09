@@ -18,7 +18,7 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 
 ## Downloads
 
-The public repository contains the RC3.1 source tree. At the time of this documentation update, the RC3.1 binary release remains a draft and is not publicly downloadable. RC2 is retained as a historical candidate. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and outstanding distribution checks.
+The public repository contains the RC3.1 source tree. The RC3.1 binary release was published on 2026-12-09 as a public pre-release, not a stable release. RC2 is retained as a historical candidate. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and the scope of the completed checks and remaining review items.
 
 ## Features
 
