@@ -14,6 +14,21 @@ Public pre-release · Windows and Linux network servers, console application, so
 
 Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
 
+## Credits and acknowledgements
+
+Monkey Mount builds on the work of the PlayStation homebrew and open-source communities. Special thanks to:
+
+- **[quer3q](https://github.com/quer3q) and contributors** — [Kraken Mount](https://github.com/quer3q/kraken-mount) and [ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng), whose runtime foundations are integrated and modified here; [PS5 Dump Forge](https://github.com/quer3q/ps5-dump-forge) for the packed-format ecosystem and build-recipe lineage.
+- **[drakmor](https://github.com/drakmor) and contributors** — AMPR emulator, ShadowMountPlus, PlayGo Stub and DLC Emulator; upstream research, inherited foundations and compatibility components.
+- **[boykopovar](https://github.com/boykopovar) and AnyPS5 contributors** — upstream AMPR and export research.
+- **[phantomptr](https://github.com/phantomptr) and PS5Upload contributors** — workflow inspiration.
+- **[PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk), FreeBSD, NetBSD, Rust, LLVM, SQLite, Go, GTK and compression-library contributors** — platform, toolchain and library foundations.
+
+**Monkey Incorporate's contributions** include project direction, BananaPipe (BNP2), Banana Network architecture, host server applications, Banana Drive management extensions and interface, SourceGuard, cache ownership safeguards, diagnostics, integration and physical hardware testing. Development is AI-assisted.
+
+Existing upstream engines, codecs and compatibility libraries are not claimed as original Monkey work. All respective copyright and license terms remain applicable. See the [complete credits and licensing record](docs/CREDITS.md) for precise component attribution, including inherited research and individual compatibility-code authors. Acknowledgements do not imply endorsement.
+
+
 ## Supported platforms
 
 - **Console:** PS5 with a compatible homebrew environment and ELF loader. Tested on firmware 13.60; other firmware versions are not certified by this release.
