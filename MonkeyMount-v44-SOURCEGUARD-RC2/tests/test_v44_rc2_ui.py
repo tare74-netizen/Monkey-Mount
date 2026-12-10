@@ -7,7 +7,7 @@ class SourceGuardRC2(unittest.TestCase):
  def setUp(self):
   self.ui=(SRC/'ui.html').read_text();self.web=(SRC/'web.rs').read_text()
  def test_single_version_source(self):
-  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3.1')
+  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3.1.1')
   self.assertIn('include_str!("monkey_version.txt")',self.web)
   self.assertEqual(self.web.count('"monkey_version": MONKEY_VERSION'),2)
   self.assertIn('option_env!("MONKEY_BUILD_ID")',self.web)
@@ -16,6 +16,14 @@ class SourceGuardRC2(unittest.TestCase):
   self.assertNotIn('Monkey Mount v3.9',self.ui)
   self.assertIn('web::MONKEY_VERSION',(SRC/'lib.rs').read_text())
   self.assertIn('MONKEY_VERSION="$(cat', (ROOT/'scripts/build_network_in_docker.sh').read_text())
+ def test_settings_typography_rc311(self):
+  self.assertIn("#kraken-engine-settings textarea{font:12px/1.5",self.ui)
+  self.assertIn("#kraken-engine-settings .scan-path-field{grid-column:1/-1}",self.ui)
+  self.assertIn("roots.classList.add('scan-path-field')",self.ui)
+  self.assertIn("#kraken-engine-settings .scan-root-actions input{min-width:0;",self.ui)
+  direct=(SRC/'kraken_settings.html').read_text()
+  self.assertIn("#settings .row .lbl{font-size:14px;",direct)
+  self.assertIn("#settings .row textarea{font-size:13px;",direct)
  def test_pause_reason_matches_original_policy(self):
   body=self.web.split('fn pause_reasons(&self)',1)[1].split('/// Manual Stop',1)[0]
   for token in ['activity_monitor_ready','self.running.lock()','native_sleeping()','native_snd0_held()']:
