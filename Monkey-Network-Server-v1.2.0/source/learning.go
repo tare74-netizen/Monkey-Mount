@@ -63,9 +63,13 @@ type Learner struct {
  observed, dropped, scheduled, matched, expired, errors, saves, skips, fallbacks atomic.Uint64
  active atomic.Int64
 }
+func learningMode(value string) string {
+ mode:=strings.ToLower(strings.TrimSpace(value))
+ if mode=="" || mode=="auto" || mode=="learn-and-use" {return "active"}
+ return mode
+}
 func newLearner(s *Server) *Learner {
- mode := strings.ToLower(strings.TrimSpace(os.Getenv("MONKEY_LEARNING")))
- if mode == "" { mode = "learn" }
+ mode := learningMode(os.Getenv("MONKEY_LEARNING"))
  if mode == "off" { return nil }
  if mode != "learn" && mode != "active" { s.event("BAL disabled: invalid MONKEY_LEARNING"); return nil }
  dir := os.Getenv("MONKEY_LEARNING_DIR")
@@ -204,14 +208,14 @@ func (l *Learner) process(e LearnEvent){
  if _,ok:=p.pending[k];ok{return}
  next,ok:=l.server.lookup(k.Path)
  if !ok || next.Revision!=k.Revision || next.Suffix!=".pak" || k.Offset>=next.Size{return}
- if l.server.activeReads.Load()!=0 || l.server.prefetchLimit()<block{l.skips.Add(1);return}
+ if !l.server.canLearnPrefetch(){l.skips.Add(1);return}
  // Keep the original cache and its speculative admission/budget safeguards.
  l.server.cache.mu.Lock()
  exists:=l.server.cache.items[CacheKey{next.Revision,k.Offset}]!=nil
  l.server.cache.mu.Unlock()
  if exists{return}
  select{
- case l.server.jobs<-Job{r:next,off:k.Offset,limit:block,learned:true}:
+ case l.server.learnJobs<-Job{r:next,off:k.Offset,limit:block,learned:true}:
   p.pending[k]=e.at.Add(5*time.Second);l.scheduled.Add(1)
  default:l.skips.Add(1)
  }

@@ -453,6 +453,8 @@ type Server struct {
 	jobs                                    chan Job
 	learning *Learner
 	activeReads atomic.Int64
+	learnJobs chan Job
+	learnPauseUntil atomic.Int64
 	bytes, disk, requests, failures, readNS atomic.Uint64
 	mu                                      sync.Mutex
 	clients                                 map[net.Conn]string
@@ -466,7 +468,7 @@ func newServer(c Config) (*Server, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &Server{stop: make(chan struct{}), cfg: c, cache: newCache(int64(c.Cache) * 1048576), cat: cat, jobs: make(chan Job, 2), clients: map[net.Conn]string{}, started: time.Now()}
+	s := &Server{stop: make(chan struct{}), cfg: c, cache: newCache(int64(c.Cache) * 1048576), cat: cat, jobs: make(chan Job, 2), learnJobs: make(chan Job, 1), clients: map[net.Conn]string{}, started: time.Now()}
 	s.perf.Store(performance(c))
 	s.updateBudget(true)
 	s.learning = newLearner(s)
@@ -630,22 +632,36 @@ func (s *Server) prefetchLimit() int64 {
 	_, budget := s.cache.sizes()
 	return min(int64(s.perf.Load().Prefetch)*1048576, budget/4)
 }
+// Optional learned work must not occupy the original sequential queue.
+func (s *Server) pauseLearn(d time.Duration) {
+ if s.learning==nil || s.learning.mode!="active" {return}
+ until:=time.Now().Add(d).UnixNano()
+ for old:=s.learnPauseUntil.Load();old<until;old=s.learnPauseUntil.Load(){if s.learnPauseUntil.CompareAndSwap(old,until){break}}
+}
+func (s *Server) canLearnPrefetch() bool {
+ return s.learning!=nil && s.learning.mode=="active" && s.activeReads.Load()==0 && len(s.jobs)==0 && time.Now().UnixNano()>=s.learnPauseUntil.Load() && s.prefetchLimit()>=block
+}
 func (s *Server) worker() {
 	for {
 		var j Job
 		select {
-		case <-s.stop:
-			return
+		case <-s.stop: return
 		case j = <-s.jobs:
+		default:
+			select {
+			case <-s.stop: return
+			case j = <-s.jobs:
+			case j = <-s.learnJobs:
+			}
 		}
-		if j.learned && s.activeReads.Load() != 0 { continue }
+		if j.learned && !s.canLearnPrefetch() { continue }
 		f, e := openRow(j.r)
 		if e != nil {
 			continue
 		}
 		start := j.off / block * block
 		for p := start; p < min(j.r.Size, start+min(j.limit, s.prefetchLimit())); p += block {
-			if j.learned && s.activeReads.Load() != 0 { break }
+			if j.learned && !s.canLearnPrefetch() { break }
 			s.cache.mu.Lock()
 			n := min(int64(block), j.r.Size-p)
 			room := s.cache.used-s.cache.preUsed+n <= s.cache.budget && n <= s.cache.budget/4
@@ -654,6 +670,7 @@ func (s *Server) worker() {
 				break
 			}
 			if _, e = s.blockRead(f, j.r, p, false); e != nil {
+				if j.learned { s.pauseLearn(2*time.Second) }
 				break
 			}
 		}
@@ -662,7 +679,7 @@ func (s *Server) worker() {
 }
 func (s *Server) stats() map[string]any {
 	m := s.cache.stats()
-	if s.learning != nil { m["learning"] = s.learning.stats() }
+	if s.learning != nil { m["learning"] = s.learning.stats(); m["learning_paused"] = time.Now().UnixNano()<s.learnPauseUntil.Load() } else { m["learning"] = map[string]any{"mode":"off"} }
 	m["prefetch_bytes"] = s.prefetchLimit()
 	p := s.perf.Load()
 	m["configured_cache_bytes"] = int64(p.Cache) * 1048576
@@ -814,6 +831,7 @@ func (s *Server) handle(c net.Conn, ip string) {
 				b, e = s.read(f, r, off, n)
 				s.activeReads.Add(-1)
 				elapsed := uint64(time.Since(start))
+				if e != nil { s.pauseLearn(2*time.Second) } else if elapsed >= uint64(25*time.Millisecond) { s.pauseLearn(250*time.Millisecond) }
 				s.readNS.Add(elapsed)
 				for old := s.maxReadNS.Load(); elapsed > old && !s.maxReadNS.CompareAndSwap(old, elapsed); old = s.maxReadNS.Load() {
 				}

@@ -25,3 +25,24 @@ func TestLearnConfidence(t *testing.T){
  for i:=0;i<4;i++{learnTransition(r,b)}
  if r.Votes!=1||r.Transitions!=9{t.Fatal("confidence did not decline")}
 }
+
+func TestLearningDefaults(t *testing.T){
+ for in,want:=range map[string]string{"":"active","auto":"active","active":"active","learn":"learn","off":"off","LEARN-AND-USE":"active"}{if got:=learningMode(in);got!=want{t.Fatalf("%q: got %q want %q",in,got,want)}}
+}
+func TestLearningYield(t *testing.T){
+ s:=&Server{cache:newCache(16*block),jobs:make(chan Job,2),learnJobs:make(chan Job,1)}
+ s.perf.Store(&Perf{Prefetch:4})
+ s.learning=&Learner{mode:"active"}
+ if !s.canLearnPrefetch(){t.Fatal("idle prefetch denied")}
+ s.activeReads.Add(1)
+ if s.canLearnPrefetch(){t.Fatal("demand must win")}
+ s.activeReads.Add(-1)
+ s.jobs<-Job{}
+ if s.canLearnPrefetch(){t.Fatal("legacy work must win")}
+ <-s.jobs
+ s.pauseLearn(time.Second)
+ if s.canLearnPrefetch(){t.Fatal("cooldown ignored")}
+ s.learning.mode="learn"
+ s.learnPauseUntil.Store(0)
+ if s.canLearnPrefetch(){t.Fatal("learn-only must not predict")}
+}

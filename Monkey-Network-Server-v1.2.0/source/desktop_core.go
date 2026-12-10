@@ -79,6 +79,7 @@ func (d *desktopSession) stopServer() error {
 	s.mu.Unlock()
 	d.listener.Close()
 	s.stopOnce.Do(func() { close(s.stop) })
+	if s.learning != nil { <-s.learning.done }
 	s.cache.clear()
 	d.server = nil
 	d.listener = nil
