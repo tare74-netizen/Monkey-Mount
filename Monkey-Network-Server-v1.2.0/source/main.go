@@ -29,7 +29,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "1.2.0"
+const version = "1.3.0-dev"
 const block = 256 * 1024
 const max = 4 * 1024 * 1024
 
@@ -434,6 +434,7 @@ type Job struct {
 	r     Row
 	off   int64
 	limit int64
+	learned bool
 }
 type Server struct {
 	stop                                    chan struct{}
@@ -450,6 +451,8 @@ type Server struct {
 	cat                                     Catalog
 	scanMu                                  sync.Mutex
 	jobs                                    chan Job
+	learning *Learner
+	activeReads atomic.Int64
 	bytes, disk, requests, failures, readNS atomic.Uint64
 	mu                                      sync.Mutex
 	clients                                 map[net.Conn]string
@@ -466,6 +469,7 @@ func newServer(c Config) (*Server, error) {
 	s := &Server{stop: make(chan struct{}), cfg: c, cache: newCache(int64(c.Cache) * 1048576), cat: cat, jobs: make(chan Job, 2), clients: map[net.Conn]string{}, started: time.Now()}
 	s.perf.Store(performance(c))
 	s.updateBudget(true)
+	s.learning = newLearner(s)
 	go s.worker()
 	go func() {
 		t := time.NewTicker(2 * time.Second)
@@ -634,12 +638,14 @@ func (s *Server) worker() {
 			return
 		case j = <-s.jobs:
 		}
+		if j.learned && s.activeReads.Load() != 0 { continue }
 		f, e := openRow(j.r)
 		if e != nil {
 			continue
 		}
 		start := j.off / block * block
 		for p := start; p < min(j.r.Size, start+min(j.limit, s.prefetchLimit())); p += block {
+			if j.learned && s.activeReads.Load() != 0 { break }
 			s.cache.mu.Lock()
 			n := min(int64(block), j.r.Size-p)
 			room := s.cache.used-s.cache.preUsed+n <= s.cache.budget && n <= s.cache.budget/4
@@ -656,6 +662,7 @@ func (s *Server) worker() {
 }
 func (s *Server) stats() map[string]any {
 	m := s.cache.stats()
+	if s.learning != nil { m["learning"] = s.learning.stats() }
 	m["prefetch_bytes"] = s.prefetchLimit()
 	p := s.perf.Load()
 	m["configured_cache_bytes"] = int64(p.Cache) * 1048576
@@ -753,6 +760,8 @@ func (s *Server) handle(c net.Conn, ip string) {
 	var prev string
 	var next uint64
 	seq := 0
+	var previousLearn LearnKey
+	var previousTime time.Time
 	h := make([]byte, 28)
 	for {
 		c.SetDeadline(time.Now().Add(30 * time.Second))
@@ -801,7 +810,9 @@ func (s *Server) handle(c net.Conn, ip string) {
 			v = uint64(r.Size)
 			if op == 3 {
 				start := time.Now()
+				s.activeReads.Add(1)
 				b, e = s.read(f, r, off, n)
+				s.activeReads.Add(-1)
 				elapsed := uint64(time.Since(start))
 				s.readNS.Add(elapsed)
 				for old := s.maxReadNS.Load(); elapsed > old && !s.maxReadNS.CompareAndSwap(old, elapsed); old = s.maxReadNS.Load() {
@@ -829,9 +840,14 @@ func (s *Server) handle(c net.Conn, ip string) {
 							lim = min(lim, 8*block)
 						}
 					}
+					if s.learning != nil && len(b) > 0 && r.Suffix == ".pak" {
+						k := LearnKey{r.Path, r.Revision, int64(off)/block*block}
+						s.learning.observe(LearnEvent{row:r, key:k, prev:previousLearn, at:time.Now(), previousAt:previousTime, latency:elapsed})
+						previousLearn, previousTime = k, time.Now()
+					}
 					if seq >= 1 && len(b) > 0 && next < v && lim >= block {
 						select {
-						case s.jobs <- Job{r, int64(next), lim}:
+						case s.jobs <- Job{r: r, off: int64(next), limit: lim}:
 						default:
 						}
 					}
@@ -842,6 +858,7 @@ func (s *Server) handle(c net.Conn, ip string) {
 			e = invalid
 		}
 		if e != nil {
+			if op == 3 && s.learning != nil { if r, ok := s.lookup(path); ok && r.Suffix == ".pak" { s.learning.observe(LearnEvent{row:r, failed:true, at:time.Now()}) }; previousLearn = LearnKey{} }
 			s.failures.Add(1)
 			v = 0
 			b = nil
@@ -928,6 +945,7 @@ func cliMain() {
 		}
 		s.mu.Unlock()
 		s.stopOnce.Do(func() { close(s.stop) })
+		if s.learning != nil { <-s.learning.done }
 		return
 	}
 	ul, e := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *ui))
@@ -1096,4 +1114,6 @@ func cliMain() {
 	}
 	s.mu.Unlock()
 	hs.Close()
+	s.stopOnce.Do(func(){ close(s.stop) })
+	if s.learning != nil { <-s.learning.done }
 }
