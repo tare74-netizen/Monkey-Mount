@@ -454,6 +454,7 @@ type Server struct {
 	learning *Learner
 	activeReads atomic.Int64
 	learnJobs chan Job
+	shared *sharedReads
 	learnPauseUntil atomic.Int64
 	bytes, disk, requests, failures, readNS atomic.Uint64
 	mu                                      sync.Mutex
@@ -472,6 +473,7 @@ func newServer(c Config) (*Server, error) {
 	s.perf.Store(performance(c))
 	s.updateBudget(true)
 	s.learning = newLearner(s)
+	if s.learning != nil && s.learning.mode == "active" { s.shared = newSharedReads() }
 	go s.worker()
 	go func() {
 		t := time.NewTicker(2 * time.Second)
@@ -547,12 +549,30 @@ func verify(f *os.File, r Row) error {
 	}
 	return nil
 }
+// Promote a joined demand read without counting a late prefetch as a ready RAM hit.
+func (c *Cache) promoteJoined(k CacheKey) {
+ c.mu.Lock()
+ defer c.mu.Unlock()
+ if e:=c.items[k];e!=nil {
+  v:=e.Value.(*item)
+  if v.pre { c.preUsed-=int64(len(v.b)); c.speculative.Remove(e); v.pre=false; c.items[k]=c.lru.PushBack(v) } else { c.lru.MoveToBack(e) }
+ }
+}
 func (s *Server) blockRead(f *os.File, r Row, pos int64, demand bool) ([]byte, error) {
-	k := CacheKey{r.Revision, pos}
-	if b := s.cache.get(k, demand); b != nil {
-		return b, nil
-	}
-	n := min(int64(block), r.Size-pos)
+ k:=CacheKey{r.Revision,pos}
+ if s.shared!=nil {
+  return s.shared.readWithJoin(blockKey{r.Revision,pos}, demand,
+   func()[]byte{return s.cache.get(k,demand)},
+   func()([]byte,error){return s.loadBlock(f,r,pos,demand)},
+   func(){s.cache.promoteJoined(k)})
+ }
+ if b:=s.cache.get(k,demand);b!=nil{return b,nil}
+ return s.loadBlock(f,r,pos,demand)
+}
+// The actual disk read, revision validation, and cache admission are the legacy path.
+func (s *Server) loadBlock(f *os.File,r Row,pos int64,demand bool)([]byte,error) {
+ k:=CacheKey{r.Revision,pos}
+ n := min(int64(block), r.Size-pos)
 	if n <= 0 {
 		return nil, invalid
 	}
@@ -680,6 +700,7 @@ func (s *Server) worker() {
 func (s *Server) stats() map[string]any {
 	m := s.cache.stats()
 	if s.learning != nil { m["learning"] = s.learning.stats(); m["learning_paused"] = time.Now().UnixNano()<s.learnPauseUntil.Load() } else { m["learning"] = map[string]any{"mode":"off"} }
+	if s.shared != nil { m["shared_read_joins"] = s.shared.joined.Load(); m["shared_speculative_skips"] = s.shared.skipped.Load(); m["shared_late_prefetch"] = s.shared.late.Load(); m["shared_speculative_retries"] = s.shared.retried.Load() }
 	m["prefetch_bytes"] = s.prefetchLimit()
 	p := s.perf.Load()
 	m["configured_cache_bytes"] = int64(p.Cache) * 1048576
