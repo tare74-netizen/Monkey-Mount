@@ -101,6 +101,21 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 #rc3-network-summary.error::before{background:var(--red)}
 @media(max-width:800px){.rc3-profile .rc3-check{min-height:40px}.rc3-profile .setting-field select,#rc3-settings-source{min-height:40px}}
 .rc3-home-status{margin:8px 0;overflow-wrap:anywhere}
+
+/* RC3.1.1: scoped typography and wrapping for native settings. */
+#kraken-engine-settings{font-size:13px;line-height:1.45;min-width:0}
+#kraken-engine-settings .setting-field{min-width:0;align-content:start}
+#kraken-engine-settings .setting-field label{font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+#kraken-engine-settings .setting-field small{display:block;color:var(--muted);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+#kraken-engine-settings textarea{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;max-width:100%;min-width:0;min-height:84px;resize:vertical}
+#kraken-engine-settings .scan-path-field{grid-column:1/-1}
+#kraken-engine-settings .scan-root-editor{min-width:0;font-size:12px;line-height:1.45}
+#kraken-engine-settings .scan-root-editor>b{display:block;font-size:13px;line-height:1.4;margin:4px 0}
+#kraken-engine-settings .scan-root-editor .detail-muted{font-size:11px;line-height:1.5;word-break:normal;overflow-wrap:anywhere}
+#kraken-engine-settings .scan-root-actions input{min-width:0;max-width:100%;flex:1 1 180px;font-size:12px;line-height:1.4}
+#kraken-engine-settings .scan-root-line code{min-width:0;flex:1 1 180px;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
+#kraken-engine-settings .scan-root-editor .btn{font-size:12px;line-height:1.4;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:520px){#kraken-engine-settings .setting-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -889,7 +904,7 @@ async function loadKrakenEngineSettings(){
     'Default 3. Scans PKG/FPKG and complete game folders; maximum 12,000 entries per pass.',depthResp.depth));
   const roots=labeledInput('Scan paths (one absolute path per line)','k-scanpath','textarea',
     'Empty = Kraken defaults. Explicit paths replace the defaults; include /data and other desired folders.',(original.scanpath||[]).join('\n'));
-  grid.append(roots);monkeyFolderRootEditor(roots);
+  roots.classList.add('scan-path-field');grid.append(roots);monkeyFolderRootEditor(roots);
   for(const [key,title,type,help] of krakenFields){
     const value=original[key];const field=labeledInput(title,'k-'+key,type,help,value);
     if(key==='auto_remove_delay_seconds')field.querySelector('input').disabled=true;

@@ -7,7 +7,7 @@ class SourceGuardRC2(unittest.TestCase):
  def setUp(self):
   self.ui=(SRC/'ui.html').read_text();self.web=(SRC/'web.rs').read_text()
  def test_single_version_source(self):
-  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3.1')
+  self.assertEqual((SRC/'monkey_version.txt').read_text(),'4.4-sourceguard-rc3.1.1')
   self.assertIn('include_str!("monkey_version.txt")',self.web)
   self.assertEqual(self.web.count('"monkey_version": MONKEY_VERSION'),2)
   self.assertIn('option_env!("MONKEY_BUILD_ID")',self.web)
@@ -16,6 +16,14 @@ class SourceGuardRC2(unittest.TestCase):
   self.assertNotIn('Monkey Mount v3.9',self.ui)
   self.assertIn('web::MONKEY_VERSION',(SRC/'lib.rs').read_text())
   self.assertIn('MONKEY_VERSION="$(cat', (ROOT/'scripts/build_network_in_docker.sh').read_text())
+ def test_settings_typography_rc311(self):
+  self.assertIn("#kraken-engine-settings textarea{font:12px/1.5",self.ui)
+  self.assertIn("#kraken-engine-settings .scan-path-field{grid-column:1/-1}",self.ui)
+  self.assertIn("roots.classList.add('scan-path-field')",self.ui)
+  self.assertIn("#kraken-engine-settings .scan-root-actions input{min-width:0;",self.ui)
+  direct=(SRC/'kraken_settings.html').read_text()
+  self.assertIn("#settings .row .lbl{font-size:14px;",direct)
+  self.assertIn("#settings .row textarea{font-size:13px;",direct)
  def test_pause_reason_matches_original_policy(self):
   body=self.web.split('fn pause_reasons(&self)',1)[1].split('/// Manual Stop',1)[0]
   for token in ['activity_monitor_ready','self.running.lock()','native_sleeping()','native_snd0_held()']:
@@ -50,7 +58,7 @@ krakenState={paused:true,pause_reasons:['title_running']};let q=sgRender(p,'PPSA
  def test_network_selector_uses_both_lists_and_keeps_selection(self):
   if not shutil.which('node'):self.skipTest('Node required')
   f=self.ui[self.ui.index('function bnHomeOptions(){'):self.ui.index('function bnStatus(v)')]
-  js=r"""const assert=require('node:assert/strict');let bnSelected=null,bnInstalledGames=[{title_id:'PPSA12345',title_name:'Installed title'}],bnGames=[{title_id:'PPSA12345',name:'Duplicate'},{title_id:'PPSA54321',name:'Catalog title'}],ui={view:'drive'},calls=[];function node(tag,cls,txt){return {tag,textContent:txt,value:'',dataset:{},children:[],append(x){this.children.push(x)},replaceChildren(...a){this.children=a},scrollIntoView(){}}};const elements={'bn-home-title':node('select'),'bn-home-sourceguard':node('div'),'bn-home-management':node('div')},$=id=>elements[id];const validKrakenTitle=id=>/^PPSA[0-9]{5}$/.test(id),sgPanelHeld=()=>false,sgRender=async(p,id,path,force)=>{calls.push(id);p.dataset.sgKey=JSON.stringify([id,path??null])};"""+f+r"""bnHomeOptions();assert.equal(bnSelected,'PPSA12345');assert.equal($('bn-home-title').children.length,2);assert.equal(calls.length,0);bnFocusHome('PPSA54321',false);assert.equal(calls.at(-1),'PPSA54321');bnGames=[];bnInstalledGames=[];bnHomeOptions();assert.equal(bnSelected,'PPSA54321');assert.equal($('bn-home-title').children.length,1);assert.match($('bn-home-title').children[0].textContent,/Last selected/);console.log('Network selector simulation OK');"""
+  js=r"""const assert=require('node:assert/strict');let bnSelected=null,bnInstalledGames=[{title_id:'PPSA12345',title_name:'Installed title'}],bnGames=[{title_id:'PPSA12345',name:'Duplicate'},{title_id:'PPSA54321',name:'Catalog title'}],ui={view:'drive'},calls=[];function node(tag,cls,txt){return {tag,textContent:txt,value:'',dataset:{},children:[],append(x){this.children.push(x)},after(x){this.nextSibling=x},replaceChildren(...a){this.children=a},scrollIntoView(){}}};function button(text,kind,fn){const n=node('button',kind,text);n.fn=fn;return n}const elements={'bn-home-title':node('select'),'bn-home-sourceguard':node('div'),'bn-home-management':node('div')},$=id=>elements[id];const validKrakenTitle=id=>/^PPSA[0-9]{5}$/.test(id),sgPanelHeld=()=>false,sgRender=async(p,id,path,force)=>{calls.push(id);p.dataset.sgKey=JSON.stringify([id,path??null])};"""+f+r"""bnHomeOptions();assert.equal(bnSelected,'PPSA12345');assert.equal($('bn-home-title').children.length,2);assert.equal(calls.length,0);assert.equal($('bn-home-title').nextSibling.textContent,'Check selected Home status');$('bn-home-title').nextSibling.fn();assert.equal(calls.at(-1),'PPSA12345');bnFocusHome('PPSA54321',false);assert.equal(calls.at(-1),'PPSA54321');bnGames=[];bnInstalledGames=[];bnHomeOptions();assert.equal(bnSelected,'PPSA54321');assert.equal($('bn-home-title').children.length,1);assert.match($('bn-home-title').children[0].textContent,/Last selected/);console.log('Network selector simulation OK');"""
   subprocess.run(['node','-e',js],check=True)
  def test_ui_preview_and_actual_script_identical(self):
   self.assertEqual((SRC/'ui.html').read_bytes(),(ROOT/'newui/monkey-kraken-home-uninstall-ready.html').read_bytes())

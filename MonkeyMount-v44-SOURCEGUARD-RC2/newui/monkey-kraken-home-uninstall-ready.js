@@ -666,7 +666,7 @@ async function loadKrakenEngineSettings(){
     'Default 3. Scans PKG/FPKG and complete game folders; maximum 12,000 entries per pass.',depthResp.depth));
   const roots=labeledInput('Scan paths (one absolute path per line)','k-scanpath','textarea',
     'Empty = Kraken defaults. Explicit paths replace the defaults; include /data and other desired folders.',(original.scanpath||[]).join('\n'));
-  grid.append(roots);monkeyFolderRootEditor(roots);
+  roots.classList.add('scan-path-field');grid.append(roots);monkeyFolderRootEditor(roots);
   for(const [key,title,type,help] of krakenFields){
     const value=original[key];const field=labeledInput(title,'k-'+key,type,help,value);
     if(key==='auto_remove_delay_seconds')field.querySelector('input').disabled=true;
