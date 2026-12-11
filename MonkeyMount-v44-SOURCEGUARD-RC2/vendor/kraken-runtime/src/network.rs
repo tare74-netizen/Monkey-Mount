@@ -118,6 +118,151 @@ fn validate_zstd(c:&mut Conn,cat:&Catalog,p:&str,index:&Path,blocked:&impl Fn()-
     }if next_chunk!=chunks||next_str!=sl||logical!=u64le(&b,96)?||vol+1!=vols||next_off!=sizes[vol]{return Err(err("ZSTD index totals mismatch"))}
     Ok(json!({"format":"zstd","verified":true,"index_crc32":format!("{:08x}",crc(&b)),"files":files,"chunks":chunks,"volumes":remote,"logical_bytes":logical}))
 }
+
+/* Read-only replica preparation. No source file is modified. A whole-file
+ * byte comparison is cached only against the remote revision and the local
+ * device/inode/size/mtime/ctime stamps. The caller must keep replicas
+ * immutable while they are being used. */
+const REPLICA_MAX_ROOTS:usize=16;
+const REPLICA_ROOT_BYTES:usize=1024;
+type ReplicaStamp=[u64;7];
+
+fn replica_stamp(m:&fs::Metadata)->ReplicaStamp {
+    use std::os::unix::fs::MetadataExt;
+    [m.size(),m.dev(),m.ino(),m.mtime() as u64,m.mtime_nsec() as u64,
+     m.ctime() as u64,m.ctime_nsec() as u64]
+}
+fn replica_file(p:&Path)->io::Result<(fs::File,ReplicaStamp)> {
+    let before=fs::symlink_metadata(p)?;
+    if !before.is_file()||before.file_type().is_symlink(){return Err(err("replica is not a regular file"))}
+    let f=fs::File::open(p)?;
+    let after=f.metadata()?;
+    if !after.is_file()||replica_stamp(&before)!=replica_stamp(&after){return Err(err("replica changed while opening"))}
+    Ok((f,replica_stamp(&after)))
+}
+fn compare_index(a:&Path,b:&Path,blocked:&impl Fn()->bool)->io::Result<bool>{
+    let(mut a,sa)=replica_file(a)?;let(mut b,sb)=replica_file(b)?;
+    if sa[0]!=sb[0]{return Ok(false)}
+    let mut x=vec![0u8;65536];let mut y=vec![0u8;65536];let mut left=sa[0];
+    while left!=0{
+        if blocked(){return Err(err("engine hold during replica verification"))}
+        let n=left.min(x.len()as u64)as usize;
+        a.read_exact(&mut x[..n])?;b.read_exact(&mut y[..n])?;
+        if x[..n]!=y[..n]{return Ok(false)}left-=n as u64;
+    }
+    Ok(replica_stamp(&a.metadata()?)==sa&&replica_stamp(&b.metadata()?)==sb)
+}
+fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<ReplicaStamp>)])->io::Result<Vec<u8>> {
+    if volumes==0||volumes>4096||roots.len()>REPLICA_MAX_ROOTS{return Err(err("invalid replica plan geometry"))}
+    let mut b=b"BREP0001".to_vec();
+    b.extend((volumes as u32).to_le_bytes());b.extend((roots.len()as u16).to_le_bytes());b.extend([0u8;2]);b.extend(archive_id);
+    for(root,stamps)in roots{
+        if root.len()>960||!root.starts_with('/')||root.as_bytes().contains(&0)||stamps.len()!=volumes{return Err(err("invalid replica root"))}
+        b.extend((root.len()as u16).to_le_bytes());b.extend(root.as_bytes());b.resize(b.len()+REPLICA_ROOT_BYTES-root.len(),0);
+        for stamp in stamps{for field in stamp{b.extend(field.to_le_bytes());}}
+    }
+    Ok(b)
+}
+pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>>{
+    let volumes=cfg["archive"]["volumes"].as_array().ok_or_else(||err("missing validated volume list"))?;
+    if volumes.is_empty()||volumes.len()>4096{return Err(err("invalid volume list"))}
+    let(mut index,_)=replica_file(&app0.join("ampr_zstd.index"))?;
+    let mut h=[0u8;40];index.read_exact(&mut h)?;
+    if &h[..8]!=b"AMPRZPK1"{return Err(err("invalid staged index"))}
+    let archive_id:[u8;16]=h[24..40].try_into().unwrap();
+    let empty=||encode_replica_plan(archive_id,volumes.len(),&[]);
+    if candidates.is_empty(){return empty()}
+    let mut names=Vec::with_capacity(volumes.len());
+    for(i,v)in volumes.iter().enumerate(){
+        let name=format!("ampr_zstd-{i:03}.pak");
+        if v["name"].as_str()!=Some(name.as_str()){return Err(err("invalid volume name"))}
+        names.push((name,num(v,"size")?));
+    }
+    let mut settings=defaults();
+    settings["enabled"]=json!(true);settings["host"]=cfg["host"].clone();
+    settings["port"]=cfg["port"].clone();settings["timeout_sec"]=cfg["options"]["timeout_sec"].clone();
+    validate(&settings)?;
+    let remote_root=string(cfg,"remote_root")?;
+    let mut conn=Conn::open(&settings)?;
+    let before=catalog(&mut conn)?;
+    let remote_stamp=|cat:&Catalog|->Option<Value>{
+        let mut out=Vec::new();
+        for(name,size)in &names{
+            let f=cat.get(&join(remote_root,name))?;
+            if f.size!=*size{return None}
+            out.push(json!({"path":name,"size":size,"revision":f.revision.as_ref()?}));
+        }
+        let idx=cat.get(&join(remote_root,"ampr_zstd.index"))?;
+        out.push(json!({"path":"ampr_zstd.index","size":idx.size,"revision":idx.revision.as_ref()?}));
+        Some(json!({"host":cfg["host"],"port":cfg["port"],"root":remote_root,"files":out}))
+    };
+    let Some(remote)=remote_stamp(&before) else{return empty()};
+    // The staged index must still describe the server's current archive.
+    let index_size=before.get(&join(remote_root,"ampr_zstd.index")).ok_or_else(||err("missing remote index"))?.size;
+    let(mut staged,staged_stamp)=replica_file(&app0.join("ampr_zstd.index"))?;
+    if staged_stamp[0]!=index_size{return Err(err("remote index changed"))}
+    let mut buf=vec![0u8;1024*1024];
+    let mut off=0;
+    while off<index_size{
+        if blocked(){return Err(err("engine hold during replica verification"))}
+        let n=(index_size-off).min(buf.len()as u64)as usize;
+        let(size,bytes)=conn.request(3,&join(remote_root,"ampr_zstd.index"),off,n)?;
+        staged.read_exact(&mut buf[..n])?;
+        if size!=index_size||bytes.as_slice()!=&buf[..n]{return Err(err("remote index differs from staged index"))}
+        off+=n as u64;
+    }
+    if replica_stamp(&staged.metadata()?)!=staged_stamp{return Err(err("staged index changed"))}
+    let proof_path=app0.join(".banana-replica-proof.json");
+    let previous=read_json_file(&proof_path,16*1024*1024).ok();
+    let cached=previous.as_ref().filter(|p|p["schema"]==1&&p["remote"]==remote);
+    let mut admitted=Vec::new();let mut proofs=Vec::new();let mut seen=BTreeSet::new();
+    for candidate in candidates{
+        if blocked(){return Err(err("engine hold during replica verification"))}
+        if admitted.len()==REPLICA_MAX_ROOTS{break}
+        let Ok(root)=fs::canonicalize(candidate)else{continue};
+        if root!=*candidate||!seen.insert(root.clone()){continue}
+        let Some(root_text)=root.to_str().filter(|s|s.starts_with('/')&&s.len()<=960)else{continue};
+        if root==app0{continue}
+        if !compare_index(&app0.join("ampr_zstd.index"),&root.join("ampr_zstd.index"),&blocked).unwrap_or(false){continue}
+        let stamps=(||->io::Result<Vec<ReplicaStamp>>{
+            let(_,idx)=replica_file(&root.join("ampr_zstd.index"))?;
+            let mut s=vec![idx];
+            for(name,size)in &names{let(_,st)=replica_file(&root.join(name))?;if st[0]!=*size{return Err(err("replica size differs"))}s.push(st);}
+            Ok(s)
+        })();
+        let Ok(stamps)=stamps else{continue};
+        let proof=json!({"root":root_text,"stamps":stamps});
+        let reuse=cached.and_then(|p|p["roots"].as_array()).is_some_and(|rs|rs.iter().any(|r|r==&proof));
+        let mut good=true;
+        if !reuse{
+            'volumes: for(i,(name,size))in names.iter().enumerate(){
+                let Ok((mut file,stamp))=replica_file(&root.join(name))else{good=false;break};
+                if stamp!=stamps[i+1]{good=false;break}
+                let mut at=0;
+                while at<*size{
+                    if blocked(){return Err(err("engine hold during replica verification"))}
+                    let n=(*size-at).min(buf.len()as u64)as usize;
+                    progress_phase("verify_replica",root_text,at,*size);
+                    let(remote_size,data)=conn.request(3,&join(remote_root,name),at,n)?;
+                    if remote_size!=*size{return Err(err("remote volume changed"))}
+                    if file.read_exact(&mut buf[..n]).is_err()||data.as_slice()!=&buf[..n]{good=false;break 'volumes}
+                    at+=n as u64;
+                }
+                if replica_stamp(&file.metadata()?)!=stamp{good=false;break}
+            }
+        }
+        if !good{continue}
+        // Re-check all path identities before publishing a proof.
+        if replica_file(&root.join("ampr_zstd.index")).ok().map(|(_,s)|s)!=Some(stamps[0]){continue}
+        if names.iter().enumerate().any(|(i,(n,_))|replica_file(&root.join(n)).ok().map(|(_,s)|s)!=Some(stamps[i+1])){continue}
+        admitted.push((root_text.to_owned(),stamps[1..].to_vec()));proofs.push(proof);
+    }
+    if blocked(){return Err(err("engine hold before replica plan publication"))}
+    if remote_stamp(&catalog(&mut conn)?)!=Some(remote.clone()){return Err(err("remote archive changed during replica verification"))}
+    atomic_json(&proof_path,&json!({"schema":1,"remote":remote,"roots":proofs}))?;
+    encode_replica_plan(archive_id,volumes.len(),&admitted)
+}
+
 fn cache_match(d:&Path,snap:&Value,profile:&Value,v:&Value,blocked:&impl Fn()->bool)->io::Result<Option<Value>>{
     // Older BNP2 servers omit revision: never reuse on size alone.
     if !snap.as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|r["revision"].is_string())){return Ok(None)}
@@ -132,7 +277,7 @@ fn stage(v:&Value,p:&str,force:bool,blocked:impl Fn()->bool)->io::Result<Value>{
     if blocked(){return Err(err("local or native game/engine busy"))}progress_phase("catalog",p,0,0);let mut c=Conn::open(v)?;let cat=catalog(&mut c)?;let game=games(v,&cat).into_iter().find(|g|g["path"].as_str()==Some(p)).ok_or_else(||err("game not in catalog"))?;let name=string(&game,"name")?;let fmt=string(&game,"format")?;let index=if fmt=="zstd"{"ampr_zstd.index"}else{"ampr_assets.index"};let (size,b)=c.request(3,&join(p,index),0,8)?;if size<8||b.len()!=8||(fmt=="zstd"&&b.as_slice()!=b"AMPRZPK1")||(fmt=="lz4"&&b.as_slice()!=b"AMPRPAK4"){return Err(err("unsupported index magic"))}
     let d=root().join("games").join(key(v,p,name));local_dir(&d)?;let profile=profile_for(v,&d)?;let snap=snapshot(&cat,p);let mut log_cfg=v.clone();log_cfg["logging"]=profile["logging"].clone();log_event(&log_cfg,"cache_prepare",p);
     progress_phase("verify_cache",p,0,0);if !force {match cache_match(&d,&snap,&profile,v,&blocked){Ok(Some(r))=>{if snapshot(&catalog(&mut c)?,p)!=snap{return Err(err("source changed while verifying cache"))}progress_phase("cache_reused",p,0,0);return Ok(r)},Ok(None)=>{},Err(e)if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>{if blocked(){return Err(e)}log_event(v,"cache_verify",&e.to_string());}}}
-    let mut files=Vec::new();let mut total=0u64;let mut skipped_ampr=Vec::new();for(q,f)in &cat{let Some(rel)=relative(q,p)else{continue};if (fmt=="zstd"&&rel.starts_with("ampr_zstd-")&&rel.ends_with(".pak")&&!rel.contains('/'))||(fmt=="lz4"&&rel.to_ascii_lowercase().ends_with(".pak"))||rel.split('/').any(|x|matches!(x.to_ascii_lowercase().as_str(),"saves"|"save-backups"|"savedata")){continue}if is_source_ampr(rel){skipped_ampr.push(rel);continue}if !safe_rel(rel)||rel.split('/').any(|x|x.starts_with('.'))||matches!(rel,"network.json"|"banana-network.bin"|"banana-network-tune.txt"|"banana-runtime.log"|"banana-runtime.previous.log"){return Err(err("reserved or invalid local path"))}total=total.checked_add(f.size).ok_or_else(||err("cache size overflow"))?;files.push((q.clone(),rel.to_owned(),f.size));}
+    let mut files=Vec::new();let mut total=0u64;let mut skipped_ampr=Vec::new();for(q,f)in &cat{let Some(rel)=relative(q,p)else{continue};if (fmt=="zstd"&&rel.starts_with("ampr_zstd-")&&rel.ends_with(".pak")&&!rel.contains('/'))||(fmt=="lz4"&&rel.to_ascii_lowercase().ends_with(".pak"))||rel.split('/').any(|x|matches!(x.to_ascii_lowercase().as_str(),"saves"|"save-backups"|"savedata")){continue}if is_source_ampr(rel){skipped_ampr.push(rel);continue}if !safe_rel(rel)||rel.split('/').any(|x|x.starts_with('.'))||matches!(rel,"network.json"|"banana-network.bin"|"banana-replicas.bin"|"banana-network-tune.txt"|"banana-runtime.log"|"banana-runtime.previous.log"){return Err(err("reserved or invalid local path"))}total=total.checked_add(f.size).ok_or_else(||err("cache size overflow"))?;files.push((q.clone(),rel.to_owned(),f.size));}
     if total>num(v,"cache_limit_mib")?*1024*1024{return Err(err(format!("staging needs {total} bytes; increase cache limit if appropriate")))}
     let free=crate::storage::drives().into_iter().find(|d|d.mount=="/data").map(|d|d.free).unwrap_or(0);if free<total.saturating_add(513*1024*1024){return Err(err("not enough internal SSD free space (512 MiB reserve)"))}
     let pending=d.join(format!(".pending-{}",now()));fs::create_dir(&pending)?;let result=(||{let mut done=0u64;let mut manifest=Vec::new();for(q,rel,n)in &files{progress_phase("copy",rel,done,total);if flag(&profile,"debug"){log_event(&log_cfg,"cache_copy",rel);}if blocked(){return Err(err("game became active; cache preparation stopped"))}let f=pending.join(rel);local_dir(f.parent().ok_or_else(||err("missing parent"))?)?;let mut out=fs::OpenOptions::new().create_new(true).write(true).open(&f)?;let mut off=0u64;let mut sum=Crc::new();while off<*n{if blocked(){return Err(err("engine hold during copy"))}let len=(*n-off).min(MAX as u64)as usize;let(size,b)=c.request(3,q,off,len)?;if size!=*n||b.len()!=len{return Err(err("remote file changed or short read"))}out.write_all(&b)?;sum.update(&b);off+=len as u64;done+=len as u64;progress_phase("copy",rel,done,total);}out.sync_all()?;drop(out);if is_executable(rel){fs::set_permissions(&f,fs::Permissions::from_mode(0o777))?;}if local_crc(&f,*n)?!=sum.finish(){return Err(err(format!("cache checksum mismatch: {rel}")))}manifest.push(json!({"path":rel,"size":n,"crc32":sum.finish()}));}
