@@ -23,7 +23,7 @@ e6f8b2273ea2d3ac74f16692de2d3facf4f890531cbc39cea1d4423253505e03  ./Monkey-Netwo
 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  ./MonkeyMount-v44-SOURCEGUARD-RC2/COPYING
 f6376850c4dd541b3aad48a58c32ca15ced4adc9f1b950690b18b1fb1bef3337  ./MonkeyMount-v44-SOURCEGUARD-RC2/CREDITS-EN.md
 8a16639bf2218f44469aaef3acb648e9df4dbb1185ed5d92dffec05e21410f98  ./MonkeyMount-v44-SOURCEGUARD-RC2/LICENSE
-d87cd64902fbedb4ebc72bc113aa47e7913db2a3fee850c95e46b3c98e2208c4  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
+bfc488dff6fd307106ebfb99fe116db20dd66a60c4a4cc9403a6bcff7cbb96b8  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
 874c57680a9b717c7f79e237b3bf6d1232d888f439aafb6deb6b0fbd65405d64  ./MonkeyMount-v44-SOURCEGUARD-RC2/SOURCE-PROVENANCE.txt
 1f103c6a9dd07cd13a9a6f17ace6b813f47747eb9cb7e00488cb2073caaf91bb  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/config.yml
 9f82806d57a8457962e6f3d32f0f1171b43837a67f0ef5a083e246aa0cf40815  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/game-report.yml
@@ -54,7 +54,7 @@ bae85469dc623df432e0c7c29ed0f1bcc63e3aa3b53737a956e2efe5f1f12718  ./MonkeyMount-
 ee08b3a177dac0e95235c613a5dd25729f53d75b3c1d2b6dea154ec8cf881670  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/lib.rs
 c08c2e9514804f440b3b9df4e7f065a7c64614a04cd04773ed9415a587985d2e  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/overlay.rs
 4ea485c016aaa121a8e2e972d47757e45ce038ea13d67d62e012593fbb2b8302  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/run.rs
-7b54f23ad982e7cec448ba516af2faa0acd785e1f5ab7bb4341f0b76ac58f489  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/source.rs
+2aa9a1bd919c5011ec82207ab70cc9296b26f64594ba349c37441a03ff8a995b  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/source.rs
 d34b2c0b1091ca13ec6a3d2dc0359fc8285f955021ec85fb65ed4071fcb8c67c  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/view.rs
 b1311955cf7ae5be3cf473207e16b398fbaef34773a0163d0adcc2589dfdbbee  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/view_join.rs
 7e3c439ca3ab52fbff30f4a06314e167fa6b9a467843bb11e9c8576befeca7d2  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/crates/ampr-format/src/view_list.rs
@@ -205,7 +205,7 @@ bae85469dc623df432e0c7c29ed0f1bcc63e3aa3b53737a956e2efe5f1f12718  ./MonkeyMount-
 ee08b3a177dac0e95235c613a5dd25729f53d75b3c1d2b6dea154ec8cf881670  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/lib.rs
 c08c2e9514804f440b3b9df4e7f065a7c64614a04cd04773ed9415a587985d2e  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/overlay.rs
 4ea485c016aaa121a8e2e972d47757e45ce038ea13d67d62e012593fbb2b8302  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/run.rs
-7b54f23ad982e7cec448ba516af2faa0acd785e1f5ab7bb4341f0b76ac58f489  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/source.rs
+2aa9a1bd919c5011ec82207ab70cc9296b26f64594ba349c37441a03ff8a995b  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/source.rs
 d34b2c0b1091ca13ec6a3d2dc0359fc8285f955021ec85fb65ed4071fcb8c67c  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/view.rs
 b1311955cf7ae5be3cf473207e16b398fbaef34773a0163d0adcc2589dfdbbee  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/view_join.rs
 7e3c439ca3ab52fbff30f4a06314e167fa6b9a467843bb11e9c8576befeca7d2  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime-051/crates/ampr-format/src/view_list.rs
