@@ -12,7 +12,7 @@ persistent profiles; file revision validation; conservative cross-session and sa
 prediction; reuse of the current speculative RAM cache with a separate one-entry learned-work queue; learned jobs yield when demand reads
 are active; fallback cooldown on failures and low prediction match ratio; legacy sequential predictor
 remains in all modes. Existing memory guard and 25% speculative cache cap remain.
-A profile has at most 8192 records and a 16 MiB serialized limit; two profiles active at once; 60 s save interval.
+A profile has at most 65536 records and a 64 MiB serialized limit; up to 32 profiles active at once; 60 s save interval. Idle profiles are unloaded after 10 minutes. Existing version-1 JSON profiles remain compatible. These are fixed registry limits, not a global memory budget: 32 full-sized serialized profiles could represent up to 2 GiB on disk, while Go heap use and temporary serialization allocations may differ. The existing game-data RAM cache budget is unchanged.
 The .blr format is versioned JSON, not the earlier binary prototype. Temp-file + sync + replace.
 No checksum yet; corrupt JSON is rejected. Registry is best-effort, not critical data.
 Session detection is approximate (10 min idle); paths/revisions, not authoritative title IDs.
