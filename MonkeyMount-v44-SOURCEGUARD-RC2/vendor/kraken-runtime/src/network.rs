@@ -303,6 +303,21 @@ mod tests {
     use super::*;
     use std::{net::TcpListener, thread};
     #[test]
+    fn replica_plan_geometry() {
+        let stamp=[4096,2,3,4,5,6,7];
+        let b=encode_replica_plan([9;16],1,&[("/data/replica".into(),vec![stamp])]).unwrap();
+        assert_eq!(&b[..8],b"BREP0001");
+        assert_eq!(&b[16..32],&[9;16]);
+        assert_eq!(b.len(),32+2+1024+56);
+        assert_eq!(u16::from_le_bytes(b[32..34].try_into().unwrap()),13);
+        assert_eq!(&b[34..47],b"/data/replica");
+        for (i,n) in stamp.iter().enumerate(){
+            let at=32+2+1024+i*8;
+            assert_eq!(u64::from_le_bytes(b[at..at+8].try_into().unwrap()),*n);
+        }
+        assert!(encode_replica_plan([9;16],1,&[("relative".into(),vec![stamp])]).is_err());
+    }
+    #[test]
     fn settings_and_paths() {
         let mut v=defaults();assert!(validate(&v).is_ok());
         v["enabled"]=json!(true);assert!(validate(&v).is_err());
