@@ -27,6 +27,7 @@ fn crc(b:&[u8])->u32 {
 }
 pub mod reader;
 pub mod policy;
+pub mod transport;
 fn header(identity: [u8;32], size: u64, ranges: &[Range]) -> Vec<u8> {
     let mut h = Vec::new();
     h.extend(MAGIC); h.extend(identity); h.extend(size.to_le_bytes()); h.extend((ranges.len() as u64).to_le_bytes());
