@@ -273,7 +273,7 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
             }
             if let Some(r)=try_local_read(plan.unwrap(),root,volume,offset,out,index){
                 if r.is_ok(){
-                    if cfg.flags&1!=0{logf(cfg,format_args!("BREP OK root={} volume={} offset={} bytes={}\\n",root,volume,offset,out.len()));}
+                    if cfg.flags&1!=0{logf(cfg,format_args!("BREP OK root={} volume={} offset={} bytes={}\n",root,volume,offset,out.len()));}
                     return r
                 }
             }
