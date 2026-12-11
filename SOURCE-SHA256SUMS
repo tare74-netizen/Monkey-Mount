@@ -23,7 +23,7 @@ e6f8b2273ea2d3ac74f16692de2d3facf4f890531cbc39cea1d4423253505e03  ./Monkey-Netwo
 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  ./MonkeyMount-v44-SOURCEGUARD-RC2/COPYING
 f6376850c4dd541b3aad48a58c32ca15ced4adc9f1b950690b18b1fb1bef3337  ./MonkeyMount-v44-SOURCEGUARD-RC2/CREDITS-EN.md
 8a16639bf2218f44469aaef3acb648e9df4dbb1185ed5d92dffec05e21410f98  ./MonkeyMount-v44-SOURCEGUARD-RC2/LICENSE
-94a7d51920fb98a542e36ae8a633ddc1454b7fbf24e83c9478b71bd42578cbda  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
+76374f5212a8fe44033f9e857add2dc22c466cff0985e46ac788dab986039f94  ./MonkeyMount-v44-SOURCEGUARD-RC2/SHA256SUMS
 874c57680a9b717c7f79e237b3bf6d1232d888f439aafb6deb6b0fbd65405d64  ./MonkeyMount-v44-SOURCEGUARD-RC2/SOURCE-PROVENANCE.txt
 1f103c6a9dd07cd13a9a6f17ace6b813f47747eb9cb7e00488cb2073caaf91bb  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/config.yml
 9f82806d57a8457962e6f3d32f0f1171b43837a67f0ef5a083e246aa0cf40815  ./MonkeyMount-v44-SOURCEGUARD-RC2/ampr-network-runtime/.github/ISSUE_TEMPLATE/game-report.yml
@@ -411,7 +411,7 @@ ab33fb01b45a3073849080d91b6b29f7d5fdca9c4026b6d757f165ba8443f1b2  ./MonkeyMount-
 8f0d4f5e74159ebdaa8ab830b474f2c3c8ece53c3a7d459b8f7941aff09be7da  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/network.rs
 d65f435ea6bd5e210d119f588d7e70514b8a5fe41395443067cc835527c569a1  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/network_cleanup.rs
 b7abe9358850251ff86cde4f63ac57b1519d9aa8f5538a93d3491b45e8ec5986  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/network_launch.rs
-119feafd4859e11ad9237f93bfb6aaf689534cc81246182bb48aa98b335fa6b7  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/register.rs
+fa9cbeed8976471ac0c7c0306c7751bac4a9d69f8abfb09db6456a4890712f22  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/register.rs
 e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/scan.rs
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/source_guard.rs
 70abe536884ae56a4f1da3a1b05cdd03936119dfe15dc8b3b630f5730d1f6431  ./MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/src/storage.rs
