@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Portable Unix sparse-file mirror for immutable, indexed byte ranges.
 //! The caller owns source identity, admission policy and background scheduling.
-use std::{fs::{File, OpenOptions}, io::{self, Read, Write}, os::unix::fs::FileExt, path::Path, sync::{Mutex, RwLock}};
+use std::{fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::Path, sync::{Mutex, RwLock}};
 const MAGIC: &[u8;8] = b"BMIR0001";
 #[derive(Clone, Copy, Debug)]
 pub struct Range { pub offset: u64, pub len: u32 }
@@ -49,6 +49,8 @@ impl Mirror {
             _=>return Err(invalid()),
         };
         if data.metadata()?.len()!=size { return Err(invalid()); }
+        // A newly created journal was just written; rewind before replay.
+        journal.seek(SeekFrom::Start(0))?;
         let mut got=vec![0;h.len()]; journal.read_exact(&mut got)?;
         if got!=h { return Err(invalid()); }
         let mut slots=vec![None;ranges.len()]; let mut used=0u64; let mut valid=h.len() as u64;
