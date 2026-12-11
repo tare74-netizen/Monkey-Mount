@@ -995,3 +995,56 @@ mod sce_result_tests {
         assert_eq!(sce_result(0i64), 0);
     }
 }
+
+/// `ampr_real_physical_pwrite`: dynamic `pwrite`, -1/EIO if absent.
+pub unsafe fn real_physical_pwrite(
+    fd: c_int,
+    buf: *const c_void,
+    size: usize,
+    off: off_t,
+) -> ssize_t {
+    type F = unsafe extern "C" fn(c_int, *const c_void, usize, off_t) -> ssize_t;
+    match unsafe { resolve_kernel::<F>(c"pwrite") } {
+        Some(f) => unsafe { f(fd, buf, size, off) },
+        None => {
+            set_errno(EIO);
+            -1
+        }
+    }
+}
+
+/// `ampr_real_physical_ftruncate`: dynamic `ftruncate`, -1/EIO if absent.
+pub unsafe fn real_physical_ftruncate(fd: c_int, length: off_t) -> c_int {
+    type F = unsafe extern "C" fn(c_int, off_t) -> c_int;
+    match unsafe { resolve_kernel::<F>(c"ftruncate") } {
+        Some(f) => unsafe { f(fd, length) },
+        None => {
+            set_errno(EIO);
+            -1
+        }
+    }
+}
+
+/// `ampr_real_physical_fsync`: dynamic `fsync`, -1/EIO if absent.
+pub unsafe fn real_physical_fsync(fd: c_int) -> c_int {
+    type F = unsafe extern "C" fn(c_int) -> c_int;
+    match unsafe { resolve_kernel::<F>(c"fsync") } {
+        Some(f) => unsafe { f(fd) },
+        None => {
+            set_errno(EIO);
+            -1
+        }
+    }
+}
+
+/// `ampr_real_posix_mkdir`: dynamic `mkdir`, -1/EIO if absent.
+pub unsafe fn real_posix_mkdir(path: *const c_char, mode: SceKernelMode) -> c_int {
+    type F = unsafe extern "C" fn(*const c_char, SceKernelMode) -> c_int;
+    match unsafe { resolve_kernel::<F>(c"mkdir") } {
+        Some(f) => unsafe { f(path, mode) },
+        None => {
+            set_errno(EIO);
+            -1
+        }
+    }
+}

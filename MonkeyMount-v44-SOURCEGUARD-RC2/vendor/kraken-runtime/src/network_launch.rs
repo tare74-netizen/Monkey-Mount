@@ -57,8 +57,18 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let options=&cfg["options"];
     let timeout=network::num(options,"timeout_sec")?.clamp(1,60)as u8;
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
-    let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
+    let (cache_enabled,cache_crc,cache_max_bytes)=effective_disk_cache(cfg,profile);
+    let flags=u8::from(network::flag(profile,"debug"))
+        |u8::from(network::flag(profile,"logging"))*2
+        |u8::from(network::flag(profile,"reconnect"))*4
+        |u8::from(!cache_enabled)*8
+        |u8::from(network::flag(profile,"debug")&&cache_enabled)*16;
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
+    let cache_flags=u8::from(cache_enabled)|u8::from(cache_crc)*2;
+    b.extend(b"BCACHE01");
+    b.push(cache_flags);
+    b.push(0);
+    b.extend(cache_max_bytes.to_be_bytes());
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
     // Same fakelib preference as Kraken: fakelib2 is exclusive when present.
     // Short independent overlay path avoids FreeBSD11 statfs f_mntfromname truncation.
@@ -196,4 +206,92 @@ pub(crate) fn reconcile_deleted(state:&State){
         if crate::monkey_policy::disarm_home(tid).is_err(){continue}
         if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}
     }
+}
+
+
+fn effective_disk_cache(cfg:&Value,profile:&Value)->(bool,bool,u64){
+    let enabled=profile.get("disk_cache_enabled").and_then(Value::as_bool).unwrap_or(true);
+    let crc=profile.get("disk_cache_crc").and_then(Value::as_bool).unwrap_or(true);
+    let base_mib=profile.get("disk_cache_max_mib").and_then(Value::as_u64).unwrap_or(2048).clamp(64,4096);
+    if !enabled{return (false,crc,0)}
+    if profile.get("mirror_enabled").and_then(Value::as_bool)==Some(true){
+        match profile["mirror_mode"].as_str().unwrap_or("auto"){
+            "off"=>return (false,crc,0),
+            "manual"=>{
+                let gib=profile["mirror_manual_gib"].as_str().and_then(|s|s.parse::<u64>().ok()).unwrap_or(2);
+                let bytes=gib.saturating_mul(1024*1024*1024).clamp(64*1024*1024,4096*1024*1024);
+                return (true,crc,bytes);
+            }
+            _=>{
+                let pct=profile["mirror_max_percent"].as_str().and_then(|s|s.parse::<u64>().ok()).unwrap_or(50).min(100);
+                let packed=cfg["archive"]["volumes"].as_array()
+                    .map(|vols|vols.iter().filter_map(|v|v["size"].as_u64()).sum::<u64>())
+                    .unwrap_or(base_mib*1024*1024);
+                let scaled=(packed.saturating_mul(pct)/100).clamp(64*1024*1024,4096*1024*1024);
+                return (true,crc,scaled);
+            }
+        }
+    }
+    (true,crc,base_mib*1024*1024)
+}
+
+pub(crate) fn block_cache_stats(tid:&str)->io::Result<Value>{
+    let v=read_record(tid)?;
+    let base=owner_path(tid,&v)?;
+    let dir=base.join(".bnet-cache");
+    let idx_path=dir.join("index.bin");
+    let dat_path=dir.join("data.bin");
+    if !idx_path.is_file(){
+        return Ok(json!({"title_id":tid,"active":false,"valid_blocks":0,"total_slots":0,"capacity_mib":0,"data_file_mib":0}));
+    }
+    let idx=fs::read(&idx_path)?;
+    if idx.len()<64||&idx[0..8]!=b"BNCACHE1"{
+        return Ok(json!({"title_id":tid,"active":false,"error":"unrecognized index header"}));
+    }
+    let block_size=u32::from_le_bytes(idx[12..16].try_into().unwrap()) as u64;
+    let num_sets=u32::from_le_bytes(idx[16..20].try_into().unwrap()) as usize;
+    let ways=u32::from_le_bytes(idx[20..24].try_into().unwrap()) as usize;
+    let total_slots=num_sets.saturating_mul(ways);
+    let mut valid_blocks=0usize;
+    let mut pos=64usize;
+    while pos+16<=idx.len(){
+        let tag=u64::from_le_bytes(idx[pos..pos+8].try_into().unwrap());
+        if (tag&(1u64<<63))!=0{valid_blocks+=1;}
+        pos+=16;
+    }
+    let data_bytes=fs::metadata(&dat_path).map(|m|m.len()).unwrap_or(0);
+    let cap_bytes=(total_slots as u64).saturating_mul(block_size);
+    Ok(json!({
+        "title_id":tid,
+        "active":true,
+        "valid_blocks":valid_blocks,
+        "total_slots":total_slots,
+        "fill_percent":if total_slots>0{(valid_blocks*100)/total_slots}else{0},
+        "cached_mib":((valid_blocks as u64)*block_size)/(1024*1024),
+        "capacity_mib":cap_bytes/(1024*1024),
+        "data_file_mib":data_bytes/(1024*1024)
+    }))
+}
+
+pub(crate) fn clear_block_cache(state:&State,tid:&str)->io::Result<Value>{
+    if state.mutation_hold()||state.running.lock().unwrap().contains(tid){
+        return Err(error("close running game before clearing its SSD block cache"));
+    }
+    let v=read_record(tid)?;
+    let base=owner_path(tid,&v)?;
+    let dir=base.join(".bnet-cache");
+    let mut freed=0u64;
+    if dir.is_dir(){
+        for name in ["index.bin","data.bin"]{
+            let p=dir.join(name);
+            if let Ok(m)=fs::symlink_metadata(&p){
+                if m.is_file()&&!m.file_type().is_symlink(){
+                    freed=freed.saturating_add(m.len());
+                    fs::remove_file(&p)?;
+                }
+            }
+        }
+        let _=fs::remove_dir(&dir);
+    }
+    Ok(json!({"ok":true,"title_id":tid,"freed_bytes":freed,"freed_mib":freed/(1024*1024)}))
 }

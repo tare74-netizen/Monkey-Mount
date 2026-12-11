@@ -16,32 +16,129 @@ pub fn valid_path(path: &[u8]) -> bool {
 
 /// One complete STAT or exact READ. The caller must discard the connection
 /// on any error; a partially received payload must never be treated as valid.
-pub fn request<T: Transport>(io: &mut T, id: u32, op: u32, path: &[u8],
-    offset: u64, out: &mut [u8]) -> Result<u64> {
-    if !valid_path(path) || out.len() > MAX_READ
-        || !((op == 2 && offset == 0 && out.is_empty()) || op == 3)
-        || offset.checked_add(out.len() as u64).is_none() {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadReply {
+    pub size: u64,
+    pub mirror_hint: bool,
+}
+
+const MIRROR_HINT: u64 = 1 << 63;
+
+pub fn request<T: Transport>(
+    io: &mut T,
+    id: u32,
+    op: u32,
+    path: &[u8],
+    offset: u64,
+    out: &mut [u8],
+) -> Result<u64> {
+    if op != 2 && op != 3 {
         return Err(Error::Invalid);
     }
-    let mut q = [0u8; 28];
+
+    request_inner(
+        io, id, op, path, offset, out
+    ).map(|reply| reply.size)
+}
+
+pub fn request_with_advice<T: Transport>(
+    io: &mut T,
+    id: u32,
+    path: &[u8],
+    offset: u64,
+    out: &mut [u8],
+    capability: bool,
+    pressure: bool,
+) -> Result<ReadReply> {
+    let op = if capability && pressure {
+        5
+    } else {
+        3
+    };
+
+    request_inner(
+        io, id, op, path, offset, out
+    )
+}
+
+fn request_inner<T: Transport>(
+    io: &mut T,
+    id: u32,
+    op: u32,
+    path: &[u8],
+    offset: u64,
+    out: &mut [u8],
+) -> Result<ReadReply> {
+    if !valid_path(path)
+        || out.len() > MAX_READ
+        || !(
+            (op == 2 && offset == 0 && out.is_empty())
+            || op == 3
+            || op == 5
+        )
+        || offset.checked_add(out.len() as u64).is_none()
+    {
+        return Err(Error::Invalid);
+    }
+
+    let mut q = [0u8;28];
+
     q[..4].copy_from_slice(b"BNP2");
     q[4..8].copy_from_slice(&op.to_be_bytes());
     q[8..12].copy_from_slice(&id.to_be_bytes());
     q[12..20].copy_from_slice(&offset.to_be_bytes());
-    q[20..24].copy_from_slice(&(path.len() as u32).to_be_bytes());
-    q[24..28].copy_from_slice(&(out.len() as u32).to_be_bytes());
+    q[20..24].copy_from_slice(
+        &(path.len() as u32).to_be_bytes()
+    );
+    q[24..28].copy_from_slice(
+        &(out.len() as u32).to_be_bytes()
+    );
+
     io.write_all(&q)?;
     io.write_all(path)?;
-    let mut r = [0u8; 24];
+
+    let mut r = [0u8;24];
     io.read_exact(&mut r)?;
-    let status = u32::from_be_bytes([r[4],r[5],r[6],r[7]]);
-    let reply_id = u32::from_be_bytes([r[8],r[9],r[10],r[11]]);
-    let size = u64::from_be_bytes([r[12],r[13],r[14],r[15],r[16],r[17],r[18],r[19]]);
-    let n = u32::from_be_bytes([r[20],r[21],r[22],r[23]]) as usize;
-    if &r[..4] != b"BNP2" || reply_id != id || status != 0 || n != out.len() ||
-        (op == 3 && offset + n as u64 > size) { return Err(Error::Io); }
+
+    let status = u32::from_be_bytes(
+        r[4..8].try_into().unwrap()
+    );
+
+    let reply_id = u32::from_be_bytes(
+        r[8..12].try_into().unwrap()
+    );
+
+    let raw = u64::from_be_bytes(
+        r[12..20].try_into().unwrap()
+    );
+
+    let n = u32::from_be_bytes(
+        r[20..24].try_into().unwrap()
+    ) as usize;
+
+    let hint = raw & MIRROR_HINT != 0;
+    let size = raw & !MIRROR_HINT;
+
+    if &r[..4] != b"BNP2"
+        || reply_id != id
+        || status != 0
+        || n != out.len()
+        || (hint && op != 5)
+        || (
+            op != 2
+            && offset + n as u64 > size
+        )
+    {
+        return Err(Error::Io);
+    }
+
     io.read_exact(out)?;
-    Ok(size)
+
+    Ok(ReadReply {
+        size,
+        mirror_hint: hint,
+    })
 }
 
 #[cfg(test)]

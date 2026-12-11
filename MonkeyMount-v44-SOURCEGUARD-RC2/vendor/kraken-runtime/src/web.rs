@@ -392,7 +392,7 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
         (_, p) if p.starts_with("/api/banana-network/") => {
             // Network mutation owns the existing work lock, preventing local
             // scanning/registration from racing the network install.
-            let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache") {
+            let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache"|"/api/banana-network/clear-block-cache") {
                 match state.work.try_lock() { Ok(g) => Some(g), Err(_) => return reply(409,"text/plain","local engine busy") }
             } else { None };
             let tracked=_work.is_some() && method=="POST" && !matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile");
@@ -412,6 +412,8 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
                     if v["preview"]==true {crate::network_cleanup::preview(std::path::Path::new("/data/MonkeyNetwork"),||state.mutation_hold(),mount_table)}else{crate::network_cleanup::clean(std::path::Path::new("/data/MonkeyNetwork"),None,||state.mutation_hold(),mount_table)}
                 })()),
                 ("POST","/api/banana-network/runtime-log") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::runtime_log(tid)})()),
+                ("POST","/api/banana-network/block-cache-stats") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::block_cache_stats(tid)})()),
+                ("POST","/api/banana-network/clear-block-cache") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::clear_block_cache(state,tid)})()),
                 _ => None,
             };
             if let Some(result)=network_result {

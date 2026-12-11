@@ -76,7 +76,7 @@ fn allowed_cache_files(p:&Path)->io::Result<BTreeSet<PathBuf>>{
         if rel.as_os_str().is_empty() || !rel.components().all(|c|matches!(c,std::path::Component::Normal(_))){return Err(err("unsafe manifest file path"))}
         allowed.insert(rel.to_path_buf());
     }
-    for n in [".monkey-network-source.json","network.json","banana-network.bin","banana-runtime.log","banana-runtime.previous.log"]{allowed.insert(PathBuf::from(n));}
+    for n in [".monkey-network-source.json","network.json","banana-network.bin","banana-runtime.log","banana-runtime.previous.log",".bnet-cache/index.bin",".bnet-cache/data.bin"]{allowed.insert(PathBuf::from(n));}
     Ok(allowed)
 }
 fn tree_bytes(p:&Path,base:&Path,dev:u64,allowed:Option<&BTreeSet<PathBuf>>)->io::Result<u64>{
