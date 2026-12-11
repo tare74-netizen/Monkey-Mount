@@ -135,6 +135,13 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
         if state.titles.lock().unwrap().contains(tid)||crate::web::network_home_present(tid)?{return Err(error("title already has a local/foreign Home installation; uninstall it explicitly first"))}
     }
     if state.mutation_hold(){return Err(error("game started during preparation"))}
+    // Only already scanned, read-only ZSTD sources are candidates. No change
+    // to the existing ownership or registration rules.
+    let candidates:Vec<PathBuf>=state.games.lock().unwrap().iter()
+        .filter(|g|g.src.title_id==tid&&g.src.kind==crate::scan::Kind::Folder(crate::scan::Packing::Zstd))
+        .map(|g|g.src.path.clone()).collect();
+    let replicas=network::prepare_local_replicas(&cfg,&app0,&candidates,||state.mutation_hold())?;
+    atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
     network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(&app0,&cfg,tid)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
     let mut owner=json!({"schema":1,"status":"install_pending","title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
