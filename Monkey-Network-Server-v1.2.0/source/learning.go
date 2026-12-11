@@ -13,9 +13,9 @@ import (
  "time"
 )
 
-const learnMaxRecords = 8192
-const learnMaxFile = 16 * 1024 * 1024
-const learnMaxProfiles = 2
+const learnMaxRecords = 65536
+const learnMaxFile = 64 * 1024 * 1024
+const learnMaxProfiles = 32
 const learnMaxPending = 64
 
 type LearnKey struct {
