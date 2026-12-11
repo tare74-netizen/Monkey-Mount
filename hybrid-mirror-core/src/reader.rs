@@ -17,7 +17,18 @@ pub struct Reader {
     mirror:Arc<Mirror>, counters:Arc<Counters>, tx:Option<SyncSender<Job>>, writer:Option<JoinHandle<()>>,
 }
 impl Reader {
+    pub(crate) fn mirror_handle(&self) -> Arc<Mirror> {
+        self.mirror.clone()
+    }
+
     pub fn new(mirror:Mirror,write_enabled:bool)->io::Result<Self>{
+        Self::new_checked(mirror, write_enabled, |_| Ok(()))
+    }
+    pub(crate) fn new_checked(
+        mirror: Mirror,
+        write_enabled: bool,
+        before_batch: impl Fn(&Mirror) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
         let mirror=Arc::new(mirror);let counters=Arc::new(Counters::default());
         let (tx,writer)=if write_enabled{
             let (tx,rx)=mpsc::sync_channel::<Job>(QUEUE);
@@ -26,6 +37,11 @@ impl Reader {
                 while let Ok(first)=rx.recv(){
                     let mut batch=vec![first];
                     while batch.len()<BATCH {match rx.try_recv(){Ok(job)=>batch.push(job),Err(_)=>break}}
+                    if before_batch(&m).is_err() {
+                        c.skipped.fetch_add(batch.len() as u64, Relaxed);
+                        c.errors.fetch_add(1, Relaxed);
+                        continue;
+                    }
                     let refs:Vec<_>=batch.iter().map(|(i,b)|(*i,b.as_slice())).collect();
                     match m.store_batch(&refs){Ok(n)=>{c.written.fetch_add(n,Relaxed);},Err(_)=>{c.errors.fetch_add(1,Relaxed);break}}
                 }
@@ -40,13 +56,24 @@ impl Reader {
     pub fn read(&self,id:usize,out:&mut[u8],remote:impl FnOnce(Range,&mut[u8])->io::Result<bool>)->io::Result<Source>{
         let r=*self.mirror.ranges.get(id).ok_or_else(invalid)?;
         if out.len()!=r.len as usize{return Err(invalid())}
-        if self.mirror.read_local(id,out){self.counters.hits.fetch_add(1,Relaxed);return Ok(Source::Local)}
-        self.counters.misses.fetch_add(1,Relaxed);
-        let hint=remote(r,out)?;
+        let hint = match crate::backend::read_through(
+            out,
+            |buf| self.mirror.read_local(id,buf),
+            |buf| {
+                self.counters.misses.fetch_add(1,Relaxed);
+                remote(r,buf)
+            },
+        )? {
+            crate::backend::ReadSource::Local => {
+                self.counters.hits.fetch_add(1,Relaxed);
+                return Ok(Source::Local);
+            }
+            crate::backend::ReadSource::Remote { cache_hint } => cache_hint,
+        };
         if hint && out.len()<=MAX_CHUNK {
             if let Some(tx)=&self.tx{
                 let s=self.mirror.state.read().unwrap();
-                let admit=s.slots[id].is_none() && s.used.saturating_add(r.len as u64)<=self.mirror.cap;
+                let admit=s.slots[id].is_none() && s.used.saturating_add(r.len as u64)<=self.mirror.capacity();
                 drop(s);
                 if admit{match tx.try_send((id,out.to_vec())){
                     Ok(())=>{},
@@ -56,6 +83,18 @@ impl Reader {
         }
         Ok(Source::Remote)
     }
+    pub fn set_capacity(&self, bytes: u64) {
+        self.mirror.set_capacity(bytes);
+    }
+
+    pub fn capacity(&self) -> u64 {
+        self.mirror.capacity()
+    }
+
+    pub fn used(&self) -> u64 {
+        self.mirror.used()
+    }
+
     pub fn stats(&self)->Stats {let c=&self.counters;Stats{hits:c.hits.load(Relaxed),misses:c.misses.load(Relaxed),written_bytes:c.written.load(Relaxed),skipped:c.skipped.load(Relaxed),errors:c.errors.load(Relaxed)}}
     /// Drains the bounded queue only on explicit shutdown, not during reads.
     pub fn finish(mut self)->io::Result<Stats>{
@@ -67,6 +106,29 @@ impl Drop for Reader {fn drop(&mut self){self.tx.take();if let Some(t)=self.writ
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn failed_write_probe_never_commits() {
+        let d = std::env::temp_dir().join(format!("mirror-probe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let ranges = vec![Range { offset: 0, len: 4 }];
+        let mirror = Mirror::open(&d, [3; 32], 4, ranges.clone(), 4).unwrap();
+        let reader = Reader::new_checked(mirror, true, |_| {
+            Err(io::Error::other("synthetic space probe failure"))
+        }).unwrap();
+        let mut out = [0; 4];
+        assert_eq!(reader.read(0, &mut out, |_, b| {
+            b.copy_from_slice(b"test"); Ok(true)
+        }).unwrap(), Source::Remote);
+        assert_eq!(&out, b"test");
+        let stats = reader.finish().unwrap();
+        assert_eq!(stats.written_bytes, 0);
+        assert_eq!(stats.skipped, 1);
+        assert_eq!(stats.errors, 1);
+        let reopened = Mirror::open(&d, [3; 32], 4, ranges, 4).unwrap();
+        assert_eq!(reopened.used(), 0);
+        drop(reopened);
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]fn read_through_persistence(){
         let d=std::env::temp_dir().join(format!("mirror-reader-{}",std::process::id()));
         let _=std::fs::remove_dir_all(&d);
