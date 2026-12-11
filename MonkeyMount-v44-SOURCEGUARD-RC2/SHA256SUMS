@@ -64,7 +64,7 @@ f4d1a4a1a51784d3958de9fb0a4d956abe4125d57ed17e0b5192fe848d0576cd  ./ampr-network
 f2e2a205ac1b8b7428f15419e9652baf7f24012657e046f0ff57fb647201a7f6  ./ampr-network-runtime-051/crates/ampr-sys/src/overlay_ffi.rs
 9c6800d7a7e9bee2b9310027929275b49318fa88035b35615e33ff0c32fae1ae  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/amm.rs
 69b71d25e9a4a51be139b2dcd6ec3f774ab464afe716baacb98d01a9871169f3  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/banana_network/conn.rs
-a876ecdde17a9b4d43dcfb901627884b040098692a9a90db93c4fbb15caf7d06  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/banana_network/disk_cache.rs
+a7fcda8eb3afdc0a10f70665cc55f21aecaa5ce2f252a23121405f8476f64a41  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/banana_network/disk_cache.rs
 f51d5a6825d087cdfcc00c0a1c1243f285205eb5502f800fdde9465f00973a5d  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/banana_network/mod.rs
 083ea1c4e1c2945845b5ec42716d8a89677a90a5f3febbcafba281df29e9eb33  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/blackbox.rs
 ac6358db29ae2c5df7e1949b2cc824e8be6ea1dac5c8034a7e14e978d805dcab  ./ampr-network-runtime-051/crates/ampr-sys/src/rt/command_buffer.rs
@@ -216,7 +216,7 @@ f4d1a4a1a51784d3958de9fb0a4d956abe4125d57ed17e0b5192fe848d0576cd  ./ampr-network
 f2e2a205ac1b8b7428f15419e9652baf7f24012657e046f0ff57fb647201a7f6  ./ampr-network-runtime/crates/ampr-sys/src/overlay_ffi.rs
 9c6800d7a7e9bee2b9310027929275b49318fa88035b35615e33ff0c32fae1ae  ./ampr-network-runtime/crates/ampr-sys/src/rt/amm.rs
 69b71d25e9a4a51be139b2dcd6ec3f774ab464afe716baacb98d01a9871169f3  ./ampr-network-runtime/crates/ampr-sys/src/rt/banana_network/conn.rs
-a876ecdde17a9b4d43dcfb901627884b040098692a9a90db93c4fbb15caf7d06  ./ampr-network-runtime/crates/ampr-sys/src/rt/banana_network/disk_cache.rs
+a7fcda8eb3afdc0a10f70665cc55f21aecaa5ce2f252a23121405f8476f64a41  ./ampr-network-runtime/crates/ampr-sys/src/rt/banana_network/disk_cache.rs
 dc6cab81f13030a0d9bf63b51c07dbc8e498bbf6ebdc51453cc7cb2f69d200fb  ./ampr-network-runtime/crates/ampr-sys/src/rt/banana_network/mod.rs
 083ea1c4e1c2945845b5ec42716d8a89677a90a5f3febbcafba281df29e9eb33  ./ampr-network-runtime/crates/ampr-sys/src/rt/blackbox.rs
 ac6358db29ae2c5df7e1949b2cc824e8be6ea1dac5c8034a7e14e978d805dcab  ./ampr-network-runtime/crates/ampr-sys/src/rt/command_buffer.rs
@@ -314,7 +314,7 @@ b70a1c2d2dd2ba8f3588b90b0f678d979138b827554626e6eed72efc1964490e  ./network-clie
 2001abaea4094f86c1cf748f3dbbeb4b9c69c997f61dd9308511a20084180299  ./network-server/bnp2.py
 c758ab94b579127026ef2b292dcb6259b46790c212893adc6fc2fdc553161547  ./network-server/library_server.py
 2d96a862894d10427e55056c219e580ce69b7db32bdb0e2d7c2863772e6fbf83  ./newui/icon0.png
-e9a69812caf408c0fd647f04d3df33f0dba3eea1c1675da644b9f0729eaaa709  ./newui/monkey-kraken-home-uninstall-ready.html
+40be32480fb4d0fcf86b3e320856e283c53c9b38c47ed72b64d619db9e6c0ebc  ./newui/monkey-kraken-home-uninstall-ready.html
 07e7447499821532dc5e65428e0e8b1eb8d6957071b85a7958befa97701ac42e  ./newui/monkey-kraken-home-uninstall-ready.js
 296c1a303a6c01f498fefd4d238ca2414f0853e4cece48269c1fb21139624e3a  ./newui/monkey-mascot.webp
 a96ad62048023412c535156004a6ab8e9ad0d01b81dfdd8bf69171fea7281d18  ./ps5-kraken-only/kraken_main.c
@@ -387,15 +387,15 @@ ef24bccf49b9ea839763f50eb2280077cca81215504162ded03380a04794f868  ./vendor/krake
 ab33fb01b45a3073849080d91b6b29f7d5fdca9c4026b6d757f165ba8443f1b2  ./vendor/kraken-runtime/src/monkey_policy.rs
 aa97705156efc4c18d9ac205bb8e3fc3fe753194b6f8e7d8b09e36d37604b205  ./vendor/kraken-runtime/src/monkey_version.txt
 20d07853bccad0a09c0ade22fb065e88718f17a57fc8df6121fa9b1ff6b7df7d  ./vendor/kraken-runtime/src/net.rs
-28c11ebd81af54889e3d73a697193bad9f785265871396229480a0726fa286e4  ./vendor/kraken-runtime/src/network.rs
+defcd963417a8f24aeb80fd4970d609b4aebc396f41efd6bc23bff2a6df236ce  ./vendor/kraken-runtime/src/network.rs
 78f91a2c9d8089fe621ad0529b01d661100852790c7fd1b4b584acbf502a4f00  ./vendor/kraken-runtime/src/network_cleanup.rs
-53fbd845534c5c0f4a6cf1b89d0aa72d9a912d24c1276568186125cb3a7647dd  ./vendor/kraken-runtime/src/network_launch.rs
+a04a10abb163cf402e58b8f312aaa5f96ddb1a576dc9a1d93b013449b0894129  ./vendor/kraken-runtime/src/network_launch.rs
 836779ac377cd19e52f243af51f4e97ac14bb6833be13161336c1e36dfbc5d59  ./vendor/kraken-runtime/src/register.rs
 e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./vendor/kraken-runtime/src/scan.rs
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./vendor/kraken-runtime/src/source_guard.rs
 70abe536884ae56a4f1da3a1b05cdd03936119dfe15dc8b3b630f5730d1f6431  ./vendor/kraken-runtime/src/storage.rs
 ff7307e8b0f3d2da3f58da4a64414b09036605190168e65c6d3b170a5068b148  ./vendor/kraken-runtime/src/sys.rs
-e9a69812caf408c0fd647f04d3df33f0dba3eea1c1675da644b9f0729eaaa709  ./vendor/kraken-runtime/src/ui.html
+40be32480fb4d0fcf86b3e320856e283c53c9b38c47ed72b64d619db9e6c0ebc  ./vendor/kraken-runtime/src/ui.html
 1d200fb22fad3467b8ee2246d7783e713350e7de14d3bf33e5e4956d5f6f46ba  ./vendor/kraken-runtime/src/web.rs
 6614980d0c4bd9107ac55c4a7cfd17f8e5015d4a3b23d4b96c37a492af848083  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS
 71dfeab8689f65a491f15720df1449a3c8d9543a975e30cc71a4860a0c292655  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS-0.5.1

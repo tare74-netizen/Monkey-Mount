@@ -104,12 +104,18 @@ fn profile_defaults(v:&Value)->Value{json!({"playgo":v["playgo"],"debug":v["debu
 fn normalized_profile(v:&Value,p:&Value)->io::Result<Value>{
     let mut out=profile_defaults(v);
     for k in ["playgo","debug","logging","reconnect","emulators_only","force_playgo","disk_cache_enabled","disk_cache_crc"]{if let Some(x)=p.get(k){out[k]=json!(x.as_bool().ok_or_else(||err(format!("invalid game profile {k}")))?);}}
-    if let Some(x)=p.get("disk_cache_max_mib"){let m=x.as_u64().ok_or_else(||err("invalid game profile disk_cache_max_mib"))?;if !(64..=4096).contains(&m){return Err(err("out of range disk_cache_max_mib"))}out["disk_cache_max_mib"]=json!(m);}
+    if let Some(x)=p.get("disk_cache_max_mib"){let m=x.as_u64().ok_or_else(||err("invalid game profile disk_cache_max_mib"))?;if !(64..=32768).contains(&m){return Err(err("out of range disk_cache_max_mib"))}out["disk_cache_max_mib"]=json!(m);}
     for (k,allowed) in [("ampr",&["auto","0.5.1","0.5.2"][..]),("fakelib",&["auto","full","off"][..]),("dlc",&["auto","on","off"][..])]{if let Some(x)=p.get(k){let s=x.as_str().ok_or_else(||err(format!("invalid game profile {k}")))?;if !allowed.contains(&s){return Err(err(format!("invalid game profile {k}")))}out[k]=json!(s);}}
     for k in ["mirror_enabled","mirror_mode","mirror_max_percent","mirror_manual_gib"]{if let Some(x)=p.get(k){out[k]=x.clone();}}
     mirror_settings(&out)?;
     Ok(out)
 }
+pub(crate) fn game_profile_snapshot(tid:&str)->io::Result<Value>{
+    let v=load()?;
+    let d=root().join("games").join(tid);
+    profile_for(&v,&d)
+}
+
 fn profile_for(v:&Value,d:&Path)->io::Result<Value>{match read_json_file(&d.join("profile.json"),65536){Ok(p)=>normalized_profile(v,&p),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(profile_defaults(v)),Err(e)=>Err(e)}}
 fn is_source_ampr(p:&str)->bool{p.rsplit('/').next().is_some_and(|x|x.eq_ignore_ascii_case("libSceAmpr.sprx"))}
 fn is_executable(p:&str)->bool{let p=p.to_ascii_lowercase();p.ends_with(".sprx")||p.ends_with(".prx")||p.ends_with(".self")||p.ends_with("/eboot.bin")||p=="eboot.bin"}

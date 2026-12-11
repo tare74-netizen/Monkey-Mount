@@ -57,7 +57,7 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let options=&cfg["options"];
     let timeout=network::num(options,"timeout_sec")?.clamp(1,60)as u8;
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
-    let (cache_enabled,cache_crc,cache_max_bytes)=effective_disk_cache(cfg,profile);
+    let (cache_enabled,cache_crc,cache_max_bytes)=effective_disk_cache(tid,cfg,profile);
     let flags=u8::from(network::flag(profile,"debug"))
         |u8::from(network::flag(profile,"logging"))*2
         |u8::from(network::flag(profile,"reconnect"))*4
@@ -213,40 +213,69 @@ fn parse_mirror_num(v:&Value,default:u64)->u64{
     v.as_u64().or_else(||v.as_str().and_then(|s|s.parse::<u64>().ok())).unwrap_or(default)
 }
 
-fn effective_disk_cache(cfg:&Value,profile:&Value)->(bool,bool,u64){
+fn existing_cache_bytes(tid:&str)->u64{
+    let Ok(v)=read_record(tid) else{return 0};
+    let Ok(base)=owner_path(tid,&v) else{return 0};
+    let dir=base.join(".bnet-cache");
+    ["index.bin","data.bin"].iter()
+        .filter_map(|n|fs::metadata(dir.join(n)).ok().map(|m|m.len()))
+        .sum()
+}
+
+fn data_free_bytes()->u64{
+    crate::storage::drives().into_iter().find(|d|d.mount=="/data")
+        .map(|d|d.free)
+        .unwrap_or(32768*1024*1024)
+}
+
+fn effective_disk_cache_for_existing(existing:u64,cfg:&Value,profile:&Value)->(bool,bool,u64,u64){
     const MAX_CACHE_BYTES:u64=32768*1024*1024;
     const MIN_CACHE_BYTES:u64=64*1024*1024;
     const RESERVE_BYTES:u64=512*1024*1024;
     let enabled=profile.get("disk_cache_enabled").and_then(Value::as_bool).unwrap_or(true);
     let crc=profile.get("disk_cache_crc").and_then(Value::as_bool).unwrap_or(true);
     let base_mib=profile.get("disk_cache_max_mib").and_then(Value::as_u64).unwrap_or(2048).clamp(64,32768);
-    if !enabled{return (false,crc,0)}
-    let free_cap=crate::storage::drives().into_iter().find(|d|d.mount=="/data")
-        .map(|d|d.free.saturating_sub(RESERVE_BYTES))
-        .unwrap_or(MAX_CACHE_BYTES);
-    if free_cap<MIN_CACHE_BYTES{return (false,crc,0)}
+    let raw_free=data_free_bytes();
+    let free_cap=raw_free.saturating_add(existing).saturating_sub(RESERVE_BYTES);
     let hard_max=MAX_CACHE_BYTES.min(free_cap);
+    if !enabled||hard_max<MIN_CACHE_BYTES{return (false,crc,0,hard_max)}
     if profile.get("mirror_enabled").and_then(Value::as_bool)==Some(true){
         match profile["mirror_mode"].as_str().unwrap_or("auto"){
-            "off"=>return (false,crc,0),
+            "off"=>return (false,crc,0,hard_max),
             "manual"=>{
                 let gib=parse_mirror_num(&profile["mirror_manual_gib"],2);
-                if gib==0{return (false,crc,0)}
+                if gib==0{return (false,crc,0,hard_max)}
                 let bytes=gib.saturating_mul(1024*1024*1024).clamp(MIN_CACHE_BYTES,hard_max);
-                return (true,crc,bytes);
+                return (true,crc,bytes,hard_max);
             }
             _=>{
                 let pct=parse_mirror_num(&profile["mirror_max_percent"],50).min(100);
-                if pct==0{return (false,crc,0)}
+                if pct==0{return (false,crc,0,hard_max)}
                 let packed=cfg["archive"]["volumes"].as_array()
                     .map(|vols|vols.iter().filter_map(|v|v["size"].as_u64()).sum::<u64>())
                     .unwrap_or(base_mib*1024*1024);
                 let scaled=(packed.saturating_mul(pct)/100).clamp(MIN_CACHE_BYTES,hard_max);
-                return (true,crc,scaled);
+                return (true,crc,scaled,hard_max);
             }
         }
     }
-    (true,crc,(base_mib*1024*1024).clamp(MIN_CACHE_BYTES,hard_max))
+    (true,crc,(base_mib*1024*1024).clamp(MIN_CACHE_BYTES,hard_max),hard_max)
+}
+
+fn effective_disk_cache(tid:&str,cfg:&Value,profile:&Value)->(bool,bool,u64){
+    let (en,crc,bytes,_)=effective_disk_cache_for_existing(existing_cache_bytes(tid),cfg,profile);
+    (en,crc,bytes)
+}
+
+fn header_crc32(data:&[u8])->u32{
+    let mut crc=0xFFFF_FFFFu32;
+    for &b in data{
+        crc^=u32::from(b);
+        for _ in 0..8{
+            crc=if (crc&1)!=0{(crc>>1)^0xEDB8_8320}else{crc>>1};
+        }
+    }
+    !crc
 }
 
 pub(crate) fn block_cache_stats(tid:&str)->io::Result<Value>{
@@ -255,34 +284,74 @@ pub(crate) fn block_cache_stats(tid:&str)->io::Result<Value>{
     let dir=base.join(".bnet-cache");
     let idx_path=dir.join("index.bin");
     let dat_path=dir.join("data.bin");
+    let existing=existing_cache_bytes(tid);
+    let raw_free=data_free_bytes();
+    let cfg=crate::network::load().unwrap_or_else(|_|json!({}));
+    let prof=crate::network::game_profile_snapshot(tid).unwrap_or_else(|_|json!({}));
+    let (pol_enabled,_,eff_target_bytes,hard_max_bytes)=effective_disk_cache_for_existing(existing,&cfg,&prof);
     if !idx_path.is_file(){
-        return Ok(json!({"title_id":tid,"active":false,"valid_blocks":0,"total_slots":0,"capacity_mib":0,"data_file_mib":0}));
+        return Ok(json!({
+            "title_id":tid,
+            "active":false,
+            "enabled":pol_enabled,
+            "valid_blocks":0,
+            "total_slots":0,
+            "cached_mib":0,
+            "capacity_mib":0,
+            "effective_capacity_mib":eff_target_bytes/(1024*1024),
+            "max_available_mib":hard_max_bytes/(1024*1024),
+            "free_space_mib":raw_free/(1024*1024),
+            "data_file_mib":0
+        }));
     }
     let idx=fs::read(&idx_path)?;
-    if idx.len()<64||&idx[0..8]!=b"BNCACHE1"{
-        return Ok(json!({"title_id":tid,"active":false,"error":"unrecognized index header"}));
+    if idx.len()<64{
+        return Ok(json!({"title_id":tid,"active":false,"error":"truncated index header","effective_capacity_mib":eff_target_bytes/(1024*1024),"free_space_mib":raw_free/(1024*1024)}));
     }
+    if &idx[0..8]==b"BNCACHE1"{
+        return Ok(json!({"title_id":tid,"active":false,"error":"stale BNCACHE1 index format","effective_capacity_mib":eff_target_bytes/(1024*1024),"free_space_mib":raw_free/(1024*1024)}));
+    }
+    if &idx[0..8]!=b"BNCACHE2"{
+        return Ok(json!({"title_id":tid,"active":false,"error":"unrecognized index header","effective_capacity_mib":eff_target_bytes/(1024*1024),"free_space_mib":raw_free/(1024*1024)}));
+    }
+    let version=u32::from_le_bytes(idx[8..12].try_into().unwrap());
     let block_size=u32::from_le_bytes(idx[12..16].try_into().unwrap()) as u64;
     let num_sets=u32::from_le_bytes(idx[16..20].try_into().unwrap()) as usize;
     let ways=u32::from_le_bytes(idx[20..24].try_into().unwrap()) as usize;
+    let stored_crc=u32::from_le_bytes(idx[40..44].try_into().unwrap());
+    if version!=2||block_size!=65536||ways!=4||!(1..=131072).contains(&num_sets)||stored_crc!=header_crc32(&idx[0..40]){
+        return Ok(json!({"title_id":tid,"active":false,"error":"corrupt or unsupported BNCACHE2 header","effective_capacity_mib":eff_target_bytes/(1024*1024),"free_space_mib":raw_free/(1024*1024)}));
+    }
     let total_slots=num_sets.saturating_mul(ways);
+    let expected_len=64usize.saturating_add(total_slots.saturating_mul(16));
+    if idx.len()<expected_len{
+        return Ok(json!({"title_id":tid,"active":false,"error":"truncated BNCACHE2 slot table","effective_capacity_mib":eff_target_bytes/(1024*1024),"free_space_mib":raw_free/(1024*1024)}));
+    }
     let mut valid_blocks=0usize;
-    let mut pos=64usize;
-    while pos+16<=idx.len(){
-        let tag=u64::from_le_bytes(idx[pos..pos+8].try_into().unwrap());
-        if (tag&(1u64<<63))!=0{valid_blocks+=1;}
-        pos+=16;
+    let mut slot=0usize;
+    while slot<total_slots{
+        let off=64+slot*16;
+        let tag=u64::from_le_bytes(idx[off..off+8].try_into().unwrap());
+        let is_valid=(tag&(1u64<<63))!=0;
+        let is_writing=(tag&(1u64<<62))!=0;
+        if is_valid&&!is_writing{valid_blocks+=1;}
+        slot+=1;
     }
     let data_bytes=fs::metadata(&dat_path).map(|m|m.len()).unwrap_or(0);
     let cap_bytes=(total_slots as u64).saturating_mul(block_size);
     Ok(json!({
         "title_id":tid,
         "active":true,
+        "enabled":pol_enabled,
+        "format":"BNCACHE2",
         "valid_blocks":valid_blocks,
         "total_slots":total_slots,
         "fill_percent":if total_slots>0{(valid_blocks*100)/total_slots}else{0},
         "cached_mib":((valid_blocks as u64)*block_size)/(1024*1024),
         "capacity_mib":cap_bytes/(1024*1024),
+        "effective_capacity_mib":eff_target_bytes/(1024*1024),
+        "max_available_mib":hard_max_bytes/(1024*1024),
+        "free_space_mib":raw_free/(1024*1024),
         "data_file_mib":data_bytes/(1024*1024)
     }))
 }
