@@ -388,7 +388,7 @@ ab33fb01b45a3073849080d91b6b29f7d5fdca9c4026b6d757f165ba8443f1b2  ./vendor/krake
 8f0d4f5e74159ebdaa8ab830b474f2c3c8ece53c3a7d459b8f7941aff09be7da  ./vendor/kraken-runtime/src/network.rs
 d65f435ea6bd5e210d119f588d7e70514b8a5fe41395443067cc835527c569a1  ./vendor/kraken-runtime/src/network_cleanup.rs
 b7abe9358850251ff86cde4f63ac57b1519d9aa8f5538a93d3491b45e8ec5986  ./vendor/kraken-runtime/src/network_launch.rs
-119feafd4859e11ad9237f93bfb6aaf689534cc81246182bb48aa98b335fa6b7  ./vendor/kraken-runtime/src/register.rs
+fa9cbeed8976471ac0c7c0306c7751bac4a9d69f8abfb09db6456a4890712f22  ./vendor/kraken-runtime/src/register.rs
 e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./vendor/kraken-runtime/src/scan.rs
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./vendor/kraken-runtime/src/source_guard.rs
 70abe536884ae56a4f1da3a1b05cdd03936119dfe15dc8b3b630f5730d1f6431  ./vendor/kraken-runtime/src/storage.rs
