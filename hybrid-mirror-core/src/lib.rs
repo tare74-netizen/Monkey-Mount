@@ -12,11 +12,20 @@ pub struct Mirror {
     state: RwLock<State>, writer: Mutex<Writer>,
 }
 fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid mirror metadata") }
-fn crc(b: &[u8]) -> u32 {
-    let mut c = !0u32;
-    for &v in b { c ^= v as u32; for _ in 0..8 { c = (c >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(c & 1)); } }
+const fn crc_table() -> [u32;256] {
+    let mut table=[0;256]; let mut i=0;
+    while i<256 { let mut v=i as u32; let mut k=0;
+        while k<8 {v=(v>>1)^(0xedb88320 & 0u32.wrapping_sub(v&1));k+=1}
+        table[i]=v;i+=1;
+    } table
+}
+static CRC_TABLE:[u32;256]=crc_table();
+fn crc(b:&[u8])->u32 {
+    let mut c=!0u32;
+    for &v in b {c=CRC_TABLE[((c^v as u32)&255) as usize]^(c>>8)}
     !c
 }
+pub mod reader;
 fn header(identity: [u8;32], size: u64, ranges: &[Range]) -> Vec<u8> {
     let mut h = Vec::new();
     h.extend(MAGIC); h.extend(identity); h.extend(size.to_le_bytes()); h.extend((ranges.len() as u64).to_le_bytes());
