@@ -687,7 +687,16 @@ fn ensure_tile(port: u16) -> io::Result<String> {
         return Ok(format!("up to date (port {port})"));
     }
     ctx(fs::write(TILE_MARKER, "pending\n"), || format!("write {TILE_MARKER}"))?;
-    install_title_dir(TILE_ID)?;
+    if let Err(e) = install_title_dir(TILE_ID) {
+        extern "C" {
+            fn sceAppInstUtilAppInstallAll(reserved: *mut c_void) -> i32;
+        }
+        let rc = unsafe { sceAppInstUtilAppInstallAll(ptr::null_mut()) } as u32;
+        log!("tile {TILE_ID}: TitleDir fallback ({e}) -> sceAppInstUtilAppInstallAll: {rc:#x}");
+        if rc != 0 && rc != ALREADY_INSTALLED {
+            return Err(err(format!("sceAppInstUtilAppInstallAll({TILE_ID}): {rc:#x}")));
+        }
+    }
     ctx(fs::write(TILE_MARKER, format!("{hash}\n")), || format!("write {TILE_MARKER}"))?;
     Ok(format!("registered, deeplink http://127.0.0.1:{port}/, wrote {written:?}"))
 }
