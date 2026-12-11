@@ -62,7 +62,7 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
         |u8::from(network::flag(profile,"logging"))*2
         |u8::from(network::flag(profile,"reconnect"))*4
         |u8::from(!cache_enabled)*8
-        |u8::from(network::flag(profile,"debug")&&cache_enabled)*16;
+        |u8::from(network::flag(profile,"debug")&&cache_enabled)*16|u8::from(network::flag(&cfg["options"],"prefetch")&&cache_enabled)*32;
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     let cache_flags=u8::from(cache_enabled)|u8::from(cache_crc)*2;
     b.extend(b"BCACHE01");
@@ -209,30 +209,42 @@ pub(crate) fn reconcile_deleted(state:&State){
 }
 
 
+fn parse_mirror_num(v:&Value,default:u64)->u64{
+    v.as_u64().or_else(||v.as_str().and_then(|s|s.parse::<u64>().ok())).unwrap_or(default)
+}
+
 fn effective_disk_cache(cfg:&Value,profile:&Value)->(bool,bool,u64){
+    const MAX_CACHE_BYTES:u64=32768*1024*1024;
+    const MIN_CACHE_BYTES:u64=64*1024*1024;
+    const RESERVE_BYTES:u64=512*1024*1024;
     let enabled=profile.get("disk_cache_enabled").and_then(Value::as_bool).unwrap_or(true);
     let crc=profile.get("disk_cache_crc").and_then(Value::as_bool).unwrap_or(true);
-    let base_mib=profile.get("disk_cache_max_mib").and_then(Value::as_u64).unwrap_or(2048).clamp(64,4096);
+    let base_mib=profile.get("disk_cache_max_mib").and_then(Value::as_u64).unwrap_or(2048).clamp(64,32768);
     if !enabled{return (false,crc,0)}
+    let free_cap=crate::storage::drives().into_iter().find(|d|d.mount=="/data")
+        .map(|d|d.free.saturating_sub(RESERVE_BYTES))
+        .unwrap_or(MAX_CACHE_BYTES);
+    if free_cap<MIN_CACHE_BYTES{return (false,crc,0)}
+    let hard_max=MAX_CACHE_BYTES.min(free_cap);
     if profile.get("mirror_enabled").and_then(Value::as_bool)==Some(true){
         match profile["mirror_mode"].as_str().unwrap_or("auto"){
             "off"=>return (false,crc,0),
             "manual"=>{
-                let gib=profile["mirror_manual_gib"].as_str().and_then(|s|s.parse::<u64>().ok()).unwrap_or(2);
-                let bytes=gib.saturating_mul(1024*1024*1024).clamp(64*1024*1024,4096*1024*1024);
+                let gib=parse_mirror_num(&profile["mirror_manual_gib"],2);
+                let bytes=gib.saturating_mul(1024*1024*1024).clamp(MIN_CACHE_BYTES,hard_max);
                 return (true,crc,bytes);
             }
             _=>{
-                let pct=profile["mirror_max_percent"].as_str().and_then(|s|s.parse::<u64>().ok()).unwrap_or(50).min(100);
+                let pct=parse_mirror_num(&profile["mirror_max_percent"],50).min(100);
                 let packed=cfg["archive"]["volumes"].as_array()
                     .map(|vols|vols.iter().filter_map(|v|v["size"].as_u64()).sum::<u64>())
                     .unwrap_or(base_mib*1024*1024);
-                let scaled=(packed.saturating_mul(pct)/100).clamp(64*1024*1024,4096*1024*1024);
+                let scaled=(packed.saturating_mul(pct)/100).clamp(MIN_CACHE_BYTES,hard_max);
                 return (true,crc,scaled);
             }
         }
     }
-    (true,crc,base_mib*1024*1024)
+    (true,crc,(base_mib*1024*1024).clamp(MIN_CACHE_BYTES,hard_max))
 }
 
 pub(crate) fn block_cache_stats(tid:&str)->io::Result<Value>{

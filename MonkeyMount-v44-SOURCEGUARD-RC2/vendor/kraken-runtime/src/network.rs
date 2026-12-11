@@ -32,16 +32,23 @@ pub(crate) fn load()->io::Result<Value>{let p=root().join("config/settings.json"
 pub(crate) fn num(v:&Value,k:&str)->io::Result<u64>{v[k].as_u64().ok_or_else(||err(format!("invalid {k}")))}
 pub(crate) fn string<'a>(v:&'a Value,k:&str)->io::Result<&'a str>{v[k].as_str().ok_or_else(||err(format!("invalid {k}")))}
 pub(crate) fn flag(v:&Value,k:&str)->bool{v[k].as_bool()==Some(true)}
+fn mirror_u64(v:&Value,k:&str)->io::Result<u64> {
+    if let Some(n)=v[k].as_u64(){return Ok(n)}
+    let raw=string(v,k)?;
+    let n=raw.parse::<u64>().map_err(|_|err(format!("invalid {k}")))?;
+    if n.to_string()!=raw{return Err(err(format!("invalid {k}")))}
+    Ok(n)
+}
 fn mirror_settings(v:&Value)->io::Result<()> {
     if !v["mirror_enabled"].is_boolean(){return Err(err("invalid mirror_enabled"))}
     if !matches!(v["mirror_mode"].as_str(),Some("auto"|"manual"|"off")){return Err(err("invalid mirror_mode"))}
-    for (k,max) in [("mirror_max_percent",100u64),("mirror_manual_gib",65536u64)]{let raw=string(v,k)?;let n=raw.parse::<u64>().map_err(|_|err(format!("invalid {k}")))?;if n>max||n.to_string()!=raw{return Err(err(format!("out of range {k}")))}}
+    for (k,max) in [("mirror_max_percent",100u64),("mirror_manual_gib",65536u64)]{let n=mirror_u64(v,k)?;if n>max{return Err(err(format!("out of range {k}")))}}
     Ok(())
 }
 fn validate(v:&Value)->io::Result<()> {
     mirror_settings(v)?;
     for k in ["enabled","debug","logging","notifications","playgo","prefetch","reconnect","disk_cache_enabled","disk_cache_crc"]{if !v[k].is_boolean(){return Err(err(format!("invalid {k}")))}}
-    for (k,min,max) in [("port",1,65535),("scan_depth",1,10),("timeout_sec",1,60),("cache_limit_mib",32,4096),("workers",1,8),("ram_mib",32,512),("disk_cache_max_mib",64,4096)]{if !(min..=max).contains(&num(v,k)?){return Err(err(format!("out of range {k}")))}}
+    for (k,min,max) in [("port",1,65535),("scan_depth",1,10),("timeout_sec",1,60),("cache_limit_mib",32,4096),("workers",1,8),("ram_mib",32,512),("disk_cache_max_mib",64,32768)]{if !(min..=max).contains(&num(v,k)?){return Err(err(format!("out of range {k}")))}}
     let h=string(v,"host")?;if h.len()>253||!h.bytes().all(|c|c.is_ascii_alphanumeric()||b".-".contains(&c))||flag(v,"enabled")&&h.is_empty(){return Err(err("invalid server host"))}
     let r=string(v,"root")?;if !r.is_empty()&&!safe_rel(r){return Err(err("invalid library root"))} Ok(())
 }

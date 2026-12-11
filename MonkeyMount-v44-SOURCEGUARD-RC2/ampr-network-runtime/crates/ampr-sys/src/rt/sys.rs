@@ -1048,3 +1048,34 @@ pub unsafe fn real_posix_mkdir(path: *const c_char, mode: SceKernelMode) -> c_in
         }
     }
 }
+
+pub type ScePthread = *mut c_void;
+pub type ScePthreadAttr = *mut c_void;
+
+pub unsafe fn real_pthread_create(
+    thread: *mut ScePthread,
+    attr: *const ScePthreadAttr,
+    entry: extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+    name: *const c_char,
+) -> c_int {
+    type F = unsafe extern "C" fn(
+        *mut ScePthread,
+        *const ScePthreadAttr,
+        extern "C" fn(*mut c_void) -> *mut c_void,
+        *mut c_void,
+        *const c_char,
+    ) -> c_int;
+    match unsafe { slot_or_dynamic::<F>(hook::scePthreadCreate, c"scePthreadCreate") } {
+        Some(f) => unsafe { f(thread, attr, entry, arg, name) },
+        None => SCE_KERNEL_ERROR_ENOSYS,
+    }
+}
+
+pub unsafe fn real_pthread_join(thread: ScePthread, value_ptr: *mut *mut c_void) -> c_int {
+    type F = unsafe extern "C" fn(ScePthread, *mut *mut c_void) -> c_int;
+    match unsafe { resolve_kernel::<F>(c"scePthreadJoin") } {
+        Some(f) => unsafe { f(thread, value_ptr) },
+        None => SCE_KERNEL_ERROR_ENOSYS,
+    }
+}
