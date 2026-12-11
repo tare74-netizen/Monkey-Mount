@@ -231,11 +231,13 @@ fn effective_disk_cache(cfg:&Value,profile:&Value)->(bool,bool,u64){
             "off"=>return (false,crc,0),
             "manual"=>{
                 let gib=parse_mirror_num(&profile["mirror_manual_gib"],2);
+                if gib==0{return (false,crc,0)}
                 let bytes=gib.saturating_mul(1024*1024*1024).clamp(MIN_CACHE_BYTES,hard_max);
                 return (true,crc,bytes);
             }
             _=>{
                 let pct=parse_mirror_num(&profile["mirror_max_percent"],50).min(100);
+                if pct==0{return (false,crc,0)}
                 let packed=cfg["archive"]["volumes"].as_array()
                     .map(|vols|vols.iter().filter_map(|v|v["size"].as_u64()).sum::<u64>())
                     .unwrap_or(base_mib*1024*1024);

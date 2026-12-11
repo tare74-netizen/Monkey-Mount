@@ -1,7 +1,8 @@
 //! Persistent PS5 SSD block cache for Banana Network Zstd volumes.
-//! Stores 256 KiB immutable volume blocks under `/app0/.bnet-cache/` in a
+//! Stores 64 KiB immutable volume blocks under `/app0/.bnet-cache/` in a
 //! 4-way set-associative layout bound to the mounted Zstd `archive_id`,
-//! drained asynchronously by a dedicated background writer thread.
+//! drained asynchronously by a dedicated background writer thread without
+//! holding set locks across disk I/O.
 
 use super::{
     super::{
@@ -25,18 +26,20 @@ pub(super) const MIN_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_MAX_BYTES: u64 = 32768 * 1024 * 1024;
 
 const WAYS: usize = 4;
-const MAX_SETS: usize = 65536;
+const MAX_SETS: usize = 131072;
 const MAX_SLOTS: usize = MAX_SETS * WAYS;
-const SET_LOCK_STRIPES: usize = 64;
+const SET_LOCK_STRIPES: usize = 128;
 const WRITE_QUEUE_LEN: usize = 32;
 
-const HEADER_MAGIC: &[u8; 8] = b"BNCACHE1";
-const HEADER_VERSION: u32 = 1;
+const HEADER_MAGIC: &[u8; 8] = b"BNCACHE2";
+const HEADER_VERSION: u32 = 2;
 const HEADER_SIZE: usize = 64;
 const ENTRY_SIZE: usize = 16;
 
 const TAG_VALID: u64 = 1u64 << 63;
-const MAX_TRACKED_BLOCK_IDX: u64 = (1u64 << 47) - 1;
+const TAG_WRITING: u64 = 1u64 << 62;
+const TAG_MASK: u64 = !(TAG_VALID | TAG_WRITING);
+const MAX_TRACKED_BLOCK_IDX: u64 = (1u64 << 46) - 1;
 
 const O_RDWR_CREAT: c_int = 0x0202;
 const O_RDWR_CREAT_TRUNC: c_int = 0x0602;
@@ -85,15 +88,21 @@ impl DiskEntry {
 
     #[inline]
     fn is_valid(self) -> bool {
-        (self.tag & TAG_VALID) != 0
+        (self.tag & TAG_VALID) != 0 && (self.tag & TAG_WRITING) == 0
+    }
+
+    #[inline]
+    fn is_busy(self) -> bool {
+        (self.tag & (TAG_VALID | TAG_WRITING)) != 0
     }
 
     #[inline]
     fn to_bytes(self) -> [u8; ENTRY_SIZE] {
         let mut out = [0u8; ENTRY_SIZE];
-        out[0..8].copy_from_slice(&self.tag.to_le_bytes());
-        out[8..12].copy_from_slice(&self.last_use.to_le_bytes());
-        out[12..16].copy_from_slice(&self.crc32.to_le_bytes());
+        let clean = if self.is_valid() { self } else { Self::EMPTY };
+        out[0..8].copy_from_slice(&clean.tag.to_le_bytes());
+        out[8..12].copy_from_slice(&clean.last_use.to_le_bytes());
+        out[12..16].copy_from_slice(&clean.crc32.to_le_bytes());
         out
     }
 
@@ -165,6 +174,7 @@ static INIT_ONCE: Once = Once::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WRITES_ENABLED: AtomicBool = AtomicBool::new(true);
 static WRITER_STOP: AtomicBool = AtomicBool::new(false);
+static ACTIVE_READERS: AtomicUsize = AtomicUsize::new(0);
 static QUEUED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static STATE: SyncCell<Option<CacheRuntime>> = SyncCell::new(None);
 static ENTRIES: SyncCell<[DiskEntry; MAX_SLOTS]> = SyncCell::new([DiskEntry::EMPTY; MAX_SLOTS]);
@@ -218,7 +228,7 @@ fn make_tag(volume: u32, block_idx: u64) -> Option<u64> {
     if volume > u32::from(u16::MAX) || block_idx > MAX_TRACKED_BLOCK_IDX {
         return None;
     }
-    Some(TAG_VALID | (u64::from(volume) << 47) | block_idx)
+    Some(TAG_VALID | (u64::from(volume) << 46) | block_idx)
 }
 
 #[inline]
@@ -229,7 +239,7 @@ fn set_index_for(volume: u32, block_idx: u64, num_sets: usize) -> usize {
     x ^= x >> 33;
     x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
     x ^= x >> 33;
-    (x as usize) & (num_sets - 1)
+    (((x as u128) * (num_sets as u128)) >> 64) as usize
 }
 
 fn compute_num_sets(max_bytes: u64) -> usize {
@@ -237,12 +247,8 @@ fn compute_num_sets(max_bytes: u64) -> usize {
         return 0;
     }
     let clamped = max_bytes.min(MAX_MAX_BYTES);
-    let wanted_sets = (clamped / (WAYS as u64 * BLOCK_SIZE as u64)) as usize;
-    let mut sets = 1usize;
-    while sets * 2 <= wanted_sets && sets * 2 <= MAX_SETS {
-        sets *= 2;
-    }
-    sets
+    let sets = (clamped / (WAYS as u64 * BLOCK_SIZE as u64)) as usize;
+    sets.clamp(1, MAX_SETS)
 }
 
 fn pread_all(fd: c_int, mut dst: &mut [u8], mut offset: u64) -> bool {
@@ -442,56 +448,78 @@ fn commit_block(rt: &CacheRuntime, tag: u64, crc: u32, set: usize, data: &[u8; B
     let stripe = &SET_LOCKS[set & (SET_LOCK_STRIPES - 1)];
     let base_slot = set * WAYS;
 
-    let _g = stripe.lock();
-    if !ACTIVE.load(Ordering::Acquire) || !WRITES_ENABLED.load(Ordering::Acquire) {
-        return false;
-    }
+    let (slot_idx, was_valid) = {
+        let _g = stripe.lock();
+        if !ACTIVE.load(Ordering::Acquire) || !WRITES_ENABLED.load(Ordering::Acquire) {
+            return false;
+        }
 
-    let mut victim_way = 0usize;
-    let mut oldest_tick = u32::MAX;
-    let mut way = 0usize;
-    while way < WAYS {
-        let ent = entries[base_slot + way];
-        if ent.tag == tag {
-            entries[base_slot + way].last_use = next_tick();
-            return true;
+        let mut victim_way = usize::MAX;
+        let mut oldest_tick = u32::MAX;
+        let mut way = 0usize;
+        while way < WAYS {
+            let ent = entries[base_slot + way];
+            if (ent.tag & TAG_MASK) == (tag & TAG_MASK) && ent.is_busy() {
+                if ent.is_valid() {
+                    entries[base_slot + way].last_use = next_tick();
+                }
+                return true;
+            }
+            if !ent.is_busy() {
+                victim_way = way;
+                break;
+            }
+            if ent.is_valid() && ent.last_use <= oldest_tick {
+                oldest_tick = ent.last_use;
+                victim_way = way;
+            }
+            way += 1;
         }
-        if !ent.is_valid() {
-            victim_way = way;
-            break;
-        }
-        if ent.last_use <= oldest_tick {
-            oldest_tick = ent.last_use;
-            victim_way = way;
-        }
-        way += 1;
-    }
 
-    let slot_idx = base_slot + victim_way;
-    let disk_off = (slot_idx as u64) << BLOCK_SHIFT;
-    let was_valid = entries[slot_idx].is_valid();
-    entries[slot_idx] = DiskEntry::EMPTY;
-    let cleared = !was_valid || persist_entry(rt.index_fd, slot_idx, DiskEntry::EMPTY);
-    if !cleared {
-        WRITES_ENABLED.store(false, Ordering::Release);
-        return false;
-    }
-    if !pwrite_all(rt.data_fd, data, disk_off) {
-        WRITES_ENABLED.store(false, Ordering::Release);
-        return false;
-    }
-    let new_ent = DiskEntry {
-        tag,
-        last_use: next_tick(),
-        crc32: crc,
+        if victim_way == usize::MAX {
+            return false;
+        }
+
+        let idx = base_slot + victim_way;
+        let prev_valid = entries[idx].is_valid();
+        entries[idx] = DiskEntry {
+            tag: (tag & TAG_MASK) | TAG_WRITING,
+            last_use: 0,
+            crc32: 0,
+        };
+        (idx, prev_valid)
     };
-    if !persist_entry(rt.index_fd, slot_idx, new_ent) {
-        WRITES_ENABLED.store(false, Ordering::Release);
-        return false;
+
+    let disk_off = (slot_idx as u64) << BLOCK_SHIFT;
+    let cleared = !was_valid || persist_entry(rt.index_fd, slot_idx, DiskEntry::EMPTY);
+    let ok = cleared
+        && pwrite_all(rt.data_fd, data, disk_off)
+        && persist_entry(
+            rt.index_fd,
+            slot_idx,
+            DiskEntry {
+                tag,
+                last_use: next_tick(),
+                crc32: crc,
+            },
+        );
+
+    let _g = stripe.lock();
+    if ok && ACTIVE.load(Ordering::Acquire) {
+        entries[slot_idx] = DiskEntry {
+            tag,
+            last_use: next_tick(),
+            crc32: crc,
+        };
+        STAT_BYTES_WRITTEN.fetch_add(BLOCK_SIZE as u64, Ordering::Relaxed);
+        true
+    } else {
+        entries[slot_idx] = DiskEntry::EMPTY;
+        if !ok {
+            WRITES_ENABLED.store(false, Ordering::Release);
+        }
+        false
     }
-    entries[slot_idx] = new_ent;
-    STAT_BYTES_WRITTEN.fetch_add(BLOCK_SIZE as u64, Ordering::Relaxed);
-    true
 }
 
 extern "C" fn writer_worker(_arg: *mut c_void) -> *mut c_void {
@@ -535,11 +563,8 @@ extern "C" fn writer_worker(_arg: *mut c_void) -> *mut c_void {
 }
 
 fn enqueue_block(rt: &CacheRuntime, tag: u64, crc: u32, set: usize, data: &[u8; BLOCK_SIZE]) {
-    if !WRITES_ENABLED.load(Ordering::Acquire) {
-        return;
-    }
-    if !rt.writer_started {
-        let _ = commit_block(rt, tag, crc, set, data);
+    if !WRITES_ENABLED.load(Ordering::Acquire) || !rt.writer_started {
+        STAT_DROPPED.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let _qg = QUEUE_LOCK.lock();
@@ -725,6 +750,8 @@ fn init_storage(cfg: &Config, index: &ZstdIndex) {
             rt.writer_thread = thread;
             rt.writer_started = true;
         }
+    } else {
+        WRITES_ENABLED.store(false, Ordering::Release);
     }
 
     let cap_mib = (slot_count as u64 * BLOCK_SIZE as u64) / (1024 * 1024);
@@ -754,68 +781,25 @@ fn ensure_ready(cfg: &Config, index: &ZstdIndex) -> Option<&'static CacheRuntime
     unsafe { (&*STATE.get()).as_ref() }
 }
 
-pub(super) fn contains_block(cfg: &Config, index: &ZstdIndex, volume: u32, block_idx: u64) -> bool {
-    let Some(rt) = ensure_ready(cfg, index) else {
-        return true;
-    };
-    let Some(tag) = make_tag(volume, block_idx) else {
-        return true;
-    };
-    let set = set_index_for(volume, block_idx, rt.num_sets);
-    let stripe = &SET_LOCKS[set & (SET_LOCK_STRIPES - 1)];
-    let base_slot = set * WAYS;
-    let entries = unsafe { &*ENTRIES.get() };
-    let _g = stripe.lock();
-    let mut way = 0usize;
-    while way < WAYS {
-        if entries[base_slot + way].tag == tag {
-            return true;
+struct ReaderGuard;
+
+impl ReaderGuard {
+    #[inline]
+    fn enter() -> Option<Self> {
+        ACTIVE_READERS.fetch_add(1, Ordering::AcqRel);
+        if !ACTIVE.load(Ordering::Acquire) {
+            ACTIVE_READERS.fetch_sub(1, Ordering::Release);
+            return None;
         }
-        way += 1;
+        Some(Self)
     }
-    false
 }
 
-#[inline(never)]
-pub(super) fn prefetch_block<F>(
-    cfg: &Config,
-    index: &ZstdIndex,
-    volume: u32,
-    block_idx: u64,
-    scratch: &mut [u8; BLOCK_SIZE],
-    mut fetch_fn: F,
-) where
-    F: FnMut(u64, &mut [u8]) -> Result<()>,
-{
-    if !WRITES_ENABLED.load(Ordering::Acquire) {
-        return;
+impl Drop for ReaderGuard {
+    #[inline]
+    fn drop(&mut self) {
+        ACTIVE_READERS.fetch_sub(1, Ordering::Release);
     }
-    let Ok(expected) = index.volume_size(volume) else {
-        return;
-    };
-    let block_start = block_idx << BLOCK_SHIFT;
-    if block_start >= expected {
-        return;
-    }
-    if contains_block(cfg, index, volume, block_idx) {
-        return;
-    }
-    let Some(rt) = ensure_ready(cfg, index) else {
-        return;
-    };
-    let Some(tag) = make_tag(volume, block_idx) else {
-        return;
-    };
-    let block_valid_len = (expected - block_start).min(BLOCK_SIZE as u64) as usize;
-    if fetch_fn(block_start, &mut scratch[..block_valid_len]).is_err() {
-        return;
-    }
-    let crc = crc32_compute(&scratch[..block_valid_len]);
-    if block_valid_len < BLOCK_SIZE {
-        scratch[block_valid_len..BLOCK_SIZE].fill(0);
-    }
-    let set = set_index_for(volume, block_idx, rt.num_sets);
-    enqueue_block(rt, tag, crc, set, scratch);
 }
 
 #[inline(never)]
@@ -841,6 +825,9 @@ where
         .ok_or(Error::OutOfRange)?;
 
     let Some(rt) = ensure_ready(cfg, index) else {
+        return fetch_fn(offset, out);
+    };
+    let Some(_reader_guard) = ReaderGuard::enter() else {
         return fetch_fn(offset, out);
     };
 
@@ -872,44 +859,53 @@ where
         let stripe = &SET_LOCKS[set & (SET_LOCK_STRIPES - 1)];
         let base_slot = set * WAYS;
 
-        let mut hit = false;
-        {
+        let matched_slot = {
             let _g = stripe.lock();
             if !ACTIVE.load(Ordering::Acquire) {
                 return fetch_fn(offset + out_pos as u64, &mut out[out_pos..]);
             }
+            let mut found = None;
             let mut way = 0usize;
             while way < WAYS {
                 let slot_idx = base_slot + way;
                 let ent = entries[slot_idx];
-                if ent.tag == tag {
-                    let disk_off = (slot_idx as u64) << BLOCK_SHIFT;
-                    if pread_all(rt.data_fd, &mut scratch[..block_valid_len], disk_off) {
-                        let crc_ok = !rt.verify_crc
-                            || crc32_compute(&scratch[..block_valid_len]) == ent.crc32;
-                        if crc_ok {
-                            entries[slot_idx].last_use = next_tick();
-                            out[out_pos..out_pos + copy_len]
-                                .copy_from_slice(&scratch[copy_start..copy_end]);
-                            STAT_HITS.fetch_add(1, Ordering::Relaxed);
-                            STAT_BYTES_READ.fetch_add(copy_len as u64, Ordering::Relaxed);
-                            hit = true;
-                        } else {
-                            entries[slot_idx] = DiskEntry::EMPTY;
-                            let _ = persist_entry(rt.index_fd, slot_idx, DiskEntry::EMPTY);
-                            logf(
-                                cfg,
-                                format_args!(
-                                    "BNET CACHE CRC_MISMATCH vol={} blk={} slot={}
-",
-                                    volume, block_idx, slot_idx
-                                ),
-                            );
-                        }
-                    }
+                if ent.is_valid() && ent.tag == tag {
+                    entries[slot_idx].last_use = next_tick();
+                    found = Some((slot_idx, ent.crc32));
                     break;
                 }
                 way += 1;
+            }
+            found
+        };
+
+        let mut hit = false;
+        if let Some((slot_idx, expected_crc)) = matched_slot {
+            let disk_off = (slot_idx as u64) << BLOCK_SHIFT;
+            if pread_all(rt.data_fd, &mut scratch[..block_valid_len], disk_off) {
+                let mut still_valid = {
+                    let _g = stripe.lock();
+                    ACTIVE.load(Ordering::Acquire)
+                        && entries[slot_idx].is_valid()
+                        && entries[slot_idx].tag == tag
+                };
+                if still_valid && rt.verify_crc {
+                    if crc32_compute(&scratch[..block_valid_len]) != expected_crc {
+                        let _g = stripe.lock();
+                        if entries[slot_idx].tag == tag {
+                            entries[slot_idx] = DiskEntry::EMPTY;
+                            let _ = persist_entry(rt.index_fd, slot_idx, DiskEntry::EMPTY);
+                        }
+                        still_valid = false;
+                    }
+                }
+                if still_valid {
+                    out[out_pos..out_pos + copy_len]
+                        .copy_from_slice(&scratch[copy_start..copy_end]);
+                    STAT_HITS.fetch_add(1, Ordering::Relaxed);
+                    STAT_BYTES_READ.fetch_add(copy_len as u64, Ordering::Relaxed);
+                    hit = true;
+                }
             }
         }
 
@@ -931,7 +927,10 @@ where
                 enqueue_block(rt, tag, crc, set, scratch);
             }
         } else {
-            fetch_fn(block_start + copy_start as u64, &mut out[out_pos..out_pos + copy_len])?;
+            fetch_fn(
+                block_start + copy_start as u64,
+                &mut out[out_pos..out_pos + copy_len],
+            )?;
             STAT_MISSES.fetch_add(1, Ordering::Relaxed);
         }
 
@@ -944,10 +943,12 @@ where
 
 pub(super) fn shutdown(cfg: Option<&Config>) {
     let _io_g = IO_LOCK.lock();
-    if !ACTIVE.load(Ordering::Acquire) {
+    if !ACTIVE.swap(false, Ordering::AcqRel) {
         return;
     }
+    WRITES_ENABLED.store(false, Ordering::Release);
     WRITER_STOP.store(true, Ordering::Release);
+
     let mut thread_to_join: sys::ScePthread = ptr::null_mut();
     if let Some(rt) = unsafe { (&mut *STATE.get()).as_mut() } {
         if rt.writer_started {
@@ -960,10 +961,19 @@ pub(super) fn shutdown(cfg: Option<&Config>) {
             let _ = sys::real_pthread_join(thread_to_join, ptr::null_mut());
         }
     }
-    ACTIVE.store(false, Ordering::Release);
+
+    let mut spins = 0u32;
+    while ACTIVE_READERS.load(Ordering::Acquire) != 0 && spins < 2000 {
+        unsafe {
+            let _ = sys::sceKernelUsleep(1000);
+        }
+        spins += 1;
+    }
+
     for stripe in &SET_LOCKS {
         let _g = stripe.lock();
     }
+
     if let Some(rt) = unsafe { (&mut *STATE.get()).take() } {
         flush_all_entries(rt.index_fd, rt.num_sets * WAYS);
         unsafe {
