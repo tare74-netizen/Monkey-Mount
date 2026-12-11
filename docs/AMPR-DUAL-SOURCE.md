@@ -28,3 +28,38 @@ From the console source directory:
     done
 
 Run the full format-crate tests in both variants. No console ELF is required for these checks. Real device throughput, source identity acquisition, integration, cancellation and last-window latency remain unverified.
+
+## Network-start integration
+
+The development branch now connects the network ZSTD window read to verified
+local replicas. During network preparation the manager considers scanned
+ZSTD directories with the same title ID, compares the complete index and all
+volume bytes, and saves proof keyed to remote catalog revisions and local
+device/inode/size/mtime/ctime stamps. Subsequent preparation can reuse proof
+when all these fields are unchanged. Initial verification is proportional
+to the archive size and may be slow. Unverified copies are not admitted.
+
+Both network AMPR variants can read an existing compressed window directly
+from any admitted accessible local root or from an existing BNP2 connection.
+The selection uses observed service time and outstanding reads. There is no
+fixed 50/50 split or bandwidth limiter. Local descriptors are read-only,
+reused, and checked against the recorded file identity. A failed window is
+retried in full where another source is available. The runtime keeps the
+original worker pool, destination scratch and decode path; it does not add
+a second large cache. Descriptor concurrency remains bounded by the eight
+local slots and existing network worker settings. The current plan admits up
+to sixteen local roots. Ordinary application file access permissions apply.
+
+The archive must remain immutable. The existing BNP2 read protocol does not
+carry a cryptographic digest or remote revision on every read; a fresh
+verification is required after changing a source. The local metadata stamps
+are change-detection evidence, not cryptographic authentication. A slow or
+blocked final read can still delay completion. No attempt is made to obtain
+additional filesystem privileges.
+
+Only the network-start path is connected in this revision. Native local
+startup, reverse network assistance, and UI controls for source selection
+are not implemented. The original local AMPR binaries and stable release
+are unchanged. The new runtime and plan encoder still require console-target
+compilation and hardware validation. The inherited RC3.1.1 ELF is NOT the
+new multi-source binary.
