@@ -129,6 +129,69 @@ mod tests{
         drop(reopened);
         std::fs::remove_dir_all(d).unwrap();
     }
+
+    // Host-only regression: stalled background storage must not block reads.
+    #[test]
+    fn stalled_writer_never_blocks_remote_reads() {
+        use std::{sync::{mpsc, atomic::{AtomicBool, Ordering}}, time::Duration};
+        let d = std::env::temp_dir().join(format!(
+            "mirror-stalled-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let count = QUEUE + 6;
+        let ranges: Vec<_> = (0..count).map(|id| Range {
+            offset: (id * 4) as u64, len: 4
+        }).collect();
+        let size = (count * 4) as u64;
+        let mirror = Mirror::open(&d, [7;32], size, ranges.clone(), size).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first = AtomicBool::new(true);
+        let reader = Arc::new(Reader::new_checked(mirror, true, move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                let _ = entered_tx.send(());
+                release_rx.recv_timeout(Duration::from_secs(8))
+                    .map_err(io::Error::other)?;
+            }
+            Ok(())
+        }).unwrap());
+        let mut out = [0;4];
+        assert_eq!(reader.read(0, &mut out, |_, b| {
+            b.fill(0); Ok(true)
+        }).unwrap(), Source::Remote);
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_reader = reader.clone();
+        let worker = thread::spawn(move || {
+            for id in 1..count {
+                let mut out = [0;4];
+                assert_eq!(worker_reader.read(id, &mut out, |range, b| {
+                    assert_eq!(range.offset, (id * 4) as u64);
+                    assert_eq!(b.len(), 4);
+                    b.fill(id as u8); Ok(true)
+                }).unwrap(), Source::Remote);
+                assert_eq!(out, [id as u8;4]);
+            }
+            done_tx.send(()).unwrap();
+        });
+        // Release the writer even if the assertion below will fail.
+        let completed_while_stalled = done_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        let _ = release_tx.send(());
+        worker.join().unwrap();
+        assert!(completed_while_stalled, "foreground waited for cache writer");
+        let reader = Arc::try_unwrap(reader).ok().unwrap();
+        let stats = reader.finish().unwrap();
+        assert_eq!(stats.misses, count as u64);
+        assert!(stats.skipped >= 5, "full queue did not shed writes");
+        assert_eq!(stats.written_bytes, ((QUEUE + 1) * 4) as u64);
+        let m = Mirror::open(&d, [7;32], size, ranges, size).unwrap();
+        assert!(m.read_local(0, &mut out));
+        assert_eq!(out, [0;4]);
+        assert!(!m.read_local(count-1, &mut out));
+        drop(m);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]fn read_through_persistence(){
         let d=std::env::temp_dir().join(format!("mirror-reader-{}",std::process::id()));
         let _=std::fs::remove_dir_all(&d);
