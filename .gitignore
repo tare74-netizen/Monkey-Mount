@@ -15,3 +15,9 @@
 *.log
 .env
 .env.*
+
+# RC6.1 PS5 runtime blobs & built ELF
+!rc6/vendor/kraken-runtime/vendor/**/*.sprx
+!rc6/vendor/kraken-runtime/vendor/banana-ampr-network*/
+!rc6/vendor/kraken-runtime/vendor/banana-ampr-network*/**
+!rc6/vendor/kraken-runtime/target/ps5/kraken-mount.elf
