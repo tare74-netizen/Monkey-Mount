@@ -47,7 +47,8 @@ fn overlay_path(tid:&str,v:&Value)->io::Result<PathBuf>{
     if p.parent()!=Some(overlays.as_path())||fs::canonicalize(&p)?!=p{return Err(error("invalid network overlay path"))}
     Ok(p)
 }
-fn active_path(tid:&str)->Option<PathBuf>{let v=read_record(tid).ok()?;if v["status"]!="installed"{return None}owner_path(tid,&v).ok()}
+pub(crate) fn active_overlay(tid:&str)->Option<PathBuf>{let v=read_record(tid).ok()?;if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){return None}let p=owner_path(tid,&v).ok()?;if matches!(register::network_mount_health(tid,&p),"foreign"|"uncertain"|"unknown"|"unreadable"){return None}overlay_path(tid,&v).ok()}
+pub(crate) fn active_path(tid:&str)->Option<PathBuf>{let v=read_record(tid).ok()?;if v["status"]!="installed"{return None}owner_path(tid,&v).ok()}
 pub(crate) fn active_ids()->Vec<String>{
     let Ok(items)=fs::read_dir(Path::new(ROOT).join("registered"))else{return Vec::new()};
     items.filter_map(|e|{let e=e.ok()?;let n=e.file_name();let tid=n.to_str()?.strip_suffix(".json")?;active_path(tid)?;Some(tid.to_owned())}).collect()
@@ -93,7 +94,7 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     Ok(overlay)
 }
 // Ownership is always keyed by the original title ID, never by folder name.
-fn guard_source(state:&State,tid:&str,cfg:&Value,p:&str)->io::Result<()> {
+fn guard_source(state:&State,tid:&str,cfg:&Value,_p:&str)->io::Result<()> {
     if !valid_tid(tid){return Err(error("unsupported PS5 title ID"))}
     crate::web::physical_install_guard_tid(tid)?;
     match read_record(tid){
@@ -111,7 +112,7 @@ fn guard_source(state:&State,tid:&str,cfg:&Value,p:&str)->io::Result<()> {
 pub(crate) fn describe(state:&State,tid:&str,cfg:Option<&Value>,path:Option<&str>)->Value {
     if !valid_tid(tid){return json!({"state":"unknown","detail":"Title ID not verified"})}
     let running=state.running.lock().unwrap().contains(tid);
-    let physical=crate::web::physical_install_guard_tid(tid);
+    let physical=crate::web::physical_install_evidence(tid);
     let mut result=match physical {
         Ok(Some(p))=>json!({"state":"native","detail":format!("Console install protected: {}",p.display())}),
         Err(e)=>json!({"state":"unknown","detail":e.to_string()}),
@@ -183,6 +184,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     }else{json!({"ok":false,"skipped":["new mount not verified; old caches retained"]})};
     Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":"Network game mounted and registered. Start its own title from PS5 Home.","runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup}))
 }
+pub(crate) fn reconcile_deleted(state:&State){for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
 pub(crate) fn restore(state:&State){
     if state.mutation_hold(){return}
     for tid in active_ids(){if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};

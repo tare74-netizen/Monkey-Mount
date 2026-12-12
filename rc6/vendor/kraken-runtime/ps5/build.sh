@@ -3,7 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+out=target/ps5
+reader_stage="$out/.kraken-reader-src"
+reader_host="../../kraken-reader/src"
+cleanup_stage() { rm -rf "$reader_stage"; }
 if [[ "${1:-}" != --inside ]]; then
+  trap cleanup_stage EXIT
+  rm -rf "$reader_stage" && mkdir -p "$reader_stage" && cp -a "$reader_host/." "$reader_stage/"
   docker build -t kraken-mount-ps5 ps5
   exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e CARGO_HOME=/work/target/ps5/cargo -v "$PWD:/work" kraken-mount-ps5 ps5/build.sh --inside
@@ -15,7 +21,8 @@ fi
 (cd vendor/dlc_emu && sha256sum -c --strict SHA256SUMS)
 (cd vendor/pgo_stub && sha256sum -c --strict SHA256SUMS)
 
-out=target/ps5
+trap cleanup_stage EXIT
+test -f "$reader_stage/lib.rs"
 cc="$PS5_PAYLOAD_SDK/bin/prospero-clang"
 mkdir -p "$out/shim"
 for src in ps5/shim/freebsd11.c ps5/shim/syscalls.S ps5/entry.c ps5/compat.c ps5/usb.c; do
@@ -44,9 +51,9 @@ build() {
 }
 # Stage 1 is the copy the tile starts (/data/krakenmount/kraken-mount.elf); stage 2, the ELF you
 # push, embeds it and saves it there (as Dump Forge's self copy).
-build
+build --features monkey-runtime
 cp "$out/x86_64-ps5-freebsd/release/kraken-mount" "$out/kraken-mount-stage1.elf"
-KRAKEN_SELF_ELF="/work/$out/kraken-mount-stage1.elf" build --features self-copy
+KRAKEN_SELF_ELF="/work/$out/kraken-mount-stage1.elf" build --features monkey-runtime,self-copy
 cp "$out/x86_64-ps5-freebsd/release/kraken-mount" "$out/kraken-mount.elf"
 llvm-readelf -h -d "$out/kraken-mount.elf" > "$out/kraken-mount.elf.txt"
 ls -l "$out/kraken-mount.elf"

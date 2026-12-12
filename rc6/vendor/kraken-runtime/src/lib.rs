@@ -1128,7 +1128,7 @@ fn main() {
 
 // Keep the complete upstream Kraken 0.3.1 game, cache, AppInstUtil and launch
 // pipeline, including its FW12+ one-install-all Home registration flow.
-#[path = "../../../kraken-reader/src/lib.rs"]
+#[path = "../target/ps5/.kraken-reader-src/lib.rs"]
 mod monkey_pkg_reader;
 
 #[no_mangle]

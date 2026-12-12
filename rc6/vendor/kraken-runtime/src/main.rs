@@ -19,6 +19,7 @@ mod net;
 mod network;
 mod network_launch;
 mod network_cleanup;
+mod source_guard;
 mod register;
 mod scan;
 mod storage;
