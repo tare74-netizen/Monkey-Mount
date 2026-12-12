@@ -526,7 +526,7 @@ function rc3IsActive(e,v){return e.kind==='local'?v?.owner==='local'&&v.active_l
 async function rc3ReadHome(tid){
  if(!validKrakenTitle(tid))throw Error('Verified Title ID required');
  if(rc3HomePending.has(tid))return rc3HomePending.get(tid);
- const task=(async()=>{let timer;try{const read=krakenRequest('GET','/api/monkey/source-guard/'+encodeURIComponent(tid));const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Home status read timed out after 15 seconds. State unverified; check again.')),15000);});const v=await Promise.race([read,deadline]);if(!v||typeof v.owner!=='string')throw Error('Home status response incomplete. State unverified.');rc3Home.set(tid,v);rc3HomeErrors.delete(tid);return v;}catch(e){rc3Home.delete(tid);rc3HomeErrors.set(tid,e.message);throw e;}finally{clearTimeout(timer);rc3HomePending.delete(tid);}})();
+ const task=(async()=>{try{const v=await krakenRequest('GET','/api/monkey/source-guard/'+encodeURIComponent(tid));rc3Home.set(tid,v);rc3HomeErrors.delete(tid);return v;}catch(e){rc3Home.delete(tid);rc3HomeErrors.set(tid,e.message);throw e;}finally{rc3HomePending.delete(tid);}})();
  rc3HomePending.set(tid,task);return task;
 }
 function rc3CanSelect(e,v){return !!v&&['local','network','not_visible'].includes(v.owner)&&!v.running&&validKrakenTitle(e.tid)&&e.kind!=='home'&&(e.kind==='local'?v.local?.some(x=>x.path===e.path&&x.available):rc3NetworkCurrent(e)&&e.game.format==='zstd');}
