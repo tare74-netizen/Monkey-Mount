@@ -29,7 +29,8 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 .btn.primary{color:#20172c;border-color:#f6d47a;background:linear-gradient(110deg,#ffe486,#d8adff);box-shadow:0 10px 23px #d7b55125}
 .btn.primary:hover:not(:disabled){background:linear-gradient(110deg,#fff0b1,#ebcbff)}
 .game-card:hover{border-color:#e2ba89}.game-card.selected{border-color:#f8d57c;box-shadow:0 0 0 1px #f8d57c inset}
-.type-flag{border-color:#ead09080}.eyebrow{color:#b6a7dc}.footer{color:#b5a7c8}
+.type-flag{border-color:#ead09080}
+.dual-ready-flag{left:auto;right:12px;color:var(--yellow);border-color:#f9c97a80;pointer-events:none}.eyebrow{color:#b6a7dc}.footer{color:#b5a7c8}
 @media(max-width:990px){.hero-copy{max-width:70%}.hero-art{right:-8%;width:48%;height:100%}}
 @media(max-width:660px){.hero{min-height:295px}.hero-copy{max-width:82%}.hero-art{right:-19%;bottom:-24%;width:74%;height:100%;opacity:.36}.hero:before{right:1%}.hero-copy h2{font-size:26px}}
 @media(prefers-reduced-motion:reduce){.game-card,.btn{transition:none}}
@@ -400,11 +401,19 @@ function filteredItems(){
  const query=$('search').value.toLocaleLowerCase().trim(),format=$('format-filter').value;
  return rc3Groups().filter(g=>(!query||[g.name,g.tid,...g.sources.map(e=>e.path)].some(v=>String(v||'').toLowerCase().includes(query)))&&(format==='all'||g.sources.some(e=>format==='network'?e.kind==='network':format==='local'?e.kind==='local':format==='ssd'?e.kind==='local'&&rc3SourceLabel(e).startsWith('Internal SSD'):format==='usb'?e.kind==='local'&&rc3SourceLabel(e).startsWith('USB'):format==='installed'?e.kind==='home'||e.installedOnly:formatGroup(e.game.format)===format)));
 }
+function rc3DualReadyLabel(group){
+ // Display-only catalog hint, not a verification or runtime eligibility decision.
+ const sources=group.sources||[];
+ const usb=sources.some(e=>e.kind==='local'&&e.game.format==='folder'&&rc3SourceLabel(e).startsWith('USB')&&rc3Format(e)==='ZSTD');
+ const network=sources.some(e=>e.kind==='network'&&!e.installedOnly&&rc3Format(e)==='ZSTD');
+ return usb&&network?'DUAL READY':null;
+}
 function makeCard(group){
  const e=group.sources[0],card=node('button','game-card'+(rc3Group===group.key?' selected':''));card.type='button';card.setAttribute('aria-label','Select '+group.name);card.setAttribute('aria-pressed',String(rc3Group===group.key));card.onclick=()=>rc3Choose(group.key,group.key===rc3Group?rc3Key:e.key);
  const art=node('div','game-art fmt-'+classFormat(e.game.format));append(art,node('div','art-grid'),icon(e.game.format==='folder'?'folder':'disc'));
  if(group.tid){const img=node('img','rc3-game-icon');img.alt='';img.loading='lazy';img.decoding='async';img.onerror=()=>img.remove();img.src='/icon/'+encodeURIComponent(group.tid);art.append(img);}
  append(art,node('span','type-flag',group.sources.length+' source'+(group.sources.length===1?'':'s')));
+ const dualLabel=rc3DualReadyLabel(group);if(dualLabel){const tag=node('span','type-flag dual-ready-flag',dualLabel);tag.title='USB and network ZSTD entries listed; correspondence and active use not verified.';art.append(tag);}
  const body=node('div','game-body');append(body,node('strong',null,concise(group.name)),node('small',null,(group.tid||'Unverified ID')+' · '+[...new Set(group.sources.map(x=>rc3SourceLabel(x).split(' · ')[0]))].join(' / ')));append(card,art,body);return card;
 }
 
