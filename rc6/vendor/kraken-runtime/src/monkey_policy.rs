@@ -15,7 +15,7 @@ static PROFILE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Policy {
     pub mode: String,       // preserve | manual | managed
     pub enabled: bool,      // automatic by default; false only after explicit opt-out
-    pub ampr: String,       // auto | on | off | 0.5.0 | 0.5.1
+    pub ampr: String,       // auto | on | off | 0.5.0 | 0.5.1 | 0.5.2 | 0.5.3
     pub fakelib: String,    // auto | on | off
     pub playgo: String,     // auto | on | off
     pub emulators_only: bool,
@@ -54,7 +54,7 @@ pub fn read(tid: &str) -> Policy {
         p.enabled=v["enabled"].as_bool().unwrap_or(true);
     }
     p.ampr=str_val(&v,"ampr","auto");
-    if !["auto","on","off","0.5.0","0.5.1"].contains(&p.ampr.as_str()) { p.ampr="auto".into(); }
+    if !["auto","on","off","0.5.0","0.5.1","0.5.2","0.5.3"].contains(&p.ampr.as_str()) { p.ampr="auto".into(); }
     p.fakelib=str_val(&v,"fakelib","auto");
     p.playgo=str_val(&v,"playgo","auto");
     p.emulators_only=v["emulators_only"].as_bool().unwrap_or(p.emulators_only);
@@ -91,7 +91,7 @@ fn read_source_checked(src:&Source)->Result<Policy,String>{
     if v["source"].as_str()!=src.path.to_str()||v["title_id"].as_str()!=Some(src.title_id.as_str()) {return Err("Source profile identity mismatch".into())}
     p.ampr=str_val(&v,"ampr",&p.ampr);p.fakelib=str_val(&v,"fakelib",&p.fakelib);p.playgo=str_val(&v,"playgo",&p.playgo);
     p.emulators_only=v["emulators_only"].as_bool().unwrap_or(p.emulators_only);p.force_playgo=v["force_playgo"].as_bool().unwrap_or(p.force_playgo);
-    if !["auto","on","off","0.5.0","0.5.1"].contains(&p.ampr.as_str())||!["auto","on","off"].contains(&p.playgo.as_str())||!["auto","on","off"].contains(&p.fakelib.as_str()){return Err("Invalid source profile".into())}
+    if !["auto","on","off","0.5.0","0.5.1","0.5.2","0.5.3"].contains(&p.ampr.as_str())||!["auto","on","off"].contains(&p.playgo.as_str())||!["auto","on","off"].contains(&p.fakelib.as_str()){return Err("Invalid source profile".into())}
     Ok(p)
 }
 pub fn read_source(src:&Source)->Policy {read_source_checked(src).unwrap_or_else(|_|read(&src.title_id))}
@@ -121,7 +121,7 @@ pub fn save_profile(src:&Source,v:&Value)->Result<Value,String> {
         if let Some(value)=v.get(key) {
             let val=value.as_str().ok_or_else(||format!("{key}: string expected"))?;
             let allowed=if key=="mode" { &["preserve","manual","managed"][..] }
-                else if key=="ampr" { &["auto","on","off","0.5.0","0.5.1"][..] }
+                else if key=="ampr" { &["auto","on","off","0.5.0","0.5.1","0.5.2","0.5.3"][..] }
                 else { &["auto","on","off"][..] };
             if !allowed.contains(&val) { return Err(format!("{key}: invalid choice")); }
             match key { "mode"=>{p.mode=val.into();p.enabled=val=="managed";}, "ampr"=>p.ampr=val.into(),
@@ -188,7 +188,7 @@ fn folder_ampr(kind: Kind, choice: &str) -> bool {
     match (kind, choice) {
         (Kind::Pkg, _) => true,
         (Kind::Folder(_), "on") => true,
-        (Kind::Folder(_), "0.5.0" | "0.5.1") => true,
+        (Kind::Folder(_), "0.5.0" | "0.5.1" | "0.5.2" | "0.5.3") => true,
         (Kind::Folder(_), "off") => false,
         (Kind::Folder(Packing::Plain), _) => false,
         (Kind::Folder(Packing::Zstd | Packing::Lz4), _) => false,
@@ -198,11 +198,11 @@ fn folder_ampr(kind: Kind, choice: &str) -> bool {
 pub fn folder_enhanced(src: &Source) -> bool {
     let p = read_source(src);
     p.ampr == "on" || p.fakelib == "on" || p.playgo == "on" || p.force_playgo || p.emulators_only
-        || matches!(p.ampr.as_str(), "0.5.0" | "0.5.1")
+        || matches!(p.ampr.as_str(), "0.5.0" | "0.5.1" | "0.5.2" | "0.5.3")
 }
 // Explicit per-game pin wins; Auto/On follow the global version. Off remains off.
 fn runtime_version<'a>(choice: &'a str, global: &'a str) -> &'a str {
-    match choice { "0.5.0" | "0.5.1" => choice, _ => global }
+    match choice { "0.5.0" | "0.5.1" | "0.5.2" | "0.5.3" => choice, _ => global }
 }
 pub fn effective(base:&Settings,src:&Source)->Settings {
     let p=read_source(src);
@@ -248,10 +248,16 @@ mod v33_folder_ampr_tests {
             assert!(folder_ampr(Kind::Folder(packing), "0.5.1"));
             assert!(!folder_ampr(Kind::Folder(packing), "off"));
         }
-        for choice in ["auto", "on", "off", "0.5.0", "0.5.1"] { assert!(folder_ampr(Kind::Pkg, choice)); }
+        for choice in ["auto", "on", "off", "0.5.0", "0.5.1", "0.5.2", "0.5.3"] { assert!(folder_ampr(Kind::Pkg, choice)); }
+        for packing in [Packing::Loose, Packing::Zstd, Packing::Lz4] {
+            assert!(folder_ampr(Kind::Folder(packing), "0.5.2"));
+            assert!(folder_ampr(Kind::Folder(packing), "0.5.3"));
+        }
         assert_eq!(runtime_version("0.5.0", "0.5.1"), "0.5.0");
         assert_eq!(runtime_version("0.5.1", "0.5.0"), "0.5.1");
         assert_eq!(runtime_version("auto", "0.5.1"), "0.5.1");
+        assert_eq!(runtime_version("0.5.2", "0.5.1"), "0.5.2");
+        assert_eq!(runtime_version("0.5.3", "0.5.1"), "0.5.3");
         assert_eq!(runtime_version("on", "auto"), "auto");
     }
 }

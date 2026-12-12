@@ -1604,7 +1604,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
             let targets:Vec<PathBuf>=["/user/app","/user/appmeta","/system_data/priv/appmeta"].iter().map(|root|Path::new(root).join(tid)).collect();
             source_overlap_guard(state,&src,&targets)?;
             let p=crate::monkey_policy::read_source(&src);
-            if matches!(src.kind,Kind::Folder(Packing::Zstd|Packing::Lz4))&&!matches!(p.ampr.as_str(),"on"|"0.5.0"|"0.5.1"){return Err(Error::other("Enable AMPR in the target packed-folder profile first"))}
+            if matches!(src.kind,Kind::Folder(Packing::Zstd|Packing::Lz4))&&!matches!(p.ampr.as_str(),"on"|"0.5.0"|"0.5.1"|"0.5.2"|"0.5.3"){return Err(Error::other("Enable AMPR in the target packed-folder profile first"))}
             if owner=="local"&&old["active_local"].as_str()==Some(path){return Err(Error::other("Already active"))}
             Some(src)
         }else if kind=="network" {

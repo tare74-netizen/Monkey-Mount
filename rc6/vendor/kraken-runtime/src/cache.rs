@@ -548,6 +548,8 @@ fn pinned_ampr(version: &str) -> Option<(&'static [u8], &'static str)> {
     match version {
         "0.5.0" => Some((include_bytes!("../vendor/ampr-emu-ng/libSceAmpr.sprx"), "7379e49953d8f14f26b45ff06a863ecea56aa90a60ba3d5a375f61c52618a174")),
         "0.5.1" => Some((include_bytes!("../vendor/ampr-emu-ng/libSceAmpr-0.5.1.sprx"), "7ca61afc444f0b44d2f005506dde16cb43e74dae4b1e045323b291b8db1c3d5d")),
+        "0.5.2" => Some((include_bytes!("../vendor/ampr-emu-ng/libSceAmpr-0.5.2.sprx"), "149c46321d93d24cda4833c9892228bc1c3ae94cc623390a55360ce4d524d1d4")),
+        "0.5.3" => Some((include_bytes!("../vendor/ampr-emu-ng/libSceAmpr-0.5.3.sprx"), "742f22b7c9993d7ab2462c45aeccb12a8b511ed29d169793cf6b0414e31cd428")),
         _ => None,
     }
 }
