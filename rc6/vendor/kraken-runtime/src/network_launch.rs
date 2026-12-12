@@ -94,13 +94,13 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     Ok(overlay)
 }
 // Ownership is always keyed by the original title ID, never by folder name.
-fn guard_source(state:&State,tid:&str,cfg:&Value,_p:&str)->io::Result<()> {
+fn guard_source(state:&State,tid:&str,cfg:&Value,p:&str)->io::Result<()> {
     if !valid_tid(tid){return Err(error("unsupported PS5 title ID"))}
     crate::web::physical_install_guard_tid(tid)?;
     match read_record(tid){
         Ok(v)=>{
             if v["status"]=="uninstall_pending"{return Err(error("complete network uninstall first"))}
-            if v["host"]!=cfg["host"]||v["port"]!=cfg["port"]||v["remote_root"]!=cfg["remote_root"]{return Err(error("title already owned by another network source; uninstall first"))}
+            if v["host"]!=cfg["host"]||v["port"]!=cfg["port"]||v["remote_root"].as_str()!=Some(p){return Err(error("title already owned by another network source; uninstall first"))}
             let app0=owner_path(tid,&v)?;
             if fs::symlink_metadata(&app0).is_err(){return Err(error("registered network cache missing"))}
         },
