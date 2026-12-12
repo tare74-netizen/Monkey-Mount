@@ -316,7 +316,7 @@ c758ab94b579127026ef2b292dcb6259b46790c212893adc6fc2fdc553161547  ./network-serv
 07e7447499821532dc5e65428e0e8b1eb8d6957071b85a7958befa97701ac42e  ./newui/monkey-kraken-home-uninstall-ready.js
 296c1a303a6c01f498fefd4d238ca2414f0853e4cece48269c1fb21139624e3a  ./newui/monkey-mascot.webp
 a96ad62048023412c535156004a6ab8e9ad0d01b81dfdd8bf69171fea7281d18  ./ps5-kraken-only/kraken_main.c
-4637601e9d97fe3b4263bda2e12ef36d19f003e6c526cacdfae2a50811ae6c12  ./scripts/build_banana_ampr.sh
+0d76428d1a3654e7fa7cb79c2ea00a8de88685ed0d235896d5841844e1bfbf3f  ./scripts/build_banana_ampr.sh
 06e22a250a524866ab37e53176f92c9b42efa05cc154c2f2c172a995d4639cb9  ./scripts/build_network_in_docker.sh
 65a82d4c00dfbb3a5c93fac698a478a0494fd64d67d3353a5c2ba0254073df4b  ./scripts/build_network_wsl.sh
 dc847c7a19ca39f7bf99d93a2ca38c1a2a981eaf6deb9807c06cbc452b1ed776  ./scripts/check_rendered_ui.py
@@ -381,13 +381,13 @@ e9919b02c1a6a2629f609138dfda30f03ae088fbf6bc4f5498008424c24736e8  ./vendor/krake
 05f7829c1fb540ce45eb72ad57ac384730dc7a528cae8f31ca9c42b335469cd7  ./vendor/kraken-runtime/src/kraken_settings.html
 03cd1aa1e0fd9b4d0e2c491442c1de5b1340129b569888bdb9af4f99d4da75b6  ./vendor/kraken-runtime/src/launch.rs
 ef24bccf49b9ea839763f50eb2280077cca81215504162ded03380a04794f868  ./vendor/kraken-runtime/src/lib.rs
-2991c33fc351178f99c40937dc900f9463cd085a8baa2623bc757750e4e6d1e5  ./vendor/kraken-runtime/src/main.rs
+c96baf07d27159a82e8af9ffbe3a102128289edee11dfd006c5acdba3058bfaf  ./vendor/kraken-runtime/src/main.rs
 ab33fb01b45a3073849080d91b6b29f7d5fdca9c4026b6d757f165ba8443f1b2  ./vendor/kraken-runtime/src/monkey_policy.rs
 2410ad28a381c3c87be89e780d075bc005b9d1c84c4c10170ad0f9134e280781  ./vendor/kraken-runtime/src/monkey_version.txt
 20d07853bccad0a09c0ade22fb065e88718f17a57fc8df6121fa9b1ff6b7df7d  ./vendor/kraken-runtime/src/net.rs
 9a3d5b5b42b5bcd01ff82c91fa5b71e34559babfcece9a3b1aebdfc9b95f6c3c  ./vendor/kraken-runtime/src/network.rs
 d65f435ea6bd5e210d119f588d7e70514b8a5fe41395443067cc835527c569a1  ./vendor/kraken-runtime/src/network_cleanup.rs
-93e83c6dcf68a5a9a4830c24e31c7417d125d99921582b0f26e3cee618baa094  ./vendor/kraken-runtime/src/network_launch.rs
+73220a712cbab277e5dc5f149070234db31e6d688b75e93a50898295dbf1b371  ./vendor/kraken-runtime/src/network_launch.rs
 fa9cbeed8976471ac0c7c0306c7751bac4a9d69f8abfb09db6456a4890712f22  ./vendor/kraken-runtime/src/register.rs
 e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./vendor/kraken-runtime/src/scan.rs
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./vendor/kraken-runtime/src/source_guard.rs
@@ -395,7 +395,7 @@ e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./vendor/krake
 ff7307e8b0f3d2da3f58da4a64414b09036605190168e65c6d3b170a5068b148  ./vendor/kraken-runtime/src/sys.rs
 48c5061ff6e7b827dd7c7962db51099bb061c9975399e5772801ab35393e1cab  ./vendor/kraken-runtime/src/ui.html
 e7e11d5a865f792a266c994d6565a6e44d679016efcdfe674cb96511d1fc2d1e  ./vendor/kraken-runtime/src/web.rs
-6614980d0c4bd9107ac55c4a7cfd17f8e5015d4a3b23d4b96c37a492af848083  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS
+36b0fba680750a080728c95f12bfe9bbdb96c3a1efd8550168538df776820976  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS
 71dfeab8689f65a491f15720df1449a3c8d9543a975e30cc71a4860a0c292655  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS-0.5.1
 8ea2588b424c046939b2eb5e6fb574898a826ff1fd8ee0728e9595c16bbddf69  ./vendor/kraken-runtime/vendor/ampr-emu-ng/VERSION
 7ca61afc444f0b44d2f005506dde16cb43e74dae4b1e045323b291b8db1c3d5d  ./vendor/kraken-runtime/vendor/ampr-emu-ng/libSceAmpr-0.5.1.sprx
