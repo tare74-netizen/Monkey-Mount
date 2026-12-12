@@ -90,7 +90,7 @@ fn profile_defaults(v:&Value)->Value{json!({"playgo":v["playgo"],"debug":v["debu
 fn normalized_profile(v:&Value,p:&Value)->io::Result<Value>{
     let mut out=profile_defaults(v);
     for k in ["playgo","debug","logging","reconnect","emulators_only","force_playgo"]{if let Some(x)=p.get(k){out[k]=json!(x.as_bool().ok_or_else(||err(format!("invalid game profile {k}")))?);}}
-    for (k,allowed) in [("ampr",&["auto","0.5.1","0.5.2"][..]),("fakelib",&["auto","full","off"][..]),("dlc",&["auto","on","off"][..])]{if let Some(x)=p.get(k){let s=x.as_str().ok_or_else(||err(format!("invalid game profile {k}")))?;if !allowed.contains(&s){return Err(err(format!("invalid game profile {k}")))}out[k]=json!(s);}}
+    for (k,allowed) in [("ampr",&["auto","0.5.1","0.5.2","0.5.3"][..]),("fakelib",&["auto","full","off"][..]),("dlc",&["auto","on","off"][..])]{if let Some(x)=p.get(k){let s=x.as_str().ok_or_else(||err(format!("invalid game profile {k}")))?;if !allowed.contains(&s){return Err(err(format!("invalid game profile {k}")))}out[k]=json!(s);}}
     Ok(out)
 }
 fn profile_for(v:&Value,d:&Path)->io::Result<Value>{match read_json_file(&d.join("profile.json"),65536){Ok(p)=>normalized_profile(v,&p),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(profile_defaults(v)),Err(e)=>Err(e)}}
