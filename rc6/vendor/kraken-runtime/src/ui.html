@@ -605,8 +605,9 @@ function rc3ProfileSpec(e){
  return e.kind==='network'?{selects:[['ampr','Network AMPR',networkAmprChoices()],['fakelib','FakeLib',[['auto','Auto (RC1 behavior)'],['full','Full (Kraken filters)'],['off','No game FakeLib overlay']]],['dlc','Bundled DLC modules',[['auto','Preserve RC1 behavior'],['on','Add bundled set if absent'],['off','Do not add']]]],checks:[['playgo','PlayGo Fix'],['force_playgo','Force PlayGo (overrides PlayGo OFF)'],['emulators_only','Emulators only (no game FakeLib overlay)'],['debug','Debug'],['logging','Persistent runtime log'],['reconnect','Reconnect']]}:{selects:[['ampr','AMPR Runtime',amprChoices()],['playgo','PlayGo Stub',tri],['fakelib','DLC / PlayGo emulators in FakeLib',tri],['mode','Management mode',[['preserve','Pause automatic Home registration'],['manual','Manual — Mount to Home when requested'],['managed','Automatic — PKG/FPKG only']]]],checks:[['force_playgo','Force PlayGo Fix'],['emulators_only','Emulators Only (preserve game/backport fakelib)']]};
 }
 async function rc3RenderProfile(root,e,controls){
- const token=++rc3ProfileToken;root.replaceChildren(node('p','detail-muted','Reading saved source profile…'));
+ const token=++rc3ProfileToken, pending=node('p','detail-muted','Reading saved source profile…');pending.setAttribute('role','status');root.replaceChildren(pending);
  if(!validKrakenTitle(e.tid)||e.kind==='home'||(e.kind==='network'&&!rc3NetworkCurrent(e))){root.replaceChildren(node('p','detail-muted','Profile unavailable until this source is scanned and verified.'));return;}
+ const slowRead=setTimeout(()=>{if(root.isConnected&&token===rc3ProfileToken&&rc3Key===e.key)pending.textContent='Still waiting for the saved profile response. No settings have been changed.';},5000);
  try{
  const net=e.kind==='network';const p=net?(rc3Profiles.get(e.key)||await bnReq('profile',{path:e.path,action:'get'})):(await api({operation:'advanced_settings',source:e.path})).overrides;
  if(net)rc3Profiles.set(e.key,p);
@@ -637,6 +638,7 @@ async function rc3RenderProfile(root,e,controls){
  }catch(err){report(err.message,true);}finally{rc3Saving=false;setDirty();}
  });
  }catch(err){if(root.isConnected&&token===rc3ProfileToken){root.replaceChildren(node('p','message-box error','Profile unavailable: '+err.message));}}
+ finally{clearTimeout(slowRead);}
 }
 function renderDetails(){
  const box=$('source-details'),sel=rc3Current();
