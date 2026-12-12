@@ -404,8 +404,9 @@ function filteredItems(){
 function rc3DualReadyLabel(group){
  // Display-only catalog hint, not a verification or runtime eligibility decision.
  const sources=group.sources||[];
- const usb=sources.some(e=>e.kind==='local'&&e.game.format==='folder'&&rc3SourceLabel(e).startsWith('USB')&&rc3Format(e)==='ZSTD');
- const network=sources.some(e=>e.kind==='network'&&!e.installedOnly&&rc3Format(e)==='ZSTD');
+ const isZstdLabel=e=>/^(?:ZSTD|ZSTD-MAX22)$/.test(rc3Format(e));
+ const usb=sources.some(e=>e.kind==='local'&&e.game.format==='folder'&&rc3SourceLabel(e).startsWith('USB')&&isZstdLabel(e));
+ const network=sources.some(e=>e.kind==='network'&&!e.installedOnly&&isZstdLabel(e));
  return usb&&network?'DUAL FOUND':null;
 }
 function makeCard(group){
