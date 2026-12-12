@@ -422,6 +422,7 @@ async function fetchHomeForSelected(force=false){
 function homeEvidence(game){return monkeyHomeCache.get(game?.title_hint)?.data||null;}
 function formatStatus(game){const h=homeEvidence(game);const raw=game.evidence==='kraken_ready'?'Kraken ready':String(game.status||'pending')+(game.error?' · '+game.error:'');return h?.registered&&game.status!=='ready'?raw+' · Home metadata registered':raw;}
 
+function networkAmprChoices(){return [['auto','Auto (runtime default)'],['0.5.1','0.5.1 Network'],['0.5.2','0.5.2 Network'],['0.5.3','0.5.3 Network']];}
 function amprChoices(){return [['auto','Auto (folders: Off; PKG: On)'],['on','Enabled — Settings default'],['0.5.0','AMPR 0.5.0'],['0.5.1','AMPR 0.5.1'],['off','Disabled (folders only)']];}
 function quickAmprField(game){
  const field=node('div','setting-field');const label=node('label',null,'AMPR Runtime');label.htmlFor='quick-ampr';
@@ -601,7 +602,7 @@ async function rc3Rebuild(e){
 }
 function rc3ProfileSpec(e){
  const tri=[['auto','Auto'],['on','Enabled'],['off','Disabled']];
- return e.kind==='network'?{selects:[['ampr','Network AMPR',[['auto','Auto (runtime default)'],['0.5.1','0.5.1 Network'],['0.5.2','0.5.2 Network'],['0.5.3','0.5.3 Network']]],['fakelib','FakeLib',[['auto','Auto (RC1 behavior)'],['full','Full (Kraken filters)'],['off','No game FakeLib overlay']]],['dlc','Bundled DLC modules',[['auto','Preserve RC1 behavior'],['on','Add bundled set if absent'],['off','Do not add']]]],checks:[['playgo','PlayGo Fix'],['force_playgo','Force PlayGo (overrides PlayGo OFF)'],['emulators_only','Emulators only (no game FakeLib overlay)'],['debug','Debug'],['logging','Persistent runtime log'],['reconnect','Reconnect']]}:{selects:[['ampr','AMPR Runtime',amprChoices()],['playgo','PlayGo Stub',tri],['fakelib','DLC / PlayGo emulators in FakeLib',tri],['mode','Management mode',[['preserve','Pause automatic Home registration'],['manual','Manual — Mount to Home when requested'],['managed','Automatic — PKG/FPKG only']]]],checks:[['force_playgo','Force PlayGo Fix'],['emulators_only','Emulators Only (preserve game/backport fakelib)']]};
+ return e.kind==='network'?{selects:[['ampr','Network AMPR',networkAmprChoices()],['fakelib','FakeLib',[['auto','Auto (RC1 behavior)'],['full','Full (Kraken filters)'],['off','No game FakeLib overlay']]],['dlc','Bundled DLC modules',[['auto','Preserve RC1 behavior'],['on','Add bundled set if absent'],['off','Do not add']]]],checks:[['playgo','PlayGo Fix'],['force_playgo','Force PlayGo (overrides PlayGo OFF)'],['emulators_only','Emulators only (no game FakeLib overlay)'],['debug','Debug'],['logging','Persistent runtime log'],['reconnect','Reconnect']]}:{selects:[['ampr','AMPR Runtime',amprChoices()],['playgo','PlayGo Stub',tri],['fakelib','DLC / PlayGo emulators in FakeLib',tri],['mode','Management mode',[['preserve','Pause automatic Home registration'],['manual','Manual — Mount to Home when requested'],['managed','Automatic — PKG/FPKG only']]]],checks:[['force_playgo','Force PlayGo Fix'],['emulators_only','Emulators Only (preserve game/backport fakelib)']]};
 }
 async function rc3RenderProfile(root,e,controls){
  const token=++rc3ProfileToken;root.replaceChildren(node('p','detail-muted','Reading saved source profile…'));
@@ -846,7 +847,7 @@ async function monkeyRefreshStatus(){
 // MONKEY_OWNED_CACHE_V2: real Kraken settings, owner-only maintenance.
 const krakenFields=[
  ['add_emulators','DLC and PlayGo emulators','bool','Bundle only when the game needs them.'],
- ['ampr_version','Default AMPR runtime','ampr-version','Only selects the version when AMPR is enabled. Explicit game choices win.'],
+ ['ampr_version','Default AMPR runtime','ampr-version','Only selects the local version when AMPR is enabled. Explicit game choices win. Local 0.5.2 and 0.5.3 files exist in the repository but are not supported by this version selector.'],
  ['ampr_auto_update','Check AMPR updates automatically','bool','Updates AUTO only. Pinned versions remain unchanged.'],
  ['backports','Enable backport detection','bool','Use sidecar backports for selected games.'],
  ['scan_interval_seconds','Scan interval (seconds)','num','1–3600 seconds.'],
@@ -1093,7 +1094,7 @@ $('bn-form').onsubmit=e=>{e.preventDefault();void bnRun(rc3Connect);};$('bn-test
 async function bnGameSettings(game){
  const p=await bnReq('profile',{path:game.path,action:'get'});openDialog(game.title_name||game.name,'BANANA NETWORK / GAME PROFILE');
  const root=$('dialog-content'),form=node('form'),grid=node('div','setting-grid');
- const choices=[['ampr','Network AMPR',[['auto','Auto (runtime default)'],['0.5.1','0.5.1 Network'],['0.5.2','0.5.2 Network'],['0.5.3','0.5.3 Network']]],['fakelib','FakeLib',[['auto','Auto (RC1 behavior)'],['full','Full (Kraken filters)'],['off','No game FakeLib overlay']]],['dlc','Bundled DLC modules',[['auto','Preserve RC1 behavior'],['on','Add bundled set if absent'],['off','Do not add']]]];
+ const choices=[['ampr','Network AMPR',networkAmprChoices()],['fakelib','FakeLib',[['auto','Auto (RC1 behavior)'],['full','Full (Kraken filters)'],['off','No game FakeLib overlay']]],['dlc','Bundled DLC modules',[['auto','Preserve RC1 behavior'],['on','Add bundled set if absent'],['off','Do not add']]]];
  for(const [key,label,opts] of choices){const field=node('div','setting-field'),lab=node('label',null,label),select=node('select');select.name=key;select.className='native-select';select.id=lab.htmlFor='bn-dialog-'+key;for(const [v,t] of opts){const o=node('option',null,t);o.value=v;select.append(o);}select.value=p[key]||'auto';field.append(lab,select,sgHint(key,true));grid.append(field);}
  const labels={playgo:'PlayGo Fix',debug:'Debug',logging:'Persistent runtime log',reconnect:'Reconnect',emulators_only:'Emulators only (no game FakeLib overlay)',force_playgo:'Force PlayGo (overrides PlayGo OFF)'};
  for(const key of bnProfileKeys){const field=node('label','setting-field'),input=node('input');input.type='checkbox';input.name=key;input.checked=p[key]===true;field.append(input,node('span',null,labels[key]),sgHint(key,true));grid.append(field);}
