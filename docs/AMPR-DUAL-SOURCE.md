@@ -33,11 +33,16 @@ Run the full format-crate tests in both variants. No console ELF is required for
 
 The development branch now connects the network ZSTD window read to verified
 local replicas. During network preparation the manager considers scanned
-ZSTD directories with the same title ID, compares the complete index and all
-volume bytes, and saves proof keyed to remote catalog revisions and local
-device/inode/size/mtime/ctime stamps. Subsequent preparation can reuse proof
-when all these fields are unchanged. Initial verification is proportional
-to the archive size and may be slow. Unverified copies are not admitted.
+ZSTD directories with the same title ID, compares the complete index and
+validates each 64-byte volume header (archive ID, geometry, size and header
+CRC) using the existing Forge format. Remote catalog revisions and local
+device/inode/size/mtime/ctime stamps are still checked. Preparation no
+longer transfers whole volume contents or uses the old full-byte proof
+cache. This is a layout check for trusted immutable copies of one packed
+archive, not a proof of complete payload identity. Damaged or changed
+payload bytes may pass the metadata check, especially raw chunks without
+a content checksum. Do not mix independently created or mutable archives.
+The standalone ReplicaSet API above retains its stricter identity contract.
 
 Both network AMPR variants can read an existing compressed window directly
 from any admitted accessible local root or from an existing BNP2 connection.
