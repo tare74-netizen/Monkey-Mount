@@ -25,3 +25,18 @@ The upstream [0.5.2 license](https://github.com/quer3q/ampr-emu-ng/blob/v0.5.2/L
 This audit compares recorded digest strings with upstream release metadata; it does not independently hash downloaded binary bytes, attest publisher identity, or verify platform ABI compatibility. Version numbers do not establish equivalence between modified network derivatives and upstream releases.
 
 The 0.5.2 and 0.5.3 entries introduced in commit f0dd83f are dependency metadata only. No new binary, runtime integration, selector, or console build is established by this audit.
+
+## Network derivative inventory
+
+Audit date: 2026-12-12. This is a source inventory, not a binary or runtime integration.
+
+| Declared AMPR version | Network derivative present in audited branch | Verification |
+| --- | --- | --- |
+| 0.5.0 | Not found | No version-specific source tree or build entry identified |
+| 0.5.1 | Present | Version declared in ampr-sys Cargo.toml |
+| 0.5.2 | Present | Version declared in ampr-sys Cargo.toml |
+| 0.5.3 | Not found | No version-specific source tree or build entry identified |
+
+The two existing network workspaces declare GPL-3.0-or-later. Their modified binaries cannot be authenticated using original upstream release asset digests. The upstream 0.5.2 file-descriptor fix and 0.5.3 read-only behavior fix are reported in release notes; their presence in a modified derivative is not established by this inventory.
+
+No new network derivative, protocol change, binary artifact, integration or performance measurement is produced by this audit.
