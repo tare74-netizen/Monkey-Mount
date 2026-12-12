@@ -619,8 +619,9 @@ async function rc3RenderProfile(root,e,controls){
  const slowRead=setTimeout(()=>{if(root.isConnected&&token===rc3ProfileToken&&rc3Key===e.key)pending.textContent='Still waiting for the saved profile response. No settings have been changed.';},5000);
  try{
  const net=e.kind==='network';const p=net?(rc3Profiles.get(e.key)||await bnReq('profile',{path:e.path,action:'get'})):(await api({operation:'advanced_settings',source:e.path})).overrides;
- if(net)rc3Profiles.set(e.key,p);
  if(!root.isConnected||token!==rc3ProfileToken||rc3Key!==e.key)return;
+ if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Saved profile response is not an object.');
+ if(net)rc3Profiles.set(e.key,p);
  const spec=rc3ProfileSpec(e),form=node('form','rc3-profile'),grid=node('div','setting-grid'),initial={},fields={},help=node('details','rc3-profile-help');help.append(node('summary',null,'About these options'));
  const note=node('p','detail-muted rc3-profile-note','Saved source profile. Changes apply on the next Install / Mount or safe PKG scan.');
  const save=button('Save game settings','primary');save.type='submit';save.disabled=true;
