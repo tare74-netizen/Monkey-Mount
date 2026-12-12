@@ -406,7 +406,7 @@ function rc3DualReadyLabel(group){
  const sources=group.sources||[];
  const usb=sources.some(e=>e.kind==='local'&&e.game.format==='folder'&&rc3SourceLabel(e).startsWith('USB')&&rc3Format(e)==='ZSTD');
  const network=sources.some(e=>e.kind==='network'&&!e.installedOnly&&rc3Format(e)==='ZSTD');
- return usb&&network?'DUAL READY':null;
+ return usb&&network?'DUAL FOUND':null;
 }
 function makeCard(group){
  const e=group.sources[0],card=node('button','game-card'+(rc3Group===group.key?' selected':''));card.type='button';card.setAttribute('aria-label','Select '+group.name);card.setAttribute('aria-pressed',String(rc3Group===group.key));card.onclick=()=>rc3Choose(group.key,group.key===rc3Group?rc3Key:e.key);
