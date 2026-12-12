@@ -64,6 +64,12 @@ pub fn src_bytes<'b>(
 /// CRC-32 of `[from, to)`, streamed in 4 KiB steps (no_std threads have
 /// small stacks) through one hasher, seeded like `crc32_seeded`.
 pub fn src_crc32(s: &(impl Source + ?Sized), from: u64, to: u64, seed: u32) -> Result<u32> {
+    if from > to {
+        return Err(Error::Invalid);
+    }
+    if to > s.len() {
+        return Err(Error::Truncated);
+    }
     let mut buf = [0u8; 4096];
     let mut crc = crc32fast::Hasher::new_with_initial(seed);
     let mut at = from;
