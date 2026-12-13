@@ -40,7 +40,7 @@ function runTests(compareArchiveMetadata) {
  test('duplicate volume name',b=>b.archive.volumes[1].name=b.archive.volumes[0].name,'metadata_incomplete','archive.volumes');
  test('one-sided archive identifier',b=>b.archive.archive_id='sample','metadata_incomplete','archive.archive_id');
  test('missing archive',b=>delete b.archive,'metadata_incomplete');
- test('mismatch with incomplete fields',b=>{b.title_id='PPSA99998';delete b.archive.index_crc32;},'metadata_mismatch','title_id');
+ test('mismatch with incomplete fields',b=>{b.title_id='PPSA99998';delete b.archive.index_crc32;},'metadata_incomplete','archive.index_crc32');
  return cases;
 }
 for (const name of runTests(compareArchiveMetadata)) console.log('PASS '+name);

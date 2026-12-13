@@ -5,7 +5,7 @@ function compareArchiveMetadata(left, right) {
   const missing = [], differences = [];
   const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
   const str = v => typeof v === 'string' && v.trim() !== '' ? v : null;
-  const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+  const count = v => Number.isSafeInteger(v) && v > 0 ? v : null;
   const crc = v => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
     ? v.toString(16).padStart(8, '0')
     : typeof v === 'string' && /^[0-9a-f]{1,8}$/i.test(v)
@@ -29,7 +29,7 @@ function compareArchiveMetadata(left, right) {
     if (!Array.isArray(v) || v.length === 0) return null;
     const m = new Map();
     for (const entry of v) {
-      if (!obj(entry) || !str(entry.name) || m.has(entry.name)) return null;
+      if (!obj(entry) || !str(entry.name) || count(entry.size) === null || m.has(entry.name)) return null;
       m.set(entry.name, entry);
     }
     return m;
@@ -46,7 +46,7 @@ function compareArchiveMetadata(left, right) {
     }
   }
   return {
-    status: differences.length ? 'metadata_mismatch' : missing.length ? 'metadata_incomplete' : 'metadata_match',
+    status: missing.length ? 'metadata_incomplete' : differences.length ? 'metadata_mismatch' : 'metadata_match',
     differences, missing,
     payload_verified: false
   };

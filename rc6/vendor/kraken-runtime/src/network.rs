@@ -283,11 +283,15 @@ pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf]
             Ok(s)
         })();
         let Ok(stamps)=stamps else{continue};
-        let cand_summary=build_archive_summary(cfg,cand_id,cand_idx_size,cand_idx_crc,&names,Some(&stamps));
+        let cand_summary=build_archive_summary(cfg,cand_id,cand_idx_size,cand_idx_crc,&names,None);
         if compare_metadata(&remote_summary,&cand_summary)!=MetadataComparison::Match{continue}
         let proof=json!({"root":root_text,"stamps":stamps});
-        let _reuse=cached.and_then(|p|p["roots"].as_array()).is_some_and(|rs|rs.iter().any(|r|r==&proof));
-        progress_phase("verify_replica",root_text,0,1);
+        let reuse=cached.and_then(|p|p["roots"].as_array()).is_some_and(|rs|rs.iter().any(|r|r==&proof));
+        if reuse{
+            progress_phase("cache_reused",root_text,1,1);
+        }else{
+            progress_phase("verify_replica",root_text,0,1);
+        }
         // Re-check all path identities before publishing a proof.
         if replica_file(&root.join("ampr_zstd.index")).ok().map(|(_,s)|s)!=Some(stamps[0]){continue}
         if names.iter().enumerate().any(|(i,(n,_))|replica_file(&root.join(n)).ok().map(|(_,s)|s)!=Some(stamps[i+1])){continue}
