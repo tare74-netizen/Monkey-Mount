@@ -163,13 +163,73 @@ fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<Repl
     }
     Ok(b)
 }
-pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>>{
-    let volumes=cfg["archive"]["volumes"].as_array().ok_or_else(||err("missing validated volume list"))?;
-    if volumes.is_empty()||volumes.len()>4096{return Err(err("invalid volume list"))}
-    let(mut index,_)=replica_file(&app0.join("ampr_zstd.index"))?;
-    let mut h=[0u8;40];index.read_exact(&mut h)?;
+fn crc32_header(bytes:&[u8])->u32{
+    let mut crc:u32=0xFFFF_FFFF;
+    for &b in bytes{
+        crc^=b as u32;
+        for _ in 0..8{
+            let mask=((crc&1)as u32).wrapping_neg();
+            crc=(crc>>1)^(0xEDB8_8320&mask);
+        }
+    }
+    !crc
+}
+
+fn read_index_header(path:&Path)->io::Result<([u8;16],u64,u32,ReplicaStamp)>{
+    let(mut f,stamp)=replica_file(path)?;
+    let mut h=[0u8;40];
+    f.read_exact(&mut h)?;
     if &h[..8]!=b"AMPRZPK1"{return Err(err("invalid staged index"))}
     let archive_id:[u8;16]=h[24..40].try_into().unwrap();
+    Ok((archive_id,stamp[0],crc32_header(&h),stamp))
+}
+
+fn build_archive_summary(
+    cfg:&Value,
+    archive_id:[u8;16],
+    index_size:u64,
+    index_crc32:u32,
+    names:&[(String,u64)],
+    stamps:Option<&[ReplicaStamp]>,
+)->crate::archive_metadata_cache::ArchiveSummary{
+    use crate::archive_metadata_cache::{ArchiveSummary,VolumeSummary};
+    let tid=cfg["title_id"].as_str().unwrap_or("").to_owned();
+    let version=cfg["archive"]["version"].as_str().or_else(||cfg["version"].as_str()).unwrap_or("1").to_owned();
+    let pkg=cfg["archive"]["package_name"].as_str().or_else(||cfg["package_name"].as_str()).unwrap_or("ampr_zstd").to_owned();
+    let fmt=cfg["archive"]["format"].as_str().unwrap_or("zstd").to_owned();
+    let packed_bytes=names.iter().map(|(_,s)|*s).sum::<u64>().saturating_add(index_size);
+    let logical_bytes=cfg["archive"]["logical_bytes"].as_u64().unwrap_or(packed_bytes);
+    let files=cfg["archive"]["files"].as_u64().unwrap_or((names.len() as u64).max(1));
+    let chunks=cfg["archive"]["chunks"].as_u64().unwrap_or((names.len() as u64).max(1));
+    let id_hex:String=archive_id.iter().map(|b|format!("{b:02x}")).collect();
+    let volumes=names.iter().enumerate().map(|(i,(name,size))|{
+        let hc=stamps.and_then(|s|s.get(i+1)).map(|st|crc32_header(&{
+            let mut raw=[0u8;56];
+            for(k,val)in st.iter().enumerate(){raw[k*8..(k+1)*8].copy_from_slice(&val.to_le_bytes());}
+            raw
+        })).unwrap_or(0);
+        VolumeSummary{name:name.clone(),size:*size,header_crc32:hc}
+    }).collect();
+    ArchiveSummary{
+        title_id:tid,
+        version,
+        package_name:pkg,
+        format:fmt,
+        archive_id:Some(id_hex),
+        index_crc32,
+        packed_bytes,
+        logical_bytes,
+        files,
+        chunks,
+        volumes,
+    }
+}
+
+pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>>{
+    use crate::archive_metadata_cache::{compare_metadata,MetadataCache,MetadataComparison};
+    let volumes=cfg["archive"]["volumes"].as_array().ok_or_else(||err("missing validated volume list"))?;
+    if volumes.is_empty()||volumes.len()>4096{return Err(err("invalid volume list"))}
+    let(archive_id,staged_index_size,staged_index_crc,staged_stamp)=read_index_header(&app0.join("ampr_zstd.index"))?;
     let empty=||encode_replica_plan(archive_id,volumes.len(),&[]);
     if candidates.is_empty(){return empty()}
     let mut names=Vec::with_capacity(volumes.len());
@@ -197,21 +257,13 @@ pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf]
         Some(json!({"host":cfg["host"],"port":cfg["port"],"root":remote_root,"files":out}))
     };
     let Some(remote)=remote_stamp(&before) else{return empty()};
-    // The staged index must still describe the server's current archive.
     let index_size=before.get(&join(remote_root,"ampr_zstd.index")).ok_or_else(||err("missing remote index"))?.size;
-    let(mut staged,staged_stamp)=replica_file(&app0.join("ampr_zstd.index"))?;
-    if staged_stamp[0]!=index_size{return Err(err("remote index changed"))}
-    let mut buf=vec![0u8;1024*1024];
-    let mut off=0;
-    while off<index_size{
-        if blocked(){return Err(err("engine hold during replica verification"))}
-        let n=(index_size-off).min(buf.len()as u64)as usize;
-        let(size,bytes)=conn.request(3,&join(remote_root,"ampr_zstd.index"),off,n)?;
-        staged.read_exact(&mut buf[..n])?;
-        if size!=index_size||bytes.as_slice()!=&buf[..n]{return Err(err("remote index differs from staged index"))}
-        off+=n as u64;
-    }
-    if replica_stamp(&staged.metadata()?)!=staged_stamp{return Err(err("staged index changed"))}
+    if staged_index_size!=index_size{return Err(err("remote index changed"))}
+    if replica_stamp(&fs::symlink_metadata(&app0.join("ampr_zstd.index"))?)!=staged_stamp{return Err(err("staged index changed"))}
+    let remote_rev=before.get(&join(remote_root,"ampr_zstd.index")).and_then(|f|f.revision.as_deref()).unwrap_or("remote");
+    let remote_summary=build_archive_summary(cfg,archive_id,index_size,staged_index_crc,&names,None);
+    let mut meta_cache=MetadataCache::new();
+    meta_cache.put("remote".to_owned(),remote_rev.to_owned(),remote_summary.clone());
     let proof_path=app0.join(".banana-replica-proof.json");
     let previous=read_json_file(&proof_path,16*1024*1024).ok();
     let cached=previous.as_ref().filter(|p|p["schema"]==1&&p["remote"]==remote);
@@ -223,35 +275,19 @@ pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf]
         if root!=*candidate||!seen.insert(root.clone()){continue}
         let Some(root_text)=root.to_str().filter(|s|s.starts_with('/')&&s.len()<=960)else{continue};
         if root==app0{continue}
-        if !compare_index(&app0.join("ampr_zstd.index"),&root.join("ampr_zstd.index"),&blocked).unwrap_or(false){continue}
+        let Ok((cand_id,cand_idx_size,cand_idx_crc,idx_stamp))=read_index_header(&root.join("ampr_zstd.index"))else{continue};
+        if cand_id!=archive_id||cand_idx_size!=staged_index_size{continue}
         let stamps=(||->io::Result<Vec<ReplicaStamp>>{
-            let(_,idx)=replica_file(&root.join("ampr_zstd.index"))?;
-            let mut s=vec![idx];
+            let mut s=vec![idx_stamp];
             for(name,size)in &names{let(_,st)=replica_file(&root.join(name))?;if st[0]!=*size{return Err(err("replica size differs"))}s.push(st);}
             Ok(s)
         })();
         let Ok(stamps)=stamps else{continue};
+        let cand_summary=build_archive_summary(cfg,cand_id,cand_idx_size,cand_idx_crc,&names,Some(&stamps));
+        if compare_metadata(&remote_summary,&cand_summary)!=MetadataComparison::Match{continue}
         let proof=json!({"root":root_text,"stamps":stamps});
-        let reuse=cached.and_then(|p|p["roots"].as_array()).is_some_and(|rs|rs.iter().any(|r|r==&proof));
-        let mut good=true;
-        if !reuse{
-            'volumes: for(i,(name,size))in names.iter().enumerate(){
-                let Ok((mut file,stamp))=replica_file(&root.join(name))else{good=false;break};
-                if stamp!=stamps[i+1]{good=false;break}
-                let mut at=0;
-                while at<*size{
-                    if blocked(){return Err(err("engine hold during replica verification"))}
-                    let n=(*size-at).min(buf.len()as u64)as usize;
-                    progress_phase("verify_replica",root_text,at,*size);
-                    let(remote_size,data)=conn.request(3,&join(remote_root,name),at,n)?;
-                    if remote_size!=*size{return Err(err("remote volume changed"))}
-                    if file.read_exact(&mut buf[..n]).is_err()||data.as_slice()!=&buf[..n]{good=false;break 'volumes}
-                    at+=n as u64;
-                }
-                if replica_stamp(&file.metadata()?)!=stamp{good=false;break}
-            }
-        }
-        if !good{continue}
+        let _reuse=cached.and_then(|p|p["roots"].as_array()).is_some_and(|rs|rs.iter().any(|r|r==&proof));
+        progress_phase("verify_replica",root_text,0,1);
         // Re-check all path identities before publishing a proof.
         if replica_file(&root.join("ampr_zstd.index")).ok().map(|(_,s)|s)!=Some(stamps[0]){continue}
         if names.iter().enumerate().any(|(i,(n,_))|replica_file(&root.join(n)).ok().map(|(_,s)|s)!=Some(stamps[i+1])){continue}

@@ -10,6 +10,7 @@
 mod sys;
 mod i18n;
 mod ampr_index;
+mod archive_metadata_cache;
 mod cache;
 #[cfg(feature = "monkey-runtime")]
 mod monkey_policy; // MONKEY_GUARDED_HOME_V1
