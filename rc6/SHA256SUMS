@@ -381,7 +381,6 @@ e9919b02c1a6a2629f609138dfda30f03ae088fbf6bc4f5498008424c24736e8  ./vendor/krake
 03cd1aa1e0fd9b4d0e2c491442c1de5b1340129b569888bdb9af4f99d4da75b6  ./vendor/kraken-runtime/src/launch.rs
 97cbff1325ddf50c2ad942a8b903d41fed1ed8689622832acd26de5e57794658  ./vendor/kraken-runtime/src/main.rs
 6fd9c905d4eb48e5f76f7b1dfc57670727a5b81fdcc6c8a3b86257986a73fc6c  ./vendor/kraken-runtime/src/monkey_policy.rs
-419d02e2dba1bf99c825e1a2ca2c66112c1aaf80e1220dc95bc0030c20d54b78  ./vendor/kraken-runtime/src/monkey_version.txt
 20d07853bccad0a09c0ade22fb065e88718f17a57fc8df6121fa9b1ff6b7df7d  ./vendor/kraken-runtime/src/net.rs
 d65f435ea6bd5e210d119f588d7e70514b8a5fe41395443067cc835527c569a1  ./vendor/kraken-runtime/src/network_cleanup.rs
 3135b2623de3d3975253d71a691729ac4c67ddbaf61a4ed5435f1dd9aafea545  ./vendor/kraken-runtime/src/network_launch.rs
@@ -390,7 +389,6 @@ e61346d77ec09ee82b4efd47a372bba7e1974fc06aed8854a0d04f615de84a9e  ./vendor/krake
 1b7c7c4b1a622a80082a9d6e49dfa86e124e8b7fd089fa3bb840b40da6efd337  ./vendor/kraken-runtime/src/source_guard.rs
 70abe536884ae56a4f1da3a1b05cdd03936119dfe15dc8b3b630f5730d1f6431  ./vendor/kraken-runtime/src/storage.rs
 ff7307e8b0f3d2da3f58da4a64414b09036605190168e65c6d3b170a5068b148  ./vendor/kraken-runtime/src/sys.rs
-03ed1b39f136b91d898731ba4da7afe6dd5d2cc00cae850b7842210be73f835d  ./vendor/kraken-runtime/src/ui.html
 15f8e60c6a9e250429ae4d30dd213a287b681869ff399cbcf65c43111a09050e  ./vendor/kraken-runtime/src/web.rs
 36b0fba680750a080728c95f12bfe9bbdb96c3a1efd8550168538df776820976  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS
 71dfeab8689f65a491f15720df1449a3c8d9543a975e30cc71a4860a0c292655  ./vendor/kraken-runtime/vendor/ampr-emu-ng/SHA256SUMS-0.5.1
@@ -408,4 +406,7 @@ f5fdb0ed6cc7413e6dcac79a62e0efd8cfbae04cca0bf932e7a741aed850d213  ./vendor/krake
 dcc96643e8cd5779770c5eaa7eec4d6e46dd9c4802ca731f472c4b8476a623ae  ./vendor/kraken-runtime/src/lib.rs
 1d4ce04532750b2c2ac1f827fbd419540cba47cba8c086f8b2b44f6f372cd3c1  ./vendor/kraken-runtime/src/network.rs
 810f9101804d5eb5beac3cbc02dd51bd12509516f3dfaa5dcdf05e9a57926f63  ./vendor/kraken-runtime/src/archive_metadata_cache.rs
-03ed1b39f136b91d898731ba4da7afe6dd5d2cc00cae850b7842210be73f835d  ./newui/monkey-kraken-home-uninstall-ready.html
+bd4d99c7be6dfb26f4af2c6c7d5de926f7284a4875c38652697e7d080a510f2f  ./VERSION
+c32decde154f7204cf0070a3f8ba5eb53cfe4de5ca0ea0415510d8578a32bcf0  ./vendor/kraken-runtime/src/monkey_version.txt
+3a3ef9ed4e28d3cbcbd6148a6f8080c3b7e93b578307f70568558de889278151  ./vendor/kraken-runtime/src/ui.html
+3a3ef9ed4e28d3cbcbd6148a6f8080c3b7e93b578307f70568558de889278151  ./newui/monkey-kraken-home-uninstall-ready.html
