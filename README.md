@@ -4,23 +4,23 @@
 
 # Monkey Mount — PS5 Homebrew
 
-**Monkey Incorporate · v4.4 RC3.1 · Release candidate**
+**Monkey Incorporate · v4.4 RC8 · Current stable release (maintainer-selected)**
 
 Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5). It provides a unified library for supported local and network-hosted content on a compatible homebrew-enabled console. It combines Banana Drive, Banana Network, SourceGuard and NativeGuard with existing open-source runtime foundations.
 
 Manage supported content on internal storage, USB storage and a trusted private network from a unified library and browser-based interface.
 
-## Downloads — v4.4 RC3.1
+## Downloads — v4.4 RC8
 
-> **Experimental pre-release:** compatibility is limited to tested configurations.
+**Recommended PS5 release:** [Monkey Mount RC8 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc8/monkey.mount.v4.4-rc8.elf)
 
-### PS5 application
+[RC8 release and checksum](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc8) · [Tagged RC8 source](https://github.com/tare74-netizen/Monkey-Mount/tree/v4.4-rc8)
 
-**Console application:** [Monkey Mount RC3.1 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Mount-v4.4-RC3.1.elf)
+RC8 is the maintainer-selected stable release for tested configurations. It fixes USB/LAN ZSTD local-replica metadata comparison and aligns the JavaScript comparator with Rust. Compatibility is not guaranteed for every title, device, or firmware.
 
-### Monkey Network Server 1.2.0
+### Historical Monkey Network Server 1.2.0 downloads (RC3.1)
 
-Required only for Banana Network / BananaPipe. Local Banana Drive use does not require the server.
+The server is required only for Banana Network / BananaPipe. Local Banana Drive use does not require the server. These archived downloads belong to RC3.1; use the compatible server version for your RC8 setup.
 
 - [Windows x64 — desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Windows-x64.zip)
 - [Linux x64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-x64.tar.gz)
@@ -31,7 +31,7 @@ Required only for Banana Network / BananaPipe. Local Banana Drive use does not r
 
 ## Tested environment and compatibility
 
-The maintainer's current test environment for **Monkey Mount v4.4 RC3.1** on PS5 firmware 13.60 consists of **Relapse, ELF Loader and KSLite 1.15 DR Test 3 Stable**.
+The maintainer's previously documented test environment for **Monkey Mount v4.4 RC3.1** on PS5 firmware 13.60 consists of **Relapse, ELF Loader and KSLite 1.15 DR Test 3 Stable**.
 
 - **KSLite 1.15 DR Test 3 Stable** is recommended when native A53 / Dev Install support is needed and has provided the best results in the maintainer's tests.
 - **KSLite 1.11** has also been tested for ordinary Monkey Mount use when native installation through the Dev menu is not needed.
@@ -60,14 +60,18 @@ Existing upstream engines, codecs and compatibility libraries are not claimed as
 ## Supported platforms
 
 - **Console:** PS5 with a compatible homebrew environment and ELF loader. Tested on firmware 13.60; other firmware versions are not certified by this release.
-- **Host:** Monkey Network Server 1.2.0 for Windows x64, Linux x64 and Linux ARM64, with an optional Linux x64 GTK3 desktop application.
+- **Host:** A compatible Monkey Network Server for network content; RC3.1 server downloads remain available as historical artifacts.
 - **Connectivity:** Local storage, USB storage and a trusted private LAN. Network-hosted content requires the host server; local storage does not.
 
-> **Release candidate:** RC3.1 is experimental software, not a stable release. Compatibility is limited to the configurations tested.
+> **Compatibility:** RC8 is the selected stable 4.4 release; only tested configurations are supported.
 
 ## Release status
 
-The public repository contains the RC3.1 source tree. The RC3.1 binary release was published on 2026-12-09 as a public pre-release, not a stable release. RC2 is retained as a historical candidate. See [candidate review record](docs/RC3.1-REVIEW.md) for the exact build identity, reported hardware observations and the scope of the completed checks and remaining review items.
+The default branch follows the existing RC8 release tag, with this updated landing page. The RC8 source snapshot is under [rc6/](rc6/) (the historical directory name is retained). The published RC8 ELF and its tag have not been rebuilt or renamed. RC9 remains available as a separate release, not the recommended stable version.
+
+Monkey Mount 5, including the independent Rust Monkey Engine, is the next major development line and is not included in this stable snapshot.
+
+RC3.1 was published on 2026-12-09 as a public pre-release. RC2 and RC3.1 are retained as historical candidates. See the [RC3.1 candidate review record](docs/RC3.1-REVIEW.md) for earlier build and validation details.
 
 ## Features
 
