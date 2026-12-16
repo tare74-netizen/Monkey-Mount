@@ -376,6 +376,16 @@ button:disabled { opacity: 0.5; cursor: default; }
 [dir="rtl"] .row textarea, [dir="rtl"] .logbox pre { text-align: left; }
 [dir="rtl"] .logbox pre { direction: ltr; unicode-bidi: isolate; }
 
+
+/* RC3.1.1: bound settings typography to readable sizes on desktop/TV. */
+#settings .settings{font-size:14px;line-height:1.45}
+#settings .settings h2{font-size:19px;line-height:1.35}
+#settings .row .lbl{font-size:14px;line-height:1.45;overflow-wrap:anywhere;min-width:0}
+#settings .row .hint{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#settings .row textarea{font-size:13px;line-height:1.5;max-width:100%;min-width:0}
+#settings .row input[type="number"],#settings .row select{font-size:14px;line-height:1.4}
+#settings .settings button{font-size:13px;line-height:1.4;white-space:normal}
+#settings .settings-foot p{font-size:12px;line-height:1.5}
 </style>
 <style>#stop,#spurge,#m-delete,.eject{display:none!important}</style>
 </head>

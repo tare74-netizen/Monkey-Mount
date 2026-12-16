@@ -7,7 +7,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 command -v docker >/dev/null || { echo 'ERROR: Docker required for full Kraken Rust runtime' >&2; exit 2; }
 UP="$ROOT/vendor/kraken-runtime"
-# Complete, locally supplied runtime. Never fetch or reapply old integration patches.
+# Prepare the pinned, verified build inputs before checking the complete manifest.
+REPO="$(dirname "$ROOT")"
+(cd "$REPO" && sha256sum -c --quiet SOURCE-SHA256SUMS)
+python3 "$REPO/scripts/prepare-upstream-inputs.py" --fetch
 (cd "$ROOT" && sha256sum -c --quiet SHA256SUMS)
 bash scripts/prepare_ampr_051.sh
 bash scripts/build_banana_ampr.sh

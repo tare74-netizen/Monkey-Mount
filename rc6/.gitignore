@@ -1,0 +1,9 @@
+/build/
+**/out/
+**/__pycache__/
+**/target/debug/
+**/target/release/
+**/target/.rustc_info.json
+*.elf
+*.prx
+*.sprx
