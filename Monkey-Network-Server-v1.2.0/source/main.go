@@ -702,6 +702,7 @@ func (s *Server) worker() {
 func (s *Server) stats() map[string]any {
 	m := s.cache.stats()
 	m["mirror_read_v1"] = true
+	m["mirror_plan_v1"] = s.learning != nil && s.learning.mode == "active"
 	m["mirror_active"] = s.learning != nil && s.learning.mode == "active"
 	m["mirror_restored"] = s.mirror.restored.Load()
 	m["mirror_requests"] = s.mirrorRequests.Load()
@@ -841,6 +842,8 @@ func (s *Server) handle(c net.Conn, ip string) {
 		switch {
 		case op == 1 && np == 0 && n == 0:
 			b, e = s.refresh()
+		case op == mirrorPlanOp && np > 0 && n == 0 && off == 0:
+			b, e = s.mirrorPlan(path)
 		case op == 4 && np == 0 && n == 0:
 			b, e = json.Marshal(s.stats())
 		case (op == 2 || op == 3) && np > 0 && (op == 3 || n == 0):

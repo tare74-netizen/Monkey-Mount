@@ -60,6 +60,7 @@ type learnDisk struct {
 type Learner struct {
  server *Server
  mode, dir string
+ plans chan planQuery
  queue chan LearnEvent
  done chan struct{}
  profiles map[string]*learnProfile
@@ -82,7 +83,7 @@ func newLearner(s *Server) *Learner {
   dir = filepath.Join(base, "MonkeyNetworkServer", "learning")
  }
  if err := os.MkdirAll(dir,0700); err != nil { s.event("BAL disabled: registry directory unavailable"); return nil }
- l := &Learner{server:s, mode:mode,dir:dir,queue:make(chan LearnEvent,256),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
+ l := &Learner{server:s, mode:mode,dir:dir,plans:make(chan planQuery,1),queue:make(chan LearnEvent,256),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
  go l.run()
  return l
 }
@@ -243,6 +244,7 @@ func (l *Learner) run(){
   for n:=len(l.queue);n>0;n-- {l.process(<-l.queue)}
   for id,p:=range l.profiles{l.save(id,p)}
   return
+ case q:=<-l.plans:q.reply<-l.plan(q.index)
  case e:=<-l.queue:l.process(e)
  case t:=<-tick.C:
   for id,p:=range l.profiles{l.expire(p,t);l.save(id,p);if t.Sub(p.last)>10*time.Minute{delete(l.profiles,id)}}
