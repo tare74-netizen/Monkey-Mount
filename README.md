@@ -10,6 +10,10 @@ Monkey Mount is an independent homebrew content manager for PlayStation 5 (PS5).
 
 Manage supported content on internal storage, USB storage and a trusted private network from a unified library and browser-based interface.
 
+## Monkey Network Server 1.3.0-dev
+
+This development branch adds server-side Learning and ranked USB-to-SSD suggestions for Adaptive Network in Monkey Mount 5. The web dashboard and desktop apps use English. See the [server upgrade guide](Monkey-Network-Server-v1.2.0/README.md) for all four builds, configuration and compatibility. The source directory retains its original name for build script compatibility.
+
 ## Downloads — v4.4 RC3.1
 
 > **Experimental pre-release:** compatibility is limited to tested configurations.
