@@ -64,8 +64,8 @@ static int tick(void*data){goTick();return 1;}
 static Widget* label(const char*s){Widget*w=gtk_label_new(s);gtk_label_set_xalign(w,0);return w;}
 static void addButton(Widget*box,const char*s,int id){Widget*w=gtk_button_new_with_label(s);g_signal_connect_data(w,"clicked",(void*)clicked,(void*)(intptr_t)id,0,0);gtk_box_pack_start(box,w,0,0,0);}
 static Widget* scroll(Widget*view,int h){Widget*s=gtk_scrolled_window_new(0,0);gtk_container_add(s,view);gtk_widget_set_size_request(s,-1,h);return s;}
-static int setup(void){if(!gtk_init_check(0,0))return 0;window=gtk_window_new(0);gtk_window_set_title(window,"Monkey Network Server 1.2.0");gtk_window_set_default_size(window,820,650);gtk_container_set_border_width(window,12);g_signal_connect_data(window,"delete-event",(void*)closeWindow,0,0,0);
- Widget*v=gtk_box_new(1,8);gtk_container_add(window,v);gtk_box_pack_start(v,label("MONKEY NETWORK SERVER 1.2.0  |  Native GTK desktop"),0,0,0);
+static int setup(void){if(!gtk_init_check(0,0))return 0;window=gtk_window_new(0);gtk_window_set_title(window,"Monkey Network Server 1.3.0-dev");gtk_window_set_default_size(window,820,650);gtk_container_set_border_width(window,12);g_signal_connect_data(window,"delete-event",(void*)closeWindow,0,0,0);
+ Widget*v=gtk_box_new(1,8);gtk_container_add(window,v);gtk_box_pack_start(v,label("MONKEY NETWORK SERVER 1.3.0-dev  |  Native GTK desktop"),0,0,0);
  headline=label("");gtk_label_set_line_wrap(headline,1);gtk_box_pack_start(v,headline,0,0,0);
  gtk_box_pack_start(v,label("Game folders (alias|absolute path, one per line)"),0,0,0);fields[0]=gtk_text_view_new();gtk_box_pack_start(v,scroll(fields[0],92),0,1,0);Widget*r=gtk_box_new(0,6);gtk_box_pack_start(v,r,0,0,0);addButton(r,"Add folder...",4);
  const char*names[]={"Bind IPv4","BNP2 port","Allowed PS5 IPs (comma-separated)","RAM cache MiB (0-65536)","Prefetch MiB (0-64)","Connections (1-32)","Scan depth (1-10)","RAM reserve MiB (128-32768)"};Widget*g=gtk_grid_new();gtk_grid_set_column_spacing(g,12);gtk_grid_set_row_spacing(g,5);gtk_box_pack_start(v,g,0,0,0);

@@ -130,7 +130,7 @@ func checkbox(s string, x, y, w int, id uintptr) uintptr {
 }
 func buildUI() {
 	font = call(gdi, "GetStockObject", 17)
-	label("MONKEY NETWORK SERVER  1.2.0  |  Native desktop", 15, 12, 790)
+	label("MONKEY NETWORK SERVER  1.3.0-dev  |  Native desktop", 15, 12, 790)
 	headline = create("STATIC", "", 0x50000000, 0, 15, 39, 795, 34, 0)
 	label(fieldNames[fRoots], 15, 78, 620)
 	fields[fRoots] = textEdit("", 15, 101, 665, 92, true, false)
@@ -380,7 +380,7 @@ func main() {
 		message("Window registration failed")
 		return
 	}
-	hwnd = call(user32, "CreateWindowExW", 0, uintptr(unsafe.Pointer(cls)), up("Monkey Network Server 1.2.0"), 0x00ca0000, 100, 60, 840, 715, 0, 0, inst, 0)
+	hwnd = call(user32, "CreateWindowExW", 0, uintptr(unsafe.Pointer(cls)), up("Monkey Network Server 1.3.0-dev"), 0x00ca0000, 100, 60, 840, 715, 0, 0, inst, 0)
 	if hwnd == 0 {
 		message("Window creation failed")
 		return
