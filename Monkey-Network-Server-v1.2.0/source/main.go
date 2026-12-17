@@ -455,6 +455,8 @@ type Server struct {
 	activeReads atomic.Int64
 	learnJobs chan Job
 	shared *sharedReads
+	mirror mirrorAdvisor
+	mirrorRequests, mirrorHints atomic.Uint64
 	learnPauseUntil atomic.Int64
 	bytes, disk, requests, failures, readNS atomic.Uint64
 	mu                                      sync.Mutex
@@ -699,6 +701,11 @@ func (s *Server) worker() {
 }
 func (s *Server) stats() map[string]any {
 	m := s.cache.stats()
+	m["mirror_read_v1"] = true
+	m["mirror_active"] = s.learning != nil && s.learning.mode == "active"
+	m["mirror_restored"] = s.mirror.restored.Load()
+	m["mirror_requests"] = s.mirrorRequests.Load()
+	m["mirror_hints"] = s.mirrorHints.Load()
 	if s.learning != nil { m["learning"] = s.learning.stats(); m["learning_paused"] = time.Now().UnixNano()<s.learnPauseUntil.Load() } else { m["learning"] = map[string]any{"mode":"off"} }
 	if s.shared != nil { m["shared_read_joins"] = s.shared.joined.Load(); m["shared_speculative_skips"] = s.shared.skipped.Load(); m["shared_late_prefetch"] = s.shared.late.Load(); m["shared_speculative_retries"] = s.shared.retried.Load() }
 	m["prefetch_bytes"] = s.prefetchLimit()
@@ -810,6 +817,10 @@ func (s *Server) handle(c net.Conn, ip string) {
 			return
 		}
 		op := binary.BigEndian.Uint32(h[4:])
+		mirrorRead := op == mirrorReadOp
+		if mirrorRead {
+			op = 3 // Same validated, read-only path as legacy clients.
+		}
 		id := binary.BigEndian.Uint32(h[8:])
 		off := binary.BigEndian.Uint64(h[12:])
 		np := binary.BigEndian.Uint32(h[20:])
@@ -825,6 +836,8 @@ func (s *Server) handle(c net.Conn, ip string) {
 		var b []byte
 		var v uint64
 		var e error
+		var hint bool
+		var mirrorLength uint32
 		switch {
 		case op == 1 && np == 0 && n == 0:
 			b, e = s.refresh()
@@ -859,6 +872,15 @@ func (s *Server) handle(c net.Conn, ip string) {
 				s.requests.Add(1)
 				if e == nil {
 					s.successes.Add(1)
+					if mirrorRead {
+						s.mirrorRequests.Add(1)
+						if s.learning != nil && r.Suffix == ".pak" && n > 0 && n <= block && len(b) == int(n) && v < mirrorHintBit {
+							mirrorLength = n
+							if s.learning.mode == "active" {
+								hint = s.mirror.observe(r.Revision, off, n, true)
+							}
+						}
+					}
 					if prev == r.Revision && next == off {
 						seq++
 					} else {
@@ -881,7 +903,7 @@ func (s *Server) handle(c net.Conn, ip string) {
 					}
 					if s.learning != nil && len(b) > 0 && r.Suffix == ".pak" {
 						k := LearnKey{r.Path, r.Revision, int64(off)/block*block}
-						s.learning.observe(LearnEvent{row:r, key:k, prev:previousLearn, at:time.Now(), previousAt:previousTime, latency:elapsed})
+						s.learning.observe(LearnEvent{row:r, key:k, prev:previousLearn, at:time.Now(), previousAt:previousTime, latency:elapsed, mirrorOffset:off, mirrorLength:mirrorLength})
 						previousLearn, previousTime = k, time.Now()
 					}
 					if seq >= 1 && len(b) > 0 && next < v && lim >= block {
@@ -910,6 +932,10 @@ func (s *Server) handle(c net.Conn, ip string) {
 		copy(res[:4], "BNP2")
 		binary.BigEndian.PutUint32(res[4:], status(e))
 		binary.BigEndian.PutUint32(res[8:], id)
+		if e == nil && hint {
+			v |= mirrorHintBit
+			s.mirrorHints.Add(1)
+		}
 		binary.BigEndian.PutUint64(res[12:], v)
 		binary.BigEndian.PutUint32(res[20:], uint32(len(b)))
 		c.SetWriteDeadline(time.Now().Add(30 * time.Second))

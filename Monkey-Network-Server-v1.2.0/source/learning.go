@@ -33,6 +33,7 @@ type LearnRecord struct {
  Next LearnKey
  Votes uint32
  Transitions uint32
+ Mirror []mirrorSpan `json:"mirror,omitempty"`
 }
 type LearnEvent struct {
  row Row
@@ -40,6 +41,8 @@ type LearnEvent struct {
  at, previousAt time.Time
  latency uint64
  failed bool
+ mirrorOffset uint64
+ mirrorLength uint32
 }
 type learnProfile struct {
  records map[LearnKey]*LearnRecord
@@ -120,7 +123,7 @@ func loadLearnFile(name string) (*learnProfile,error) {
  if err!=nil{return p,err}
  var d learnDisk
  if len(b)>learnMaxFile || json.Unmarshal(b,&d)!=nil || d.Version!=1 || len(d.Records)>learnMaxRecords {return p,fmt.Errorf("invalid registry format")}
- for _,r:=range d.Records { if validLearnKey(r.Key) { v:=r; p.records[r.Key]=&v } }
+ for _,r:=range d.Records { if validLearnKey(r.Key) { if !validMirrorSpans(r){return p,fmt.Errorf("invalid mirror history")}; v:=r; p.records[r.Key]=&v } }
  return p,nil
 }
 func saveLearnFile(name string,p *learnProfile) error {
@@ -153,6 +156,16 @@ func (l *Learner) profile(id string,t time.Time) *learnProfile {
  }
  p,err:=loadLearnFile(filepath.Join(l.dir,id+".blr"))
  if err!=nil{l.errors.Add(1);l.fallbacks.Add(1);p.disabledUntil=t.Add(time.Minute)}
+ if err==nil && l.mode=="active" {
+  for _,r:=range p.records {
+   if len(r.Mirror)==0 {continue}
+   row,ok:=l.server.lookup(r.Key.Path)
+   if !ok || row.Suffix!=".pak" || row.Revision!=r.Key.Revision {continue}
+   group,_:=l.group(row)
+   if group!=id {continue}
+   l.server.mirror.restore(row,r)
+  }
+ }
  l.profiles[id]=p;l.active.Store(int64(len(l.profiles)));return p
 }
 func recordLearn(p *learnProfile,k LearnKey,t int64) *LearnRecord {
@@ -190,6 +203,7 @@ func (l *Learner) process(e LearnEvent){
  l.observed.Add(1)
  if _,ok:=p.pending[e.key];ok{delete(p.pending,e.key);p.matches++;l.matched.Add(1)}
  r:=recordLearn(p,e.key,e.at.UnixNano());if r==nil{return}
+ if e.mirrorLength!=0 {r.recordMirror(e.mirrorOffset,e.mirrorLength)}
  if r.Count<1000000{r.Count++}
  if r.LastSession!=p.session{if r.Sessions<1000000{r.Sessions++};r.LastSession=p.session}
  r.LastUsed=e.at.UnixNano()
@@ -225,6 +239,8 @@ func (l *Learner) run(){
  tick:=time.NewTicker(time.Second*60);defer tick.Stop()
  for{select{
  case <-l.server.stop:
+  // Bound shutdown work even if a stale connection is still finishing.
+  for n:=len(l.queue);n>0;n-- {l.process(<-l.queue)}
   for id,p:=range l.profiles{l.save(id,p)}
   return
  case e:=<-l.queue:l.process(e)

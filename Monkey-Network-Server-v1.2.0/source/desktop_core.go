@@ -135,6 +135,7 @@ func (d *desktopSession) status() (string, string) {
 		avg = float64(s["read_ns"].(uint64)) / float64(n) / 1e6
 	}
 	details := fmt.Sprintf("Games: %v   Files: %v   Cache: %.1f / %.1f MiB   Hits: %.1f%%\nSent: %.1f MiB   File reads: %.1f MiB   Avg read: %.2f ms   Errors: %v\nAvailable RAM: %.0f MiB   Last PAK: %v\n", s["games"], s["files"], float64(s["cache_bytes"].(int64))/1048576, float64(s["budget_bytes"].(int64))/1048576, pct, float64(b)/1048576, float64(s["disk_bytes"].(uint64))/1048576, avg, s["failures"], float64(s["memory_available"].(int64))/1048576, s["last_pak"])
+	details += fmt.Sprintf("SSD hints: %v / %v requests   Restored: %v   Active: %v\n", s["mirror_hints"], s["mirror_requests"], s["mirror_restored"], s["mirror_active"])
 	logs := s["log"].([]string)
 	if len(logs) > 8 {
 		logs = logs[len(logs)-8:]

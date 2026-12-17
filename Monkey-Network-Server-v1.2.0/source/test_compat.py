@@ -31,11 +31,23 @@ class Compat(unittest.TestCase):
   (self.root/'Saves').mkdir();(self.root/'Saves/secret').write_bytes(b'secret');(self.game/'saves').mkdir();(self.game/'saves/secret').write_bytes(b'secret');(self.game/'escape').symlink_to(self.root/'Saves/secret');(self.root/'linked').symlink_to(self.game,target_is_directory=True)
   self.p,self.u,self.py=port(),port(),port();self.conf=self.base/'config.json';self.cfg=dict(roots=[dict(path=str(self.root),alias='')],bind='127.0.0.1',port=self.p,allowed=['127.0.0.1'],cache_mib=8,prefetch_mib=2,adaptive=True,connections=4,depth=5,memory_guard=False,reserve_mib=512);self.conf.write_text(json.dumps(self.cfg));self.procs=[];self.start([BIN,'--config',str(self.conf),'--ui-port',str(self.u)],self.p);self.start([sys.executable,str(BASE/'reference/library_server.py'),'--root',str(self.root),'--bind','127.0.0.1','--port',str(self.py),'--allow','127.0.0.1','--cache-mib','8','--prefetch-mib','2'],self.py)
  def start(self,args,p):
-  proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);self.procs.append(proc);wait(p);return proc
+  proc=subprocess.Popen(args,env=dict(os.environ,MONKEY_LEARNING='active',MONKEY_LEARNING_DIR=str(self.base/'learning')),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);self.procs.append(proc);wait(p);return proc
  def tearDown(self):
   for p in self.procs:p.terminate()
   for p in self.procs:p.wait(timeout=10)
   self.tmp.cleanup()
+ def test_mirror_advice(self):
+  with connect(self.p) as a:
+   path=self.prefix+'ampr_zstd-000.pak';hint=1<<63
+   expected=(0,len(self.data),self.data[64:192])
+   self.assertEqual(ask(a,5,path,64,128),expected)
+   self.assertEqual(ask(a,5,path,64,128),(0,len(self.data)|hint,expected[2]))
+   self.assertEqual(ask(a,3,path,64,128),expected)
+   for p,off,n in [(path,len(self.data)-4,128),(path,0,262145),(path,len(self.data)+1,128),(self.prefix+'eboot.bin',0,4)]:
+    ordinary=ask(a,3,p,off,n)
+    for _ in range(2):self.assertEqual(ask(a,5,p,off,n),ordinary)
+   stats=json.loads(ask(a,4)[2])
+   self.assertTrue(stats['mirror_active']);self.assertEqual(stats['mirror_hints'],1)
  def test_wire_and_cache(self):
   with connect(self.p) as a, connect(self.py) as b:
    ga,gb=[json.loads(ask(x,1)[2]) for x in (a,b)];self.assertEqual(sorted(ga,key=lambda x:x['path']),sorted(gb,key=lambda x:x['path']));self.assertEqual(len(ga),5)
