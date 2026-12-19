@@ -51,6 +51,7 @@ fn validate_version_overrides(value:&Value)->io::Result<()>{
 
         for(k,x)in fields{
             match k.as_str(){
+                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"))=>{},
                 "workers" if x.is_null()||
                     x.as_u64().is_some_and(|v|(1..=8).contains(&v))=>{},
                 "timeout_sec" if x.is_null()||
@@ -74,6 +75,7 @@ fn validate(v:&Value)->io::Result<()> {
         for(k,x)in fields{
             match k.as_str(){
                 "enabled"=>{},
+                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"))=>{},
                 "workers" if x.is_null()||
                     x.as_u64().is_some_and(|x|(1..=8).contains(&x))=>{},
                 "timeout_sec" if x.is_null()||
