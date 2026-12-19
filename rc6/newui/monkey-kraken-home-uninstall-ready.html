@@ -1181,7 +1181,8 @@ async function bnGameSettings(game){
 
 // RC49_OVERRIDE_04D
 (()=>{
- const defs=[['workers','Network connections',8],['timeout_sec','Timeout (seconds)',60],
+ const policies={adaptive:'Dynamic',local:'Local first',network:'Network first',off:'Off · network only'};
+ const defs=[['balance','Load balancing'],['workers','Network connections',8],['timeout_sec','Timeout (seconds)',60],
   ['reconnect','Reconnect'],['debug','Debug output'],['logging','Persistent logging']];
  const versions=networkAmprChoices().filter(([key])=>key!=='auto');
  const target=$('ov-target'),source=$('ov-source'),on=$('ov-on'),msg=$('ov-message');
@@ -1206,17 +1207,27 @@ async function bnGameSettings(game){
   for(const [key,title,max] of defs){
    const label=node('label',''),select=node('select',''),hint=node('small','detail-muted');
    option(select,'','Default');
-   if(max){for(let i=1;i<=max;i++)option(select,String(i),String(i));}
+   if(key==='balance'){for(const [id,title] of Object.entries(policies))option(select,id,title);}
+   else if(max){for(let i=1;i<=max;i++)option(select,String(i),String(i));}
    else{option(select,'true','On');option(select,'false','Off');}
    select.value=String(values(v)[key]??'');
    const refresh=()=>{
     const result=values(v)[key]??draft[key];
+    if(key==='balance'){
+     const effective=result??'adaptive';
+     hint.textContent=(result==null?'Default · ':'')+policies[effective]+' — '+({
+      adaptive:'Compare response times and pending reads.',
+      local:'Try USB or SSD first, then LAN.',
+      network:'Try LAN first, then USB or SSD.',
+      off:'Use LAN only. No local fallback.'
+     })[effective];return;
+    }
     const fmt=x=>typeof x==='boolean'?(x?'On':'Off'):String(x);
     hint.textContent=result==null?'Inherit · network default '+fmt(base[key]):'Override · '+fmt(result);
    };
    select.onchange=()=>{
     if(v!=='shared'&&!draft.versions[v])draft.versions[v]={};
-    values(v)[key]=select.value===''?null:JSON.parse(select.value);
+    values(v)[key]=select.value===''?null:key==='balance'?select.value:JSON.parse(select.value);
     refresh();changed();
    };
    refresh();label.append(node('span','',title),select,hint);grid.append(label);
