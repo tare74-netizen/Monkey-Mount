@@ -214,7 +214,7 @@ fn best_local(plan:&ReplicaPlan,skip:u32)->Option<(usize,u64)>{
     (0..plan.roots).filter(|&i|failed&(1u32<<i)==0)
         .map(|i|(i,score(&LOCAL_COST[i],&LOCAL_BUSY[i]))).min_by_key(|&(_,s)|s)
 }
-fn try_local_read(plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
+fn try_local_read(adaptive:bool,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
     if LOCAL_FAILED.load(Ordering::Acquire)&(1u32<<root)!=0{return Some(Err(Error::Io))}
     let key=1+(root as u32)*4096+u32::from(volume);
     for pass in 0..2{
@@ -223,10 +223,10 @@ fn try_local_read(plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8
             if let Some(_g)=slot.lock.try_lock(){
                 if LOCAL_FAILED.load(Ordering::Acquire)&(1u32<<root)!=0{return Some(Err(Error::Io))}
                 LOCAL_BUSY[root].fetch_add(1,Ordering::Relaxed);
-                let started=sys::monotonic_ns();
+                let started=if adaptive {sys::monotonic_ns()}else{0};
                 let state=unsafe{&mut*slot.state.get()};
                 let r=local_read(state,plan,root,volume,offset,out,index);
-                if r.is_ok(){slot.key.store(key,Ordering::Relaxed);record_cost(&LOCAL_COST[root],started,out.len());}
+                if r.is_ok(){slot.key.store(key,Ordering::Relaxed);if adaptive{record_cost(&LOCAL_COST[root],started,out.len());}}
                 else{state.close();slot.key.store(0,Ordering::Relaxed);LOCAL_FAILED.fetch_or(1u32<<root,Ordering::AcqRel);}
                 LOCAL_BUSY[root].fetch_sub(1,Ordering::Relaxed);
                 return Some(r)
@@ -235,13 +235,13 @@ fn try_local_read(plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8
     }
     None
 }
-fn try_network_read(cfg:&Config,path:&[u8],volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
+fn try_network_read(adaptive:bool,cfg:&Config,path:&[u8],volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
     for slot in &SLOTS[..cfg.workers]{
         if let Some(_g)=slot.lock.try_lock(){
             NETWORK_BUSY.fetch_add(1,Ordering::Relaxed);
-            let started=sys::monotonic_ns();
+            let started=if adaptive {sys::monotonic_ns()}else{0};
             let r=read_slot(unsafe{&mut*slot.state.get()},cfg,path,u32::from(volume),offset,out,index);
-            if r.is_ok(){record_cost(&NETWORK_COST,started,out.len());}
+            if adaptive&&r.is_ok(){record_cost(&NETWORK_COST,started,out.len());}
             NETWORK_BUSY.fetch_sub(1,Ordering::Relaxed);
             return Some(r)
         }
@@ -256,7 +256,10 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let mut path=[0u8;4096];let mut len=cfg.root_len;
     path[..len].copy_from_slice(&cfg.root[..len]);if len!=0{path[len]=b'/';len+=1;}
     path[len..len+name.len()].copy_from_slice(name);len+=name.len();
-    let plan=local_plan(index);
+    // BNET bits 3-4: adaptive, local first, network first, network only.
+    let mode=(cfg.flags>>3)&3;
+    let adaptive=mode==0;
+    let plan=if mode==3 {None}else{local_plan(index)};
     let mut spins=0;
     let mut network_failed=false;
     loop{
@@ -264,14 +267,18 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
         // A failed range is retried in its entirety into the same scratch.
         // Prefer estimated completion, but never wait for an occupied lane
         // while another source can start the requested read.
-        while let Some((root,cost))=plan.and_then(|p|best_local(p,skip)){
-            if !network_failed&&score(&NETWORK_COST,&NETWORK_BUSY)<cost{
-                if let Some(r)=try_network_read(cfg,&path[..len],volume,offset,out,index){
+        while let Some((root,cost))=plan.and_then(|p|{
+            if adaptive{return best_local(p,skip)}
+            let excluded=LOCAL_FAILED.load(Ordering::Acquire)|skip;
+            (0..p.roots).find(|&i|excluded&(1u32<<i)==0).map(|i|(i,0u64))
+        }){
+            if !network_failed&&(adaptive||skip==0)&&(mode==2||(adaptive&&score(&NETWORK_COST,&NETWORK_BUSY)<cost)){
+                if let Some(r)=try_network_read(adaptive,cfg,&path[..len],volume,offset,out,index){
                     if r.is_ok(){return r}
                     network_failed=true;
                 }
             }
-            if let Some(r)=try_local_read(plan.unwrap(),root,volume,offset,out,index){
+            if let Some(r)=try_local_read(adaptive,plan.unwrap(),root,volume,offset,out,index){
                 if r.is_ok(){
                     return r
                 }
@@ -279,7 +286,7 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
             skip|=1u32<<root;
         }
         if !network_failed{
-            if let Some(r)=try_network_read(cfg,&path[..len],volume,offset,out,index){
+            if let Some(r)=try_network_read(adaptive,cfg,&path[..len],volume,offset,out,index){
                 if r.is_ok(){return r}
                 network_failed=true;
                 continue
