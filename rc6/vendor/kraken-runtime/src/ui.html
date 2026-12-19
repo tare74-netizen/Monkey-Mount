@@ -117,6 +117,13 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 #kraken-engine-settings .scan-root-line code{min-width:0;flex:1 1 180px;font-size:12px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
 #kraken-engine-settings .scan-root-editor .btn{font-size:12px;line-height:1.4;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 @media(max-width:520px){#kraken-engine-settings .setting-grid{grid-template-columns:minmax(0,1fr)}}
+
+#view-modules [hidden]{display:none!important}
+.ov-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:15px 0}
+#ov-panel select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:120px}
+#ov-grid label{display:grid;grid-template-columns:1fr minmax(115px,0.65fr) 1fr;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+#ov-panel select:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:600px){#ov-grid label{grid-template-columns:1fr 1fr}#ov-grid small{grid-column:1/-1}}
 </style>
 </head>
 <body>
@@ -168,12 +175,35 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
     </section>
 <section id="view-modules" class="view" aria-labelledby="modules-title">
  <div class="heading"><h1 id="modules-title">Runtime modules</h1><p>Kraken's built-in AMPR, PlayGo and DLC helpers — their actual settings and live status. No separate plugin loader is present in this release.</p></div>
+ <div class="ov-actions">
+  <button type="button" class="btn" id="ov-list" aria-pressed="true">Modules</button>
+  <button type="button" class="btn secondary" id="ov-open" aria-pressed="false">Override</button>
+ </div>
+ <div id="ov-panel" class="panel" hidden>
+  <h2>Network AMPR</h2>
+  <label><input id="ov-on" type="checkbox" disabled> Enable Modules Override</label>
+  <div id="ov-body" hidden>
+   <div class="ov-actions"><label>Settings for <select id="ov-target"></select></label>
+   <button type="button" id="ov-reset" class="btn secondary">Reset selected</button></div>
+   <div id="ov-grid"></div>
+   <p class="detail-muted" id="ov-build"></p>
+   <p class="detail-muted">Default inherits the shared override, then the game or network settings. Version settings take priority.</p>
+   <div class="ov-actions"><label>Copy from <select id="ov-source"></select></label>
+    <button type="button" id="ov-copy" class="btn secondary">Copy overrides</button>
+    <button type="button" id="ov-all" class="btn secondary">Apply to all</button></div>
+  </div>
+  <div class="ov-actions"><button type="button" class="btn" id="ov-save" disabled>Save settings</button>
+   <button type="button" class="btn secondary" id="ov-reload">Reload saved</button></div>
+  <p id="ov-message" role="status"></p>
+ </div>
+ <div id="ov-inventory">
  <div class="overview-grid">
   <div class="metric"><small>Bundled components</small><b id="module-count">Checking…</b><p>Compiled into the current Kraken payload</p></div>
   <div class="metric"><small>AMPR status</small><b id="ampr-count">Checking…</b><p>Read from Kraken's /api/ampr endpoint</p></div>
   <div class="metric"><small>Game process injection</small><b id="inject-count">Not measured</b><p>No runtime load evidence endpoint in this build</p></div>
  </div>
  <div id="module-list" class="module-list"><p class="detail-muted">Open this page to read module settings.</p></div>
+ </div>
  </section>
 <section id="view-system" class="view" aria-labelledby="system-title"><div class="heading"><h1 id="system-title">System &amp; diagnostics</h1><p>Real connection state, library scan information and the latest operation result.</p></div><div class="panel"><h2>System information</h2><div class="system-grid"><div class="system-field"><div class="eyebrow">ENVIRONMENT</div><b id="system-env">Checking</b><span id="system-explain">Checking runtime connection</span></div><div class="system-field"><div class="eyebrow">CATALOG GENERATION</div><b id="system-generation">—</b><span>Updates when library sources are rescanned</span></div><div class="system-field"><div class="eyebrow">DISCOVERED SOURCES</div><b id="system-sources">—</b><span>File candidates are not yet verified games</span></div><div class="system-field"><div class="eyebrow">RUNTIME COMPONENTS</div><b id="system-modules">—</b><span>Build-time components, live AMPR configuration</span></div></div></div><div class="panel"><h2>Home registration recovery (read-only)</h2><p>This check does not modify any installation. If a journal is pending, do not register another game until it has been reconciled.</p><button class="btn secondary" id="check-home-journal">Check Home journal and registry status</button><pre id="home-journal-result" class="message-box" style="white-space:pre-wrap;overflow-wrap:anywhere">Not checked.</pre></div><div class="panel"><h2>Latest operation</h2><div id="latest-operation" class="message-box" role="status" aria-live="polite">No operations yet.</div></div><div class="panel"><h2>Kraken runtime tools</h2><p>AMPR status, safe drive ejection, engine logs and controlled shutdown use the real Kraken v0.3.1 API.</p><div id="monkey-system-tools">Open this page to load diagnostics.</div></div><div class="panel"><h2>Read-only source protection</h2><p>Scans, previews and library metadata checks do not delete source PKGs, FF/PFSC files, game folders, installed games or saves. Any future PS5 Home operation must be bound to the selected Home entry.</p></div></section>
 <section id="view-about" class="view" aria-labelledby="about-title">
@@ -1149,5 +1179,92 @@ async function bnGameSettings(game){
 }
 
 
+// RC49_OVERRIDE_04D
+(()=>{
+ const defs=[['workers','Network connections',8],['timeout_sec','Timeout (seconds)',60],
+  ['reconnect','Reconnect'],['debug','Debug output'],['logging','Persistent logging']];
+ const versions=networkAmprChoices().filter(([key])=>key!=='auto');
+ const target=$('ov-target'),source=$('ov-source'),on=$('ov-on'),msg=$('ov-message');
+ let draft=null,base=null,locked=false,dirty=false;
+ const option=(s,value,title)=>{const o=node('option','',title);o.value=value;s.append(o);};
+ for(const s of [target,source]){
+  option(s,'shared','All versions');
+  for(const [key,title] of versions)option(s,key,title);
+ }
+ target.value='0.5.2';
+ function values(k){return k==='shared'?draft:(draft.versions[k]||{});}
+ function snapshot(k){
+  const copy={};
+  for(const [key] of defs)copy[key]=values(k)[key]??null;
+  return copy;
+ }
+ function changed(){dirty=true;msg.textContent='Unsaved changes';}
+ function draw(){
+  const v=target.value,grid=$('ov-grid');
+  grid.replaceChildren();on.checked=draft.enabled;$('ov-body').hidden=!on.checked;
+  if(!on.checked)return;
+  for(const [key,title,max] of defs){
+   const label=node('label',''),select=node('select',''),hint=node('small','detail-muted');
+   option(select,'','Default');
+   if(max){for(let i=1;i<=max;i++)option(select,String(i),String(i));}
+   else{option(select,'true','On');option(select,'false','Off');}
+   select.value=String(values(v)[key]??'');
+   const refresh=()=>{
+    const result=values(v)[key]??draft[key];
+    const fmt=x=>typeof x==='boolean'?(x?'On':'Off'):String(x);
+    hint.textContent=result==null?'Inherit · network default '+fmt(base[key]):'Override · '+fmt(result);
+   };
+   select.onchange=()=>{
+    if(v!=='shared'&&!draft.versions[v])draft.versions[v]={};
+    values(v)[key]=select.value===''?null:JSON.parse(select.value);
+    refresh();changed();
+   };
+   refresh();label.append(node('span','',title),select,hint);grid.append(label);
+  }
+  $('ov-build').textContent='RC49 build · 4 decode workers · 12 pipelines · '+(v==='shared'?'6–8':v==='0.5.0'?'6':'8')+' pread threads · thread budget 16 · spin 100 µs · 144.19 MiB pool';
+ }
+ function lock(b){
+  locked=b;
+  for(const e of $('ov-panel').querySelectorAll('button,select,input'))e.disabled=b||(!draft&&e.id!=='ov-reload');
+ }
+ async function sync(save){
+  if(locked)return;
+  lock(true);msg.textContent=save?'Saving…':'Loading…';
+  try{
+   const cfg=await bnReq('settings',save?{module_override:draft}:undefined);
+   if(typeof cfg?.module_override?.enabled!=='boolean')throw Error('Override API unavailable');
+   base=cfg;draft=JSON.parse(JSON.stringify(cfg.module_override));
+   if(!draft.versions)draft.versions={};
+   dirty=false;draw();
+   msg.textContent=save?'Saved. Close the game and refresh its Home mount to apply.':'';
+  }catch(e){msg.textContent=e.message;}finally{lock(false);}
+ }
+ function show(open){
+  $('ov-panel').hidden=!open;$('ov-inventory').hidden=open;
+  for(const [id,active] of [['ov-list',!open],['ov-open',open]]){
+   $(id).className=active?'btn':'btn secondary';$(id).setAttribute('aria-pressed',String(active));
+  }
+  if(open&&!draft)void sync(false);
+ }
+ $('ov-open').onclick=()=>show(true);$('ov-list').onclick=()=>show(false);
+ on.onchange=()=>{draft.enabled=on.checked;draw();changed();};
+ target.onchange=draw;
+ $('ov-reset').onclick=()=>{
+  for(const [key] of defs)delete values(target.value)[key];
+  draw();changed();
+ };
+ $('ov-copy').onclick=()=>{const copy=snapshot(source.value);
+  if(target.value==='shared')Object.assign(draft,copy);else draft.versions[target.value]=copy;
+  draw();changed();
+ };
+ $('ov-all').onclick=()=>{
+  if(!confirm('Replace all version overrides with the selected settings?'))return;
+  const copy=snapshot(target.value);
+  if(target.value!=='shared')for(const [key] of defs)copy[key]=copy[key]??draft[key]??null;
+  Object.assign(draft,copy);draft.versions={};target.value='shared';draw();changed();
+ };
+ $('ov-save').onclick=()=>sync(true);
+ $('ov-reload').onclick=()=>{if(!dirty||confirm('Discard unsaved overrides?'))void sync(false);};
+})();
 </script>
 </body></html>
