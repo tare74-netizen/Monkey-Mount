@@ -5,23 +5,31 @@ use std::{fs,io,io::Write,os::unix::fs::PermissionsExt,path::{Path,PathBuf}};
 use serde_json::{json,Value};
 use crate::{network,register,web::State};
 const ROOT:&str="/data/MonkeyNetwork";
+const SPRX_050: &[u8] = include_bytes!("../vendor/banana-ampr-network-050/libSceAmpr.sprx");
+const SPRX_054: &[u8] = include_bytes!("../vendor/banana-ampr-network-054/libSceAmpr.sprx");
 const SPRX_053:&[u8]=include_bytes!("../vendor/banana-ampr-network-053/libSceAmpr.sprx");
 const SPRX_052:&[u8]=include_bytes!("../vendor/banana-ampr-network/libSceAmpr.sprx");
 const SPRX_051:&[u8]=include_bytes!("../vendor/banana-ampr-network-051/libSceAmpr.sprx");
 
 fn runtime_version(profile:&Value)->&'static str{
     match profile["ampr"].as_str() {
+        Some("0.5.0") => "0.5.0",
         Some("0.5.1") => "0.5.1",
         Some("0.5.2") => "0.5.2",
-        _ => "0.5.3",
+        Some("0.5.3") => "0.5.3",
+        Some("0.5.4") => "0.5.4",
+        _ => "0.5.2",
     }
 }
 
 fn runtime_sprx(version:&str)->&'static [u8]{
     match version {
+        "0.5.0" => SPRX_050,
         "0.5.1" => SPRX_051,
         "0.5.2" => SPRX_052,
-        _ => SPRX_053,
+        "0.5.3" => SPRX_053,
+        "0.5.4" => SPRX_054,
+        _ => SPRX_052,
     }
 }
 
@@ -72,7 +80,51 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let peer=network::runtime_endpoint(cfg)?;
     let ip=peer.ip().octets();let prefix=network::string(cfg,"remote_root")?.as_bytes();
     if prefix.len()>4000{return Err(error("network path exceeds runtime limit"))}
-    let options=&cfg["options"];
+    
+    // RC49_MODULE_OVERRIDE
+    let global=network::load()?;
+
+    // RC49_VERSION_OVERRIDES
+    let mut effective_override=global["module_override"].clone();
+
+    if effective_override["enabled"]==true{
+        if let Some(selected)=global["module_override"]["versions"]
+            .get(version)
+        {
+            for k in [
+                "workers","timeout_sec",
+                "debug","logging","reconnect"
+            ]{
+                if !selected[k].is_null(){
+                    effective_override[k]=selected[k].clone();
+                }
+            }
+        }
+    }
+
+    let overrides=&effective_override;
+
+
+    let mut resolved_options=cfg["options"].clone();
+    let mut resolved_profile=cfg["profile"].clone();
+
+    if overrides["enabled"]==true{
+        for k in ["workers","timeout_sec"]{
+            if !overrides[k].is_null(){
+                resolved_options[k]=overrides[k].clone();
+            }
+        }
+
+        for k in ["reconnect","debug","logging"]{
+            if !overrides[k].is_null(){
+                resolved_profile[k]=overrides[k].clone();
+            }
+        }
+    }
+
+    let options=&resolved_options;
+    let profile=&resolved_profile;
+
     let timeout=network::num(options,"timeout_sec")?.clamp(1,60)as u8;
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;

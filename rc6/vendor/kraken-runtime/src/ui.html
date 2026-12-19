@@ -183,7 +183,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
     <div><b>Traditional virtual-drive concept</b><p>Monkey Mount began with Monkey Incorporate’s original idea of bringing the convenience of a virtual drive to a homebrew environment: recognising different content formats, reading data on demand and avoiding unnecessary full installation or extraction.</p></div>
     <div><b>Long-term objective</b><p>One Rust-managed engine, format-specific adapters, unified game management and an integrated graphical interface. Kraken is an important technological foundation, not the final destination.</p></div>
   </div></div>
-  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 · Network AMPR profile choices: 0.5.1 / 0.5.2 / 0.5.3 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC6.1 includes local AMPR 0.5.0–0.5.3 and network AMPR 0.5.1–0.5.3 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
+  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · Network AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC49 includes local AMPR 0.5.0–0.5.4 and network AMPR 0.5.0–0.5.4 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
     <div><b>Rust runtime</b><p>Kraken Mount 0.3.1 provides package parsing, indexed on-demand content access, AMPR, native folder mounting, Home registration and an embedded HTTP service. A small C entrypoint and platform components connect the Rust runtime to the PS5.</p></div>
     <div><b>Banana Drive</b><p>One HTML/CSS/JavaScript interface served by the native runtime, shared by PS5 and external web browsers. The interface is functional but remains unfinished; several planned features and format-specific solutions are missing. No separate ShadowMountPlus or LVD runtime is active.</p></div>
   </div></div>
@@ -432,8 +432,8 @@ async function fetchHomeForSelected(force=false){
 function homeEvidence(game){return monkeyHomeCache.get(game?.title_hint)?.data||null;}
 function formatStatus(game){const h=homeEvidence(game);const raw=game.evidence==='kraken_ready'?'Kraken ready':String(game.status||'pending')+(game.error?' · '+game.error:'');return h?.registered&&game.status!=='ready'?raw+' · Home metadata registered':raw;}
 
-function networkAmprChoices(){return [['auto','Auto (runtime default)'],['0.5.1','0.5.1 Network'],['0.5.2','0.5.2 Network'],['0.5.3','0.5.3 Network']];}
-function amprChoices(){return [['auto','Auto (folders: Off; PKG: On)'],['on','Enabled — Settings default'],['0.5.0','AMPR 0.5.0'],['0.5.1','AMPR 0.5.1'],['0.5.2','AMPR 0.5.2'],['0.5.3','AMPR 0.5.3'],['off','Disabled (folders only)']];}
+function networkAmprChoices(){return [['auto','Auto (0.5.2 Network)'],['0.5.0','0.5.0 Network'],['0.5.1','0.5.1 Network'],['0.5.2','0.5.2 Network'],['0.5.3','0.5.3 Network'],['0.5.4','0.5.4 Network']];}
+function amprChoices(){return [['auto','Auto (folders: Off; PKG: On)'],['on','Enabled — Settings default'],['0.5.0','AMPR 0.5.0'],['0.5.1','AMPR 0.5.1'],['0.5.2','AMPR 0.5.2'],['0.5.3','AMPR 0.5.3'],['0.5.4','AMPR 0.5.4'],['off','Disabled (folders only)']];}
 function quickAmprField(game){
  const field=node('div','setting-field');const label=node('label',null,'AMPR Runtime');label.htmlFor='quick-ampr';
  const select=node('select','native-select');select.id='quick-ampr';select.disabled=true;
@@ -860,7 +860,7 @@ async function monkeyRefreshStatus(){
 // MONKEY_OWNED_CACHE_V2: real Kraken settings, owner-only maintenance.
 const krakenFields=[
  ['add_emulators','DLC and PlayGo emulators','bool','Bundle only when the game needs them.'],
- ['ampr_version','Default AMPR runtime','ampr-version','Only selects the local version when AMPR is enabled. Explicit game choices win. Supports 0.5.0, 0.5.1, 0.5.2 and 0.5.3.'],
+ ['ampr_version','Default AMPR runtime','ampr-version','Only selects the local version when AMPR is enabled. Explicit game choices win. Supports 0.5.0, 0.5.1, 0.5.2, 0.5.3 and 0.5.4.'],
  ['ampr_auto_update','Check AMPR updates automatically','bool','Updates AUTO only. Pinned versions remain unchanged.'],
  ['backports','Enable backport detection','bool','Use sidecar backports for selected games.'],
  ['scan_interval_seconds','Scan interval (seconds)','num','1–3600 seconds.'],
@@ -875,7 +875,7 @@ function labeledInput(title,id,kind,desc,value){
  const field=node('div','setting-field');const lab=node('label',null,title);lab.htmlFor=id;
  const input=kind==='ampr-version'?node('select','native-select'):kind==='textarea'?node('textarea'):node('input');input.id=id;input.name=id;
  if(kind==='bool'){input.type='checkbox';input.checked=!!value;input.style.width='20px';input.style.height='20px';}
- else if(kind==='ampr-version'){for(const [v,t] of [['auto','AUTO — existing updater'],['0.5.0','AMPR 0.5.0'],['0.5.1','AMPR 0.5.1'],['0.5.2','AMPR 0.5.2'],['0.5.3','AMPR 0.5.3']]){const opt=node('option',null,t);opt.value=v;input.append(opt);}input.value=value||'auto';}
+ else if(kind==='ampr-version'){for(const [v,t] of [['auto','AUTO — existing updater'],['0.5.0','AMPR 0.5.0'],['0.5.1','AMPR 0.5.1'],['0.5.2','AMPR 0.5.2'],['0.5.3','AMPR 0.5.3'],['0.5.4','AMPR 0.5.4']]){const opt=node('option',null,t);opt.value=v;input.append(opt);}input.value=value||'auto';}
  else if(kind==='num'){input.type='number';input.min='0';input.step='1';input.value=String(value??0);}
  else {input.rows=kind==='textarea'?4:2;input.value=String(value||'');}
  input.style.background='#0c1626';input.style.color='#f2f5ff';input.style.border='1px solid #364868';input.style.borderRadius='10px';input.style.padding='10px';input.style.width=kind==='bool'?'20px':'100%';

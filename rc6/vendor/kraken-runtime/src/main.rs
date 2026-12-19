@@ -762,7 +762,7 @@ fn ampr_status() -> serde_json::Value {
         Ok((Installed::Missing, _)) => ("missing", None),
         Err(_) => ("error", None),
     };
-    serde_json::json!({"kind": kind, "version": version, "pinned_versions": ["0.5.0", "0.5.1", "0.5.2", "0.5.3"], "default_version": "0.5.3", "updating": AMPR_UPDATING.load(Ordering::SeqCst)})
+    serde_json::json!({"kind": kind, "version": version, "pinned_versions": ["0.5.0", "0.5.1", "0.5.2", "0.5.3", "0.5.4"], "default_version": "0.5.3", "updating": AMPR_UPDATING.load(Ordering::SeqCst)})
 }
 
 /// ampr files are loaded by every game's sandbox: 0777 like the caches. A libkernel.sprx there

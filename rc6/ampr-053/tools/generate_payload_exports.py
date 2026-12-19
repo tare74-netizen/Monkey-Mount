@@ -78,6 +78,9 @@ KERNEL_IMPORTS = {
     "send",
     "setsockopt",
     "socket",
+    "connect",
+    "getsockopt",
+    "poll",
 }
 
 METADATA_SYMBOLS = (

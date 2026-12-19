@@ -1596,6 +1596,8 @@ pub unsafe extern "C" fn module_stop(_args: usize, _argp: *const c_void) -> c_in
     if unsafe { ampr_pack_shutdown() } != 0 || unsafe { apr_reactor_shutdown() } != 0 {
         return -1;
     }
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    super::banana_network::shutdown();
     // shutdownCommandLog/shutdownDebugLog are no-ops returning 0.
     let rc = unsafe { hook::amprUninstallLibkernelHooks() };
     if rc == 0 {

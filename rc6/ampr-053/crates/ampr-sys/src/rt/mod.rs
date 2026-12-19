@@ -28,3 +28,6 @@ pub mod sys;
 mod thread_stack;
 pub(crate) mod thread_hooks;
 pub(crate) mod tune;
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) mod banana_network;

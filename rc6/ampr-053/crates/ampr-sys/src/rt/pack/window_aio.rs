@@ -118,6 +118,28 @@ pub(crate) unsafe fn prepare_exact_window_aio(
             set_error_out(error_out, SCE_KERNEL_ERROR_ENOMEM);
             return PipelineStep::Failed;
         }
+        // Network-only SPRX: use the same validated chunk range and existing
+        // worker continuation, not a fake file descriptor or native AIO.
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        if zstd_mode() {
+            let dst = core::slice::from_raw_parts_mut(pipeline.io_scratch, range.length as usize);
+            let started = stats::now();
+            if super::super::banana_network::read_zstd(range.pack_id, range.offset, dst).is_err() {
+                pipeline.io_range = PipelineIoRange::EMPTY;
+                set_error_out(error_out, SCE_KERNEL_ERROR_EIO);
+                return PipelineStep::Failed;
+            }
+            pipeline.io_window_offset = range.offset;
+            pipeline.io_window_size = range.length;
+            pipeline.io_window_pack_id = range.pack_id;
+            pipeline.io_window_valid = true;
+            pipeline.io_window_data = pipeline.io_scratch;
+            pipeline.io_range = PipelineIoRange::EMPTY;
+            stats::add(stats::Stat::PackDiskReads, 1);
+            stats::add(stats::Stat::PackDiskBytes, range.length as u64);
+            let _elapsed = stats::since(started);
+            return PipelineStep::Complete;
+        }
         pipeline.fd_wait_epoch = PACK_FD_PROGRESS_EPOCH.load(Ordering::Acquire);
         pipeline.fd_budget_wait_epoch = ampr_index_fd_open_budget_progress_generation();
         // The payload range comes back from the pin's own PACK_M section:

@@ -93,7 +93,7 @@ fn read_slot(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,out:&
             }
             c.reset()?;s.id=s.id.wrapping_add(1);
             if request(c,s.id,3,path,offset,out)?!=expected{return Err(Error::Invalid)}
-            if cfg.flags&1!=0{logf(cfg,format_args!("BNET OK volume={} offset={} bytes={}\n",volume,offset,out.len()));}Ok(())
+            Ok(())
         })();
         if r.is_ok(){return r}
         logf(cfg,format_args!("BNET FAIL volume={} offset={} bytes={} attempt={} error={:?} errno={}\n",volume,offset,out.len(),attempt+1,r,sys::errno()));
@@ -188,12 +188,12 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
         if fd<0{return Err(Error::Io)}
         super::fd_cache::ampr_index_fd_pack_note_open();
         s.fd=fd;s.root=root;s.volume=volume;s.stamp=stamp;
+        // RC49: identity check only when opening a source.
+        if file_stamp(s.fd)?!=s.stamp{return Err(Error::Invalid)}
         let mut header=[0u8;64];read_exact_at(fd,&mut header,0)?;
         ampr_format::zstd::volume_header(&header,index,v)?;
     }
-    if file_stamp(s.fd)?!=s.stamp{return Err(Error::Invalid)}
     read_exact_at(s.fd,out,offset)?;
-    if file_stamp(s.fd)?!=s.stamp{return Err(Error::Invalid)}
     Ok(())
 }
 fn score(cost:&core::sync::atomic::AtomicU64,busy:&AtomicU32)->u64 {
@@ -273,7 +273,6 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
             }
             if let Some(r)=try_local_read(plan.unwrap(),root,volume,offset,out,index){
                 if r.is_ok(){
-                    if cfg.flags&1!=0{logf(cfg,format_args!("BREP OK root={} volume={} offset={} bytes={}\n",root,volume,offset,out.len()));}
                     return r
                 }
             }

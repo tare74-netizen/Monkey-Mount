@@ -454,3 +454,5 @@ mod tests {
         assert!(index::Index::open(&b[..]).is_err());
     }
 }
+
+pub mod banana_wire;

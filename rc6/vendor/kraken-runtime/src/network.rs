@@ -20,7 +20,7 @@ pub(crate) fn progress_snapshot()->Value{PROGRESS.lock().unwrap().clone().unwrap
 fn err(s:impl Into<String>)->io::Error {io::Error::other(s.into())}
 pub(crate) fn now()->u64 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u64::MAX as u128) as u64}
 fn hash(s:&str)->u64{s.bytes().fold(0xcbf29ce484222325,|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3))}
-fn defaults()->Value {json!({"enabled":false,"host":"","port":18773,"root":"","scan_depth":5,"timeout_sec":10,"cache_limit_mib":1024,"debug":false,"logging":false,"notifications":true,"playgo":true,"workers":4,"ram_mib":128,"prefetch":true,"reconnect":true})}
+fn defaults()->Value {json!({"module_override":{"enabled":false},"enabled":false,"host":"","port":18773,"root":"","scan_depth":5,"timeout_sec":10,"cache_limit_mib":1024,"debug":false,"logging":false,"notifications":true,"playgo":true,"workers":4,"ram_mib":128,"prefetch":true,"reconnect":true})}
 fn safe_rel(s:&str)->bool {s.len()<=4096 && !s.is_empty() && s.split('/').all(|c| !c.is_empty() && c!="." && c!=".." && c.len()<=255 && !c.contains('\\') && !c.contains(':') && !c.chars().any(|x|x.is_control()))}
 pub(crate) fn local_dir(p:&Path)->io::Result<()> { // Reject symlinked descendants; /data is the trusted base.
     let mut cur=PathBuf::new();
@@ -28,11 +28,64 @@ pub(crate) fn local_dir(p:&Path)->io::Result<()> { // Reject symlinked descendan
 }
 fn write_new(p:&Path,v:&Value)->io::Result<()> {let mut f=fs::OpenOptions::new().write(true).create_new(true).open(p)?;f.write_all(v.to_string().as_bytes())?;f.sync_all()}
 pub(crate) fn atomic_json(p:&Path,v:&Value)->io::Result<()> {let dir=p.parent().ok_or_else(||err("no parent"))?;local_dir(dir)?;let tmp=dir.join(format!(".network-{}.tmp",now()));write_new(&tmp,v)?;if let Err(e)=fs::rename(&tmp,p){let _=fs::remove_file(&tmp);return Err(e)} Ok(())}
-pub(crate) fn load()->io::Result<Value>{let p=root().join("config/settings.json");match fs::symlink_metadata(&p){Ok(m) if m.is_file()&&!m.file_type().is_symlink()&&m.len()<65536=>{let mut v:Value=serde_json::from_slice(&fs::read(p)?).map_err(|e|err(e.to_string()))?;if v.get("notifications").is_none(){v["notifications"]=json!(true);}validate(&v)?;Ok(v)},Ok(_)=>Err(err("unsafe settings file")),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(defaults()),Err(e)=>Err(e)}}
+pub(crate) fn load()->io::Result<Value>{let p=root().join("config/settings.json");match fs::symlink_metadata(&p){Ok(m) if m.is_file()&&!m.file_type().is_symlink()&&m.len()<65536=>{let mut v:Value=serde_json::from_slice(&fs::read(p)?).map_err(|e|err(e.to_string()))?;if v.get("module_override").is_none(){v["module_override"]=json!({"enabled":false});}if v.get("notifications").is_none(){v["notifications"]=json!(true);}validate(&v)?;Ok(v)},Ok(_)=>Err(err("unsafe settings file")),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(defaults()),Err(e)=>Err(e)}}
 pub(crate) fn num(v:&Value,k:&str)->io::Result<u64>{v[k].as_u64().ok_or_else(||err(format!("invalid {k}")))}
 pub(crate) fn string<'a>(v:&'a Value,k:&str)->io::Result<&'a str>{v[k].as_str().ok_or_else(||err(format!("invalid {k}")))}
 pub(crate) fn flag(v:&Value,k:&str)->bool{v[k].as_bool()==Some(true)}
+
+// RC49_VERSION_OVERRIDES
+fn validate_version_overrides(value:&Value)->io::Result<()>{
+    let versions=value.as_object()
+        .ok_or_else(||err("invalid AMPR version settings"))?;
+
+    for(version,settings)in versions{
+        if !matches!(
+            version.as_str(),
+            "0.5.0"|"0.5.1"|"0.5.2"|"0.5.3"|"0.5.4"
+        ){
+            return Err(err("unsupported AMPR version"))
+        }
+
+        let fields=settings.as_object()
+            .ok_or_else(||err("invalid AMPR settings"))?;
+
+        for(k,x)in fields{
+            match k.as_str(){
+                "workers" if x.is_null()||
+                    x.as_u64().is_some_and(|v|(1..=8).contains(&v))=>{},
+                "timeout_sec" if x.is_null()||
+                    x.as_u64().is_some_and(|v|(1..=60).contains(&v))=>{},
+                "debug"|"logging"|"reconnect"
+                    if x.is_null()||x.is_boolean()=>{},
+                _=>return Err(err("invalid AMPR version override")),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate(v:&Value)->io::Result<()> {
+    if let Some(o)=v.get("module_override"){
+        let fields=o.as_object()
+            .ok_or_else(||err("invalid override"))?;
+        if !o["enabled"].is_boolean(){
+            return Err(err("invalid override switch"))
+        }
+        for(k,x)in fields{
+            match k.as_str(){
+                "enabled"=>{},
+                "workers" if x.is_null()||
+                    x.as_u64().is_some_and(|x|(1..=8).contains(&x))=>{},
+                "timeout_sec" if x.is_null()||
+                    x.as_u64().is_some_and(|x|(1..=60).contains(&x))=>{},
+                "debug"|"logging"|"reconnect"
+                    if x.is_null()||x.is_boolean()=>{},
+                "versions"=>validate_version_overrides(x)?,
+                _=>return Err(err("invalid override setting")),
+            }
+        }
+    }
+
     for k in ["enabled","debug","logging","notifications","playgo","prefetch","reconnect"]{if !v[k].is_boolean(){return Err(err(format!("invalid {k}")))}}
     for (k,min,max) in [("port",1,65535),("scan_depth",1,10),("timeout_sec",1,60),("cache_limit_mib",32,4096),("workers",1,8),("ram_mib",32,512)]{if !(min..=max).contains(&num(v,k)?){return Err(err(format!("out of range {k}")))}}
     let h=string(v,"host")?;if h.len()>253||!h.bytes().all(|c|c.is_ascii_alphanumeric()||b".-".contains(&c))||flag(v,"enabled")&&h.is_empty(){return Err(err("invalid server host"))}
@@ -90,7 +143,7 @@ fn profile_defaults(v:&Value)->Value{json!({"playgo":v["playgo"],"debug":v["debu
 fn normalized_profile(v:&Value,p:&Value)->io::Result<Value>{
     let mut out=profile_defaults(v);
     for k in ["playgo","debug","logging","reconnect","emulators_only","force_playgo"]{if let Some(x)=p.get(k){out[k]=json!(x.as_bool().ok_or_else(||err(format!("invalid game profile {k}")))?);}}
-    for (k,allowed) in [("ampr",&["auto","0.5.1","0.5.2","0.5.3"][..]),("fakelib",&["auto","full","off"][..]),("dlc",&["auto","on","off"][..])]{if let Some(x)=p.get(k){let s=x.as_str().ok_or_else(||err(format!("invalid game profile {k}")))?;if !allowed.contains(&s){return Err(err(format!("invalid game profile {k}")))}out[k]=json!(s);}}
+    for (k,allowed) in [("ampr",&["auto","0.5.0","0.5.1","0.5.2","0.5.3","0.5.4"][..]),("fakelib",&["auto","full","off"][..]),("dlc",&["auto","on","off"][..])]{if let Some(x)=p.get(k){let s=x.as_str().ok_or_else(||err(format!("invalid game profile {k}")))?;if !allowed.contains(&s){return Err(err(format!("invalid game profile {k}")))}out[k]=json!(s);}}
     Ok(out)
 }
 fn profile_for(v:&Value,d:&Path)->io::Result<Value>{match read_json_file(&d.join("profile.json"),65536){Ok(p)=>normalized_profile(v,&p),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(profile_defaults(v)),Err(e)=>Err(e)}}

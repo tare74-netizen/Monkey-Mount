@@ -55,7 +55,7 @@ const HELP: &[(&str, &str)] = &[
     ("scanpath", "replaces the default scan roots (/data/homebrew, /data/etaHEN/games, <drive>/homebrew, ...)"),
     ("add_emulators", "true = add the bundled DLC (dlc_emu) and PlayGo (pgo_stub) emulators to a game's fakelib when it needs them and ships none (a change only refreshes fakelib/)"),
     ("playgo_off", "title ids that get no bundled PlayGo stub (pgo_stub): not added, not upgraded; a libScePlayGo.sprx the game ships stays (a change only refreshes fakelib/)"),
-    ("ampr_version", "Default AMPR runtime: auto, 0.5.0, 0.5.1, 0.5.2 or 0.5.3; does not enable folder injection"),
+    ("ampr_version", "Default AMPR runtime: auto, 0.5.0, 0.5.1, 0.5.2, 0.5.3 or 0.5.4; does not enable folder injection"),
     ("ampr_auto_update", "true = once per start, download a newer ampr-emu-ng release from GitHub (a hand-placed libSceAmpr.sprx is kept)"),
     ("backports", "true = apply backports/<TID>* from the game's scan root, then the other roots, then /data/homebrew"),
     ("scan_interval_seconds", "scan loop period, 1..3600"),
@@ -101,8 +101,8 @@ fn set(s: &mut Settings, key: &str, v: &str) -> Result<(), String> {
             }
         }
         "playgo_off" => return Err(format!("expected a title id like PPSA01556, got {v:?}")),
-        "ampr_version" if matches!(v, "auto" | "0.5.0" | "0.5.1" | "0.5.2" | "0.5.3") => s.ampr_version = v.into(),
-        "ampr_version" => return Err("expected auto, 0.5.0, 0.5.1, 0.5.2 or 0.5.3".into()),
+        "ampr_version" if matches!(v, "auto" | "0.5.0" | "0.5.1" | "0.5.2" | "0.5.3" | "0.5.4") => s.ampr_version = v.into(),
+        "ampr_version" => return Err("expected auto, 0.5.0, 0.5.1, 0.5.2, 0.5.3 or 0.5.4".into()),
         "ampr_auto_update" => s.ampr_auto_update = flag(v)?,
         // Removed setting (the game's fakelib is always used in full): ignored, dropped on the next save.
         "game_fakelib" => {}
@@ -382,7 +382,7 @@ mod v33_ampr_defaults_tests {
     use super::*;
     #[test]
     fn ampr_default_roundtrip_and_validation() {
-        for version in ["auto", "0.5.0", "0.5.1", "0.5.2", "0.5.3"] {
+        for version in ["auto", "0.5.0", "0.5.1", "0.5.2", "0.5.3", "0.5.4"] {
             let settings = from_json(&json!({"ampr_version": version})).unwrap();
             assert_eq!(settings.ampr_version, version);
             assert_eq!(parse(&render(&settings)).ampr_version, version);
