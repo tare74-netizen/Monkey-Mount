@@ -93,7 +93,7 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
         {
             for k in [
                 "workers","timeout_sec",
-                "debug","logging","reconnect"
+                "debug","logging","reconnect","balance"
             ]{
                 if !selected[k].is_null(){
                     effective_override[k]=selected[k].clone();
@@ -128,6 +128,14 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let timeout=network::num(options,"timeout_sec")?.clamp(1,60)as u8;
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
+    // The low three bits still carry debug, logging and reconnect.
+    let mode:u8=if overrides["enabled"]==true {
+        match overrides["balance"].as_str(){
+            None|Some("adaptive")=>0, Some("local")=>1, Some("network")=>2, Some("off")=>3,
+            _=>return Err(error("invalid load balancing mode")),
+        }
+    }else{0};
+    let flags=flags|(mode<<3);
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
     // Same fakelib preference as Kraken: fakelib2 is exclusive when present.
