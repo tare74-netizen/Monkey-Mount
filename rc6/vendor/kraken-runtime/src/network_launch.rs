@@ -116,6 +116,20 @@ pub(crate) fn read_modes(state:&State,body:&[u8])->io::Result<Value>{
     Ok(single)
 }
 
+// DMAP0001: magic, archive id, LE chunk count, then one bit per global
+// Forge chunk (LSB first). Set = network, clear = local. Ignore padding.
+fn fixed_map(id: &[u8], chunks: u64) -> io::Result<Vec<u8>> {
+    if id.len()!=16 || chunks==0 || chunks>8*1024*1024 {
+        return Err(error("Invalid Fixed map geometry"));
+    }
+    let mut map=Vec::with_capacity(32+(chunks as usize).div_ceil(8));
+    map.extend_from_slice(b"DMAP0001");
+    map.extend_from_slice(id);
+    map.extend_from_slice(&chunks.to_le_bytes());
+    map.resize(32+(chunks as usize).div_ceil(8),0x55);
+    Ok(map)
+}
+
 fn prepare_runtime(mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
@@ -178,14 +192,18 @@ fn prepare_runtime(mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Va
         if replicas.get(12..14)!=Some(&[1u8,0][..]) {
             return Err(error("Dual requires a verified matching USB archive"));
         }
-        // Periodic source map indexed by the start of each 1 MiB read region.
-        if mode==1 {replicas[14..16].copy_from_slice(&[2,0]);} // LAN, USB
+        if mode==1 {
+            let chunks=network::num(&cfg["archive"],"chunks")?;
+            let map=fixed_map(&replicas[16..32],chunks)?;
+            atomic_bytes(&app0.join("dual.map"),&map,0o644)?;
+            replicas[14..16].copy_from_slice(&[3,0]);
+        }
         else {replicas[14..16].copy_from_slice(&[1,1]);} // shared queue
     }
     atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
     let flags=flags|if dual {0} else {2<<3};
-    // Reserved byte 17 selects the map format. Older modules reject Dual.
-    let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,mode]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
+    // Reserved byte 17 selects the map format. 3 rejects old 1 MiB Fixed readers.
+    let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,if mode==1 {3} else {mode}]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
     // Same fakelib preference as Kraken: fakelib2 is exclusive when present.
     // Short independent overlay path avoids FreeBSD11 statfs f_mntfromname truncation.

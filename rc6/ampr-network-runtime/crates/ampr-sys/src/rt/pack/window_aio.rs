@@ -102,6 +102,7 @@ pub(crate) unsafe fn ensure_pipeline_io_scratch(pipeline: &mut ReadPipelineConte
 pub(crate) unsafe fn prepare_exact_window_aio(
     range: &PipelineIoRange,
     pipeline: &mut ReadPipelineContext,
+    _fixed: Option<u8>,
     error_out: *mut c_int,
 ) -> PipelineStep {
     unsafe {
@@ -130,6 +131,7 @@ pub(crate) unsafe fn prepare_exact_window_aio(
                 range.pack_id,
                 range.offset,
                 range.length as usize,
+                _fixed,
             ) {
                 Ok(route) => route,
                 Err(_) => {

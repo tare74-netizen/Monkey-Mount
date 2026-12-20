@@ -505,7 +505,7 @@ pub(crate) unsafe fn advance_virtual_read_aio(
 
             if !pipeline_window_contains(pipeline, &chunk) {
                 if let Some(step) = prepare_exact_task_window(
-                    state, pipeline, file_ptr, offset, length, &chunk, error_out,
+                    state, pipeline, file_ptr, offset, length, &chunk, task.chunk_index, error_out,
                 ) {
                     return step;
                 }
@@ -685,6 +685,7 @@ unsafe fn prepare_exact_task_window(
     logical_offset: u64,
     logical_length: u64,
     chunk: &AmprPackChunkView,
+    global_chunk: u32,
     error_out: *mut c_int,
 ) -> Option<PipelineStep> {
     unsafe {
@@ -698,7 +699,10 @@ unsafe fn prepare_exact_task_window(
         // ends the run too; the main loop fails it in its turn, not this
         // chunk.
         let chunk_count = pack_chunk_count(state);
+        // Adjacent global chunks alternate sources in Fixed. Other modes keep coalescing.
+        let fixed = if zstd_mode() { zstd::fixed_source(global_chunk) } else { None };
         let next = (pipeline.task_index + 1..pipeline.task_count)
+            .take(if fixed.is_some() { 0 } else { usize::MAX })
             .map_while(|task_index| {
                 let mut task = AmprPackBlockReadTask::default();
                 (ampr_pack_core_make_task(
@@ -729,7 +733,7 @@ unsafe fn prepare_exact_task_window(
             pack_id: chunk.pack_id,
         };
         let mut prepare_error = 0;
-        let prepared = prepare_exact_window_aio(&range, pipeline, &mut prepare_error);
+        let prepared = prepare_exact_window_aio(&range, pipeline, fixed, &mut prepare_error);
         if matches!(
             prepared,
             PipelineStep::YieldIo | PipelineStep::YieldCache | PipelineStep::YieldFd

@@ -36,7 +36,7 @@ fn config()->Result<&'static Config>{
             if !(ip[0]==10 || ip[0]==172&&(16..=31).contains(&ip[1]) || ip[0]==192&&ip[1]==168 || ip[0]==169&&ip[1]==254){return Err(Error::Invalid)}
             let port=u16::from_be_bytes([h[12],h[13]]);let timeout=h[14];let flags=h[15];let workers=h[16] as usize;
             let root_len=u16::from_be_bytes([h[18],h[19]]) as usize;
-            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||h[17]>2{return Err(Error::Invalid)}
+            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||!matches!(h[17],0|2|3){return Err(Error::Invalid)}
             let mut cfg=Config{ip,port,timeout,flags,mode:h[17],workers,root_len,root:[0;MAX_ROOT]};
             read_exact_at(fd,&mut cfg.root[..root_len],20)?;
             if root_len!=0&&!banana_wire::valid_path(&cfg.root[..root_len]){return Err(Error::Invalid)}
@@ -108,9 +108,26 @@ fn read_slot(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,out:&
 const REPLICA_ROOT_BYTES:usize=1024;
 const REPLICA_STAMP_BYTES:usize=56;
 const REPLICA_MAX_ROOTS:usize=16;
-// Two entries repeat across each volume. Keep each I/O window intact.
-fn mapped_source(map: [u8; 2], offset: u64) -> u8 {
-    map[((offset >> 20) & 1) as usize]
+pub(crate) fn fixed_enabled() -> bool {
+    config().is_ok_and(|cfg| cfg.mode==3)
+}
+
+// Read once before the validated index is published. No map I/O during play.
+pub(crate) fn load_fixed_map(index:&super::pack::zstd::ZstdIndex, bits:&mut [u8])->Result<()> {
+    let fd=unsafe{sys::real_posix_open(c"/app0/dual.map".as_ptr(),0,0)};
+    if fd<0 {return Err(Error::Io)}
+    let result=(||->Result<()>{
+        let mut h=[0u8;32];
+        read_exact_at(fd,&mut h,0)?;
+        if &h[..8]!=b"DMAP0001" || h[8..24]!=index.archive_id()[..]
+            || h[24..32]!=u64::from(index.chunk_count()).to_le_bytes()
+            || file_stamp(fd)?[0]!=32+bits.len() as u64 {return Err(Error::Invalid)}
+        read_exact_at(fd,bits,32)?;
+        if bits.iter().any(|&b|b!=0x55) {return Err(Error::Invalid)}
+        Ok(())
+    })();
+    unsafe{sys::real_physical_close(fd);}
+    result
 }
 struct ReplicaPlan { map:[u8;2], fd:c_int, roots:usize, volumes:u32, stride:u64 }
 static PLAN_INIT:Once=Once::new();
@@ -150,7 +167,7 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
         if fd<0{return}
         let parsed=(||->Result<ReplicaPlan>{
             let mut h=[0u8;32];read_exact_at(fd,&mut h,0)?;
-            if &h[..8]!=b"BREP0001"||(h[14..16]!=[2,0] && h[14..16]!=[1,1])||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
+            if &h[..8]!=b"BREP0001"||(h[14..16]!=[3,0] && h[14..16]!=[1,1])||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
             let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
             let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
             if volumes!=index.volume_count()||volumes==0||volumes>4096||roots!=1{return Err(Error::Invalid)}
@@ -248,8 +265,8 @@ pub(crate) struct Route {
     /// 2 lane only (reactor `queue_pack_pread_src`).
     pub src:u8,
 }
-/// Fixed assigns by window start. Dynamic lets both readers claim the task.
-pub(crate) fn route_read(volume:u16,offset:u64,len:usize)->Result<Route> {
+/// Fixed uses the global Forge chunk number. Dynamic lets both readers claim the task.
+pub(crate) fn route_read(volume:u16,offset:u64,len:usize,fixed:Option<u8>)->Result<Route> {
     let cfg=config()?;let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
     if offset.checked_add(len as u64).is_none_or(|end|end>index.volume_size(u32::from(volume)).unwrap_or(0)){return Err(Error::OutOfRange)}
     if cfg.mode!=0 {
@@ -263,8 +280,8 @@ pub(crate) fn route_read(volume:u16,offset:u64,len:usize)->Result<Route> {
                 None=>Err(Error::Io),
             };
         }
-        if plan.map!=[2,0] {return Err(Error::Invalid)}
-        if mapped_source(plan.map,offset)==0 {
+        if plan.map!=[3,0] || !matches!(fixed,Some(0|2)) {return Err(Error::Invalid)}
+        if fixed==Some(0) {
             let (fd,pin)=pin_replica(volume,index).ok_or(Error::Io)?;
             return Ok(Route{fd,pin,src:0});
         }
