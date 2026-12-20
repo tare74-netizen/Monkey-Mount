@@ -886,10 +886,8 @@ unsafe fn submit_pipeline_io_locked(
         // The pool thread calls complete_pack_pread, which takes PACK_M, so
         // it cannot run before this block ends: marking the read submitted
         // here stands for the reactor's Submitted event.
-        // A BNP2 read (net_src != 0) is a task in the same table: a pool thread
-        // reads it from the replica fd, a BNP2 lane from the network, whichever
-        // is free first; with no fd (net_src 2) only a lane.
-        if p.net_src != 0 || crate::rt::tune::pread() {
+        // Keep both fixed routes in the pread table, even with native local AIO.
+        if p.net_src != 0 || p.replica_pin != 0 || crate::rt::tune::pread() {
             match reactor::pread_pool_queue_pack_src(
                 &*(&p.native_request as *const SceKernelAioRWRequest).cast(),
                 aio_priority,

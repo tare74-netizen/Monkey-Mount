@@ -74,7 +74,7 @@ fn copy_libs(src:&Path,dst:&Path,filter_full:bool,from_fakelib2:bool)->io::Resul
         if ty.is_dir(){copy_libs(&p,&out,filter_full,from_fakelib2)?;}else if ty.is_file(){let name=e.file_name();let name=name.to_string_lossy();if name.eq_ignore_ascii_case("libSceAmpr.sprx")||(filter_full&&(name.eq_ignore_ascii_case("libkernel.sprx")||(!from_fakelib2&&name.eq_ignore_ascii_case("libSceSaveData.native.sprx")))){continue}let b=fs::read(&p)?;atomic_bytes(&out,&b,0o777)?;}
     }Ok(())
 }
-fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
+fn prepare_runtime(state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
@@ -129,14 +129,20 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
     // The low three bits still carry debug, logging and reconnect.
-    let mode:u8=if overrides["enabled"]==true {
-        match overrides["balance"].as_str(){
-            None|Some("adaptive")=>0, Some("local")=>1, Some("network")=>2, Some("off")=>3,
-            _=>return Err(error("invalid load balancing mode")),
+    // Resolve once during staging, including per-version overrides.
+    let dual=overrides["enabled"]==true && overrides["balance"].as_str()==Some("dual");
+    let mut replicas=network::prepare_local_replicas(cfg,app0,if dual { candidates } else { &[] },||state.mutation_hold())?;
+    if dual {
+        if replicas.get(12..14)!=Some(&[1u8,0][..]) {
+            return Err(error("Dual requires a verified matching USB archive"));
         }
-    }else{0};
-    let flags=flags|(mode<<3);
-    let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
+        // Periodic source map indexed by the start of each 1 MiB read region.
+        replicas[14..16].copy_from_slice(&[2,0]); // BNP2 lane, USB pool
+    }
+    atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
+    let flags=flags|if dual {0} else {2<<3};
+    // Reserved byte 17 selects the map format. Older modules reject Dual.
+    let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,u8::from(dual)]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
     // Same fakelib preference as Kraken: fakelib2 is exclusive when present.
     // Short independent overlay path avoids FreeBSD11 statfs f_mntfromname truncation.
@@ -218,9 +224,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     let candidates:Vec<PathBuf>=state.games.lock().unwrap().iter()
         .filter(|g|g.src.title_id==tid&&g.src.kind==crate::scan::Kind::Folder(crate::scan::Packing::Zstd))
         .map(|g|g.src.path.clone()).collect();
-    let replicas=network::prepare_local_replicas(&cfg,&app0,&candidates,||state.mutation_hold())?;
-    atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
-    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(&app0,&cfg,tid)?;
+    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,&candidates,&app0,&cfg,tid)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
     let mut owner=json!({"schema":1,"status":"install_pending","title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
     owner_path(tid,&owner)?;

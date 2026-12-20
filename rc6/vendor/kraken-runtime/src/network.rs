@@ -51,7 +51,7 @@ fn validate_version_overrides(value:&Value)->io::Result<()>{
 
         for(k,x)in fields{
             match k.as_str(){
-                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"))=>{},
+                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"|"dual"))=>{},
                 "workers" if x.is_null()||
                     x.as_u64().is_some_and(|v|(1..=8).contains(&v))=>{},
                 "timeout_sec" if x.is_null()||
@@ -75,7 +75,7 @@ fn validate(v:&Value)->io::Result<()> {
         for(k,x)in fields{
             match k.as_str(){
                 "enabled"=>{},
-                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"))=>{},
+                "balance" if x.is_null()||matches!(x.as_str(),Some("adaptive"|"local"|"network"|"off"|"dual"))=>{},
                 "workers" if x.is_null()||
                     x.as_u64().is_some_and(|x|(1..=8).contains(&x))=>{},
                 "timeout_sec" if x.is_null()||
@@ -325,8 +325,11 @@ pub(crate) fn prepare_local_replicas(cfg:&Value,app0:&Path,candidates:&[PathBuf]
     let mut admitted=Vec::new();let mut proofs=Vec::new();let mut seen=BTreeSet::new();
     for candidate in candidates{
         if blocked(){return Err(err("engine hold during replica verification"))}
-        if admitted.len()==REPLICA_MAX_ROOTS{break}
+        if !admitted.is_empty(){break}
         let Ok(root)=fs::canonicalize(candidate)else{continue};
+        // Only a directly mounted USB device is eligible, never internal SSD.
+        let usb=(0..=7).any(|i|root.starts_with(PathBuf::from(format!("/mnt/usb{i}"))));
+        if !usb {continue}
         if root!=*candidate||!seen.insert(root.clone()){continue}
         let Some(root_text)=root.to_str().filter(|s|s.starts_with('/')&&s.len()<=960)else{continue};
         if root==app0{continue}

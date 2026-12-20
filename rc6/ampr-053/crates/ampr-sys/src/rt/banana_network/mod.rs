@@ -8,7 +8,7 @@ use ampr_format::{banana_wire::{self,request}, Error,Result};
 use core::{ffi::c_int,sync::atomic::{AtomicU32,Ordering}};
 use super::{sync::{Mutex,Once,SyncCell},sys};
 const MAX_ROOT:usize=4000;
-struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
+struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,dual:bool,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
 static INIT:Once=Once::new();
 static CONFIG:SyncCell<Option<Config>>=SyncCell::new(None);
 // Each slot owns one persistent connection. No lock is held across an unrelated
@@ -36,8 +36,8 @@ fn config()->Result<&'static Config>{
             if !(ip[0]==10 || ip[0]==172&&(16..=31).contains(&ip[1]) || ip[0]==192&&ip[1]==168 || ip[0]==169&&ip[1]==254){return Err(Error::Invalid)}
             let port=u16::from_be_bytes([h[12],h[13]]);let timeout=h[14];let flags=h[15];let workers=h[16] as usize;
             let root_len=u16::from_be_bytes([h[18],h[19]]) as usize;
-            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||h[17]!=0{return Err(Error::Invalid)}
-            let mut cfg=Config{ip,port,timeout,flags,workers,root_len,root:[0;MAX_ROOT]};
+            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||h[17]>1{return Err(Error::Invalid)}
+            let mut cfg=Config{ip,port,timeout,flags,dual:h[17]==1,workers,root_len,root:[0;MAX_ROOT]};
             read_exact_at(fd,&mut cfg.root[..root_len],20)?;
             if root_len!=0&&!banana_wire::valid_path(&cfg.root[..root_len]){return Err(Error::Invalid)}
             Ok(cfg)
@@ -108,7 +108,11 @@ fn read_slot(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,out:&
 const REPLICA_ROOT_BYTES:usize=1024;
 const REPLICA_STAMP_BYTES:usize=56;
 const REPLICA_MAX_ROOTS:usize=16;
-struct ReplicaPlan { fd:c_int, roots:usize, volumes:u32, stride:u64 }
+// Two entries repeat across each volume. Keep each I/O window intact.
+fn mapped_source(map: [u8; 2], offset: u64) -> u8 {
+    map[((offset >> 20) & 1) as usize]
+}
+struct ReplicaPlan { map:[u8;2], fd:c_int, roots:usize, volumes:u32, stride:u64 }
 static PLAN_INIT:Once=Once::new();
 static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
 static LOCAL_FAILED:AtomicU32=AtomicU32::new(0);
@@ -146,13 +150,13 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
         if fd<0{return}
         let parsed=(||->Result<ReplicaPlan>{
             let mut h=[0u8;32];read_exact_at(fd,&mut h,0)?;
-            if &h[..8]!=b"BREP0001"||h[14..16]!=[0;2]||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
+            if &h[..8]!=b"BREP0001"||h[14..16]!=[2,0]||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
             let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
             let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
-            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots==0||roots>REPLICA_MAX_ROOTS{return Err(Error::Invalid)}
+            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots!=1{return Err(Error::Invalid)}
             let stride=(2+REPLICA_ROOT_BYTES)as u64+u64::from(volumes)*REPLICA_STAMP_BYTES as u64;
             if file_stamp(fd)?[0]!=32+stride*roots as u64{return Err(Error::Invalid)}
-            Ok(ReplicaPlan{fd,roots,volumes,stride})
+            Ok(ReplicaPlan{map:[h[14],h[15]],fd,roots,volumes,stride})
         })();
         match parsed{
             Ok(p)=>unsafe{*PLAN.get()=Some(p)},
@@ -198,8 +202,8 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
 /// A verified replica opened for the pread pool: its fd stays open while pinned.
 fn pin_replica(volume:u16,index:&super::pack::zstd::ZstdIndex)->Option<(c_int,u8)>{
     let plan=local_plan(index)?;
-    let failed=LOCAL_FAILED.load(Ordering::Acquire);
-    let root=(0..plan.roots).filter(|&i|failed&(1u32<<i)==0).min_by_key(|&i|ROOT_PINS[i].load(Ordering::Relaxed))?;
+    if LOCAL_FAILED.load(Ordering::Acquire)&1!=0 {return None}
+    let root=0usize;
     let key=1+(root as u32)*4096+u32::from(volume);
     for (n,slot) in LOCAL_SLOTS.iter().enumerate(){
         if slot.key.load(Ordering::Relaxed)!=key{continue}
@@ -244,21 +248,19 @@ pub(crate) struct Route {
     /// 2 lane only (reactor `queue_pack_pread_src`).
     pub src:u8,
 }
-/// Source of a window read, decided without waiting and without any cost
-/// estimate. BNET bits 3-4: 0 every available source shares the request queue,
-/// 1 a local replica when one can be opened (else the network), 2-3 the
-/// network only. No lane thread (thread budget) means no network source, never
-/// a synchronous network read.
+/// Resolve a prepared route by window start. No shared-source race.
 pub(crate) fn route_read(volume:u16,offset:u64,len:usize)->Result<Route> {
     let cfg=config()?;let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
     if offset.checked_add(len as u64).is_none_or(|end|end>index.volume_size(u32::from(volume)).unwrap_or(0)){return Err(Error::OutOfRange)}
-    let mode=(cfg.flags>>3)&3;
-    let net=lanes::ensure_started(cfg.workers);
-    match if mode<2{pin_replica(volume,index)}else{None}{
-        Some((fd,pin))=>Ok(Route{fd,pin,src:if net&&mode==0{1}else{0}}),
-        None if net=>Ok(Route{fd:-1,pin:0,src:2}),
-        None=>Err(Error::Io),
+    if cfg.dual {
+        let plan=local_plan(index).ok_or(Error::Invalid)?;
+        if mapped_source(plan.map,offset)==0 {
+            let (fd,pin)=pin_replica(volume,index).ok_or(Error::Io)?;
+            return Ok(Route{fd,pin,src:0});
+        }
     }
+    if !lanes::ensure_started(cfg.workers){return Err(Error::Io)}
+    Ok(Route{fd:-1,pin:0,src:2})
 }
 
 // Called only after the upstream pack and reactor workers have stopped.

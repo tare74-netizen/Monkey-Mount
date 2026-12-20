@@ -1181,8 +1181,8 @@ async function bnGameSettings(game){
 
 // RC49_OVERRIDE_04D
 (()=>{
- const policies={adaptive:'Dynamic',local:'Local first',network:'Network first',off:'Off · network only'};
- const defs=[['balance','Load balancing'],['workers','Network connections',8],['timeout_sec','Timeout (seconds)',60],
+ const policies={network:'Single · LAN',dual:'Dual · USB + LAN'};
+ const defs=[['balance','Read mode'],['workers','Network connections',8],['timeout_sec','Timeout (seconds)',60],
   ['reconnect','Reconnect'],['debug','Debug output'],['logging','Persistent logging']];
  const versions=networkAmprChoices().filter(([key])=>key!=='auto');
  const target=$('ov-target'),source=$('ov-source'),on=$('ov-on'),msg=$('ov-message');
@@ -1210,17 +1210,14 @@ async function bnGameSettings(game){
    if(key==='balance'){for(const [id,title] of Object.entries(policies))option(select,id,title);}
    else if(max){for(let i=1;i<=max;i++)option(select,String(i),String(i));}
    else{option(select,'true','On');option(select,'false','Off');}
-   select.value=String(values(v)[key]??'');
+   select.value=key==='balance' && values(v)[key]!=null && values(v)[key]!=='dual'?'network':String(values(v)[key]??'');
    const refresh=()=>{
     const result=values(v)[key]??draft[key];
     if(key==='balance'){
-     const effective=result??'adaptive';
-     hint.textContent=(result==null?'Default · ':'')+policies[effective]+' — '+({
-      adaptive:'Compare response times and pending reads.',
-      local:'Try USB or SSD first, then LAN.',
-      network:'Try LAN first, then USB or SSD.',
-      off:'Use LAN only. No local fallback.'
-     })[effective];return;
+     const effective=result==='dual'?'dual':'network';
+     hint.textContent=(result==null?'Default · ':'')+policies[effective]+(effective==='dual'
+       ?' — Requires matching USB copy. Alternate 1 MiB regions. Re-stage after changes.'
+       :' — LAN only. Re-stage after changes.');return;
     }
     const fmt=x=>typeof x==='boolean'?(x?'On':'Off'):String(x);
     hint.textContent=result==null?'Inherit · network default '+fmt(base[key]):'Override · '+fmt(result);
