@@ -2,10 +2,11 @@
 //! successful zero-filled data; only verified immutable local replicas may assist. The ordinary AMPR
 //! binaries are not modified. Runs in AMPR's existing pack worker, outside PACK_M.
 mod conn;
+mod lanes;
 use conn::Conn;
 use ampr_format::{banana_wire::{self,request}, Error,Result};
 use core::{ffi::c_int,sync::atomic::{AtomicU32,Ordering}};
-use super::{sync::{Mutex,Once,SyncCell,spin_pause_or_yield},sys};
+use super::{sync::{Mutex,Once,SyncCell},sys};
 const MAX_ROOT:usize=4000;
 struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
 static INIT:Once=Once::new();
@@ -111,10 +112,8 @@ struct ReplicaPlan { fd:c_int, roots:usize, volumes:u32, stride:u64 }
 static PLAN_INIT:Once=Once::new();
 static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
 static LOCAL_FAILED:AtomicU32=AtomicU32::new(0);
-static LOCAL_BUSY:[AtomicU32;REPLICA_MAX_ROOTS]=[const{AtomicU32::new(0)};REPLICA_MAX_ROOTS];
-static LOCAL_COST:[core::sync::atomic::AtomicU64;REPLICA_MAX_ROOTS]=[const{core::sync::atomic::AtomicU64::new(0)};REPLICA_MAX_ROOTS];
-static NETWORK_BUSY:AtomicU32=AtomicU32::new(0);
-static NETWORK_COST:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new(0);
+// Reads pinned on each replica root: the root with fewest is used next.
+static ROOT_PINS:[AtomicU32;REPLICA_MAX_ROOTS]=[const{AtomicU32::new(0)};REPLICA_MAX_ROOTS];
 struct LocalState {fd:c_int,root:usize,volume:u16,stamp:[u64;7]}
 impl LocalState {
     const fn new()->Self{Self{fd:-1,root:usize::MAX,volume:u16::MAX,stamp:[0;7]}}
@@ -126,9 +125,9 @@ impl LocalState {
         *self=Self::new();
     }
 }
-struct LocalSlot {lock:Mutex,state:SyncCell<LocalState>,key:AtomicU32}
+struct LocalSlot {lock:Mutex,state:SyncCell<LocalState>,key:AtomicU32,pins:AtomicU32}
 impl LocalSlot {
-    const fn new()->Self{Self{lock:Mutex::new(),state:SyncCell::new(LocalState::new()),key:AtomicU32::new(0)}}
+    const fn new()->Self{Self{lock:Mutex::new(),state:SyncCell::new(LocalState::new()),key:AtomicU32::new(0),pins:AtomicU32::new(0)}}
 }
 // Existing pack workers are the only callers. These are reusable read-only
 // descriptors, not extra worker threads or data buffers.
@@ -196,109 +195,75 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
     read_exact_at(s.fd,out,offset)?;
     Ok(())
 }
-fn score(cost:&core::sync::atomic::AtomicU64,busy:&AtomicU32)->u64 {
-    let n=busy.load(Ordering::Relaxed)as u64;
-    let c=cost.load(Ordering::Relaxed);
-    // Probe each idle, unmeasured source once; then prefer lowest estimated
-    // outstanding service time. No fixed source share or rate cap.
-    if c==0{if n==0{1}else{u64::MAX}}else{c.saturating_mul(n+1)}
-}
-fn record_cost(cost:&core::sync::atomic::AtomicU64,started:u64,bytes:usize){
-    let elapsed=sys::monotonic_ns().saturating_sub(started);
-    if started==0||elapsed==0{return}
-    let sample=(elapsed/((bytes as u64).saturating_add(1023)/1024).max(1)).max(1);
-    let _=cost.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|old|Some(if old==0{sample}else{old.saturating_mul(7).saturating_add(sample)/8}));
-}
-fn best_local(plan:&ReplicaPlan,skip:u32)->Option<(usize,u64)>{
-    let failed=LOCAL_FAILED.load(Ordering::Acquire)|skip;
-    (0..plan.roots).filter(|&i|failed&(1u32<<i)==0)
-        .map(|i|(i,score(&LOCAL_COST[i],&LOCAL_BUSY[i]))).min_by_key(|&(_,s)|s)
-}
-fn try_local_read(adaptive:bool,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
-    if LOCAL_FAILED.load(Ordering::Acquire)&(1u32<<root)!=0{return Some(Err(Error::Io))}
+/// A verified replica opened for the pread pool: its fd stays open while pinned.
+fn pin_replica(volume:u16,index:&super::pack::zstd::ZstdIndex)->Option<(c_int,u8)>{
+    let plan=local_plan(index)?;
+    let failed=LOCAL_FAILED.load(Ordering::Acquire);
+    let root=(0..plan.roots).filter(|&i|failed&(1u32<<i)==0).min_by_key(|&i|ROOT_PINS[i].load(Ordering::Relaxed))?;
     let key=1+(root as u32)*4096+u32::from(volume);
-    for pass in 0..2{
-        for slot in &LOCAL_SLOTS{
-            if pass==0&&slot.key.load(Ordering::Relaxed)!=key{continue}
-            if let Some(_g)=slot.lock.try_lock(){
-                if LOCAL_FAILED.load(Ordering::Acquire)&(1u32<<root)!=0{return Some(Err(Error::Io))}
-                LOCAL_BUSY[root].fetch_add(1,Ordering::Relaxed);
-                let started=if adaptive {sys::monotonic_ns()}else{0};
-                let state=unsafe{&mut*slot.state.get()};
-                let r=local_read(state,plan,root,volume,offset,out,index);
-                if r.is_ok(){slot.key.store(key,Ordering::Relaxed);if adaptive{record_cost(&LOCAL_COST[root],started,out.len());}}
-                else{state.close();slot.key.store(0,Ordering::Relaxed);LOCAL_FAILED.fetch_or(1u32<<root,Ordering::AcqRel);}
-                LOCAL_BUSY[root].fetch_sub(1,Ordering::Relaxed);
-                return Some(r)
+    for (n,slot) in LOCAL_SLOTS.iter().enumerate(){
+        if slot.key.load(Ordering::Relaxed)!=key{continue}
+        if let Some(_g)=slot.lock.try_lock(){
+            let st=unsafe{&*slot.state.get()};
+            if slot.key.load(Ordering::Relaxed)==key&&st.fd>=0{
+                slot.pins.fetch_add(1,Ordering::AcqRel);ROOT_PINS[root].fetch_add(1,Ordering::Relaxed);
+                return Some((st.fd,n as u8+1))
             }
         }
     }
-    None
-}
-fn try_network_read(adaptive:bool,cfg:&Config,path:&[u8],volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Option<Result<()>>{
-    for slot in &SLOTS[..cfg.workers]{
-        if let Some(_g)=slot.lock.try_lock(){
-            NETWORK_BUSY.fetch_add(1,Ordering::Relaxed);
-            let started=if adaptive {sys::monotonic_ns()}else{0};
-            let r=read_slot(unsafe{&mut*slot.state.get()},cfg,path,u32::from(volume),offset,out,index);
-            if adaptive&&r.is_ok(){record_cost(&NETWORK_COST,started,out.len());}
-            NETWORK_BUSY.fetch_sub(1,Ordering::Relaxed);
-            return Some(r)
+    for (n,slot) in LOCAL_SLOTS.iter().enumerate(){
+        let Some(_g)=slot.lock.try_lock() else{continue};
+        if slot.pins.load(Ordering::Acquire)!=0{continue}
+        let st=unsafe{&mut*slot.state.get()};
+        st.close();slot.key.store(0,Ordering::Relaxed);
+        // Opens and verifies (identity, volume header); no bytes are read.
+        if local_read(st,plan,root,volume,0,&mut [],index).is_err(){
+            st.close();LOCAL_FAILED.fetch_or(1u32<<root,Ordering::AcqRel);return None
         }
+        slot.key.store(key,Ordering::Relaxed);slot.pins.store(1,Ordering::Release);
+        ROOT_PINS[root].fetch_add(1,Ordering::Relaxed);
+        return Some((st.fd,n as u8+1))
     }
     None
+}
+/// A finished (or abandoned) read on a pinned replica.
+pub(crate) fn unpin_replica(pin:u8){
+    let Some(slot)=(pin as usize).checked_sub(1).and_then(|n|LOCAL_SLOTS.get(n))else{return};
+    let key=slot.key.load(Ordering::Relaxed);
+    if key!=0{ROOT_PINS[((key-1)/4096)as usize].fetch_sub(1,Ordering::Relaxed);}
+    slot.pins.fetch_sub(1,Ordering::AcqRel);
 }
 
-#[inline(never)]
-pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+/// Where one window read goes.
+pub(crate) struct Route {
+    /// Replica fd, or -1 (the network only).
+    pub fd:c_int,
+    /// Replica pin to release (`unpin_replica`), 0 for none.
+    pub pin:u8,
+    /// 0 pool threads only, 1 pool thread or lane (whichever is free first),
+    /// 2 lane only (reactor `queue_pack_pread_src`).
+    pub src:u8,
+}
+/// Source of a window read, decided without waiting and without any cost
+/// estimate. BNET bits 3-4: 0 every available source shares the request queue,
+/// 1 a local replica when one can be opened (else the network), 2-3 the
+/// network only. No lane thread (thread budget) means no network source, never
+/// a synchronous network read.
+pub(crate) fn route_read(volume:u16,offset:u64,len:usize)->Result<Route> {
     let cfg=config()?;let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
-    let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(u32::from(volume),&mut name)?.as_bytes();
-    let mut path=[0u8;4096];let mut len=cfg.root_len;
-    path[..len].copy_from_slice(&cfg.root[..len]);if len!=0{path[len]=b'/';len+=1;}
-    path[len..len+name.len()].copy_from_slice(name);len+=name.len();
-    // BNET bits 3-4: adaptive, local first, network first, network only.
+    if offset.checked_add(len as u64).is_none_or(|end|end>index.volume_size(u32::from(volume)).unwrap_or(0)){return Err(Error::OutOfRange)}
     let mode=(cfg.flags>>3)&3;
-    let adaptive=mode==0;
-    let plan=if mode==3 {None}else{local_plan(index)};
-    let mut spins=0;
-    let mut network_failed=false;
-    loop{
-        let mut skip=0u32;
-        // A failed range is retried in its entirety into the same scratch.
-        // Prefer estimated completion, but never wait for an occupied lane
-        // while another source can start the requested read.
-        while let Some((root,cost))=plan.and_then(|p|{
-            if adaptive{return best_local(p,skip)}
-            let excluded=LOCAL_FAILED.load(Ordering::Acquire)|skip;
-            (0..p.roots).find(|&i|excluded&(1u32<<i)==0).map(|i|(i,0u64))
-        }){
-            if !network_failed&&(adaptive||skip==0)&&(mode==2||(adaptive&&score(&NETWORK_COST,&NETWORK_BUSY)<cost)){
-                if let Some(r)=try_network_read(adaptive,cfg,&path[..len],volume,offset,out,index){
-                    if r.is_ok(){return r}
-                    network_failed=true;
-                }
-            }
-            if let Some(r)=try_local_read(adaptive,plan.unwrap(),root,volume,offset,out,index){
-                if r.is_ok(){
-                    return r
-                }
-            }
-            skip|=1u32<<root;
-        }
-        if !network_failed{
-            if let Some(r)=try_network_read(adaptive,cfg,&path[..len],volume,offset,out,index){
-                if r.is_ok(){return r}
-                network_failed=true;
-                continue
-            }
-        }
-        if network_failed{return Err(Error::Io)}
-        spin_pause_or_yield(&mut spins);
+    let net=lanes::ensure_started(cfg.workers);
+    match if mode<2{pin_replica(volume,index)}else{None}{
+        Some((fd,pin))=>Ok(Route{fd,pin,src:if net&&mode==0{1}else{0}}),
+        None if net=>Ok(Route{fd:-1,pin:0,src:2}),
+        None=>Err(Error::Io),
     }
 }
 
 // Called only after the upstream pack and reactor workers have stopped.
 pub(crate) fn shutdown(){
+    lanes::stop();
     for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
     for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
     unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}

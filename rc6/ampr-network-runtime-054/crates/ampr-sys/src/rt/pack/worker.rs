@@ -886,21 +886,38 @@ unsafe fn submit_pipeline_io_locked(
         // The pool thread calls complete_pack_pread, which takes PACK_M, so
         // it cannot run before this block ends: marking the read submitted
         // here stands for the reactor's Submitted event.
-        if crate::rt::tune::pread() {
-            if let Ok(grow) = reactor::pread_pool_queue_pack(
+        // A BNP2 read (net_src != 0) is a task in the same table: a pool thread
+        // reads it from the replica fd, a BNP2 lane from the network, whichever
+        // is free first; with no fd (net_src 2) only a lane.
+        if p.net_src != 0 || crate::rt::tune::pread() {
+            match reactor::pread_pool_queue_pack_src(
                 &*(&p.native_request as *const SceKernelAioRWRequest).cast(),
                 aio_priority,
                 complete_pack_pread,
                 ctx,
+                p.net_src,
+                p.io_range.pack_id,
             ) {
-                AtomicBool::from_ptr(&mut p.native_submitted).store(true, Ordering::Release);
-                note_park(&mut (*state).virtual_aio[index as usize], b'i');
-                stats::add(stats::Stat::PackDiskReads, 1);
-                stats::add(stats::Stat::PackPreadDirect, 1);
-                disk_inflight_add(p, 1);
-                stats::add(stats::Stat::PackDiskBytes, physical_bytes as u64);
-                *pread_grow += grow;
-                return false;
+                Ok(grow) => {
+                    AtomicBool::from_ptr(&mut p.native_submitted).store(true, Ordering::Release);
+                    note_park(&mut (*state).virtual_aio[index as usize], b'i');
+                    stats::add(stats::Stat::PackDiskReads, 1);
+                    stats::add(stats::Stat::PackPreadDirect, 1);
+                    disk_inflight_add(p, 1);
+                    stats::add(stats::Stat::PackDiskBytes, physical_bytes as u64);
+                    *pread_grow += grow;
+                    return false;
+                }
+                // The table holds a task per pipeline, so this does not happen;
+                // a read with no fd has no other path.
+                Err(rc) if p.net_src == 2 => {
+                    p.native_accepted = false;
+                    p.native_io_error = rc;
+                    p.native_completion_ready = true;
+                    queue_push_locked(state, index);
+                    return true;
+                }
+                Err(_) => {}
             }
             stats::add(stats::Stat::PackPreadReactor, 1);
         }

@@ -112,6 +112,7 @@ pub(crate) unsafe fn prepare_exact_window_aio(
         }
         pipeline.io_window_valid = false;
         pipeline.io_window_data = null();
+        pipeline.net_src = 0;
         pipeline.io_range = *range;
         if !ensure_pipeline_io_scratch(pipeline) {
             pipeline.io_range = PipelineIoRange::EMPTY;
@@ -122,23 +123,34 @@ pub(crate) unsafe fn prepare_exact_window_aio(
         // worker continuation, not a fake file descriptor or native AIO.
         #[cfg(all(not(test), target_os = "freebsd"))]
         if zstd_mode() {
-            let dst = core::slice::from_raw_parts_mut(pipeline.io_scratch, range.length as usize);
-            let started = stats::now();
-            if super::super::banana_network::read_zstd(range.pack_id, range.offset, dst).is_err() {
-                pipeline.io_range = PipelineIoRange::EMPTY;
-                set_error_out(error_out, SCE_KERNEL_ERROR_EIO);
-                return PipelineStep::Failed;
-            }
-            pipeline.io_window_offset = range.offset;
-            pipeline.io_window_size = range.length;
-            pipeline.io_window_pack_id = range.pack_id;
-            pipeline.io_window_valid = true;
-            pipeline.io_window_data = pipeline.io_scratch;
-            pipeline.io_range = PipelineIoRange::EMPTY;
-            stats::add(stats::Stat::PackDiskReads, 1);
-            stats::add(stats::Stat::PackDiskBytes, range.length as u64);
-            let _elapsed = stats::since(started);
-            return PipelineStep::Complete;
+            // BNP2 / replica: the same YieldIo step as a local read. The read is
+            // a task in the pread task table (worker.rs submit_pipeline_io_locked)
+            // that a pool thread (replica fd) or a BNP2 lane (network) takes.
+            let route = match super::super::banana_network::route_read(
+                range.pack_id,
+                range.offset,
+                range.length as usize,
+            ) {
+                Ok(route) => route,
+                Err(_) => {
+                    pipeline.io_range = PipelineIoRange::EMPTY;
+                    set_error_out(error_out, SCE_KERNEL_ERROR_EIO);
+                    return PipelineStep::Failed;
+                }
+            };
+            pipeline.pack_fd = -1;
+            pipeline.net_src = route.src;
+            pipeline.replica_pin = route.pin;
+            pipeline.native_result = SceKernelAioResult::EMPTY;
+            pipeline.native_request.offset = range.offset as off_t;
+            pipeline.native_request.nbyte = range.length as usize;
+            pipeline.native_request.buf = pipeline.io_scratch as *mut c_void;
+            pipeline.native_request.result = &mut pipeline.native_result;
+            pipeline.native_request.fd = route.fd;
+            pipeline.native_io_error = 0;
+            pipeline.native_completion_ready = false;
+            clear_native_submitted(pipeline);
+            return PipelineStep::YieldIo;
         }
         pipeline.fd_wait_epoch = PACK_FD_PROGRESS_EPOCH.load(Ordering::Acquire);
         pipeline.fd_budget_wait_epoch = ampr_index_fd_open_budget_progress_generation();
@@ -179,6 +191,15 @@ pub(crate) unsafe fn prepare_exact_window_aio(
     }
 }
 
+/// Releases the replica a finished or abandoned read had pinned.
+pub(crate) unsafe fn release_replica_pin(pipeline: &mut ReadPipelineContext) {
+    if pipeline.replica_pin != 0 {
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        super::super::banana_network::unpin_replica(pipeline.replica_pin);
+        pipeline.replica_pin = 0;
+    }
+}
+
 unsafe fn reset_native_wait(pipeline: &mut ReadPipelineContext) {
     pipeline.cache_wait_epoch = 0;
     pipeline.cache_wait_bucket = 0;
@@ -186,6 +207,7 @@ unsafe fn reset_native_wait(pipeline: &mut ReadPipelineContext) {
     pipeline.fd_budget_wait_epoch = 0;
     pipeline.native_io_error = 0;
     pipeline.native_completion_ready = false;
+    pipeline.net_src = 0;
     unsafe { clear_native_submitted(pipeline) };
 }
 
@@ -216,6 +238,7 @@ pub(crate) unsafe fn finish_pipeline_window_aio(pipeline: &mut ReadPipelineConte
                 pack_fd_error_wants_reopen(read_error) && error == SCE_KERNEL_ERROR_EAGAIN;
             pipeline.pack_fd = -1;
         }
+        release_replica_pin(pipeline);
         pipeline.native_request = SceKernelAioRWRequest::EMPTY;
         pipeline.native_result = SceKernelAioResult::EMPTY;
         reset_native_wait(pipeline);

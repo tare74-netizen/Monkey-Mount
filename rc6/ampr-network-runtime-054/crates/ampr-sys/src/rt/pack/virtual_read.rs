@@ -320,6 +320,9 @@ pub(crate) unsafe fn cleanup_pipeline_continuation(
             release_pack_fd(pipeline.io_range.pack_id);
             pipeline.pack_fd = -1;
         }
+        if pipeline.replica_pin != 0 && !pipeline.native_accepted {
+            release_replica_pin(pipeline);
+        }
         pipeline.io_range = PipelineIoRange::EMPTY;
         pipeline.io_window_valid = false;
         pipeline.io_window_data = null();

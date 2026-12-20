@@ -55,7 +55,9 @@ pub(crate) use worker::pread_pool_yield;
 #[cfg(feature = "mem_report")]
 pub(crate) use worker::pread_pool_state;
 pub(crate) use pread_pool::{
-    pread_pool_ask, pread_pool_grow, pread_pool_live, pread_pool_queue_pack, pread_pool_reap,
+    pread_pool_ask, pread_pool_grow, pread_pool_live, pread_pool_net_finish, pread_pool_net_requeue_local,
+    pread_pool_net_take, pread_pool_net_wake, pread_pool_queue_pack_src,
+    pread_pool_reap, NetTask,
 };
 #[cfg(feature = "mem_report")]
 pub(crate) use pread_pool::pread_pool_load;
@@ -150,7 +152,9 @@ pub(crate) const AMPR_EMU_APR_READ_PASS_MAX_BYTES: u64 = 0x80000;
 /// and split loose reads. Their 64 KiB stacks come from the pool's stack
 /// block (rt/thread_stack.rs).
 pub(crate) const AMPR_EMU_PACK_PREAD_WORKERS: usize = crate::rt::tune::RELEASE_PREAD_THREADS as usize;
-pub(crate) const AMPR_EMU_PACK_PREAD_TASKS: usize = 128;
+/// One task per pack pipeline in flight, so a BNP2 read (which has no other
+/// path) always finds a free task, plus the loose reads' share.
+pub(crate) const AMPR_EMU_PACK_PREAD_TASKS: usize = crate::rt::pack::AMPR_EMU_PACK_VIRTUAL_AIO_SLOTS + 32;
 /// Loose APR reads (the game's real-fd reads) through the pread pool
 /// (loose_pread.rs). Release default; the debug build reads `loose_pread`.
 pub(crate) const AMPR_EMU_APR_LOOSE_PREAD: bool = true;
@@ -1600,6 +1604,14 @@ pub(crate) struct PreadTask {
     /// for a reactor task.
     pub(crate) packCallback: AprExternalAioCallback,
     pub(crate) packContext: *mut c_void,
+    /// Pack task a BNP2 lane may take (banana_network/lanes.rs), like a pool
+    /// thread. A task both may take goes to whichever is free first.
+    pub(crate) netOk: bool,
+    /// Pack task with no local file: pool threads skip it, and it is not in
+    /// preadQueuedCount.
+    pub(crate) noLocal: bool,
+    /// The volume a lane reads (the request has only an fd).
+    pub(crate) netVolume: u16,
 }
 
 // ---- AprAioReactor ----------------------------------------------------------------
@@ -1638,6 +1650,8 @@ pub(crate) struct AprAioReactor {
     /// Pread pool (pread_pool.rs); zeroed storage is the valid initial state.
     pub(crate) preadMutex: Mutex,
     pub(crate) preadCv: Condvar,
+    /// BNP2 lanes wait here, under preadMutex (pread_pool_net_take).
+    pub(crate) netCv: Condvar,
     pub(crate) preadThreads: [ScePthread; AMPR_EMU_PACK_PREAD_WORKERS],
     /// Per thread slot, under preadMutex: PREAD_SLOT_EMPTY/LIVE/EXITED/JOINING.
     pub(crate) preadSlots: [u8; AMPR_EMU_PACK_PREAD_WORKERS],

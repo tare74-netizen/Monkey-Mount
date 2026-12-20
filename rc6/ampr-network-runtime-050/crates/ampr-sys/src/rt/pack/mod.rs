@@ -1334,6 +1334,11 @@ pub(crate) struct ReadPipelineContext {
     pub fd_reopen_retry: bool,
     pub native_accepted: bool,
     pub native_submitted: bool,
+    /// BNP2 source of the window read: 0 none, 1 pool thread or lane, 2 lane
+    /// only (banana_network::route_read).
+    pub net_src: u8,
+    /// Pinned replica slot + 1 (banana_network::unpin_replica), 0 for none.
+    pub replica_pin: u8,
     /// Physical backing reads this pipeline added to PACK_DISK_INFLIGHT
     /// (worker.rs; debug build only, 0 in release).
     pub disk_inflight: u32,
@@ -1374,6 +1379,8 @@ impl ReadPipelineContext {
         fd_reopen_retry: false,
         native_accepted: false,
         native_submitted: false,
+        net_src: 0,
+        replica_pin: 0,
         disk_inflight: 0,
         dest_checked: false,
         dest_deadline_ns: 0,
