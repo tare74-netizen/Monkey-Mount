@@ -3,6 +3,7 @@
 //! binaries are not modified. Runs in AMPR's existing pack worker, outside PACK_M.
 mod conn;
 mod lanes;
+pub(crate) mod meter;
 use conn::Conn;
 use ampr_format::{banana_wire::{self,request}, Error,Result};
 use core::{ffi::c_int,sync::atomic::{AtomicU32,Ordering}};
@@ -42,7 +43,7 @@ fn config()->Result<&'static Config>{
             if root_len!=0&&!banana_wire::valid_path(&cfg.root[..root_len]){return Err(Error::Invalid)}
             Ok(cfg)
         })();
-        unsafe{sys::real_physical_close(fd);if let Ok(c)=r{*CONFIG.get()=Some(c)}}
+        unsafe{sys::real_physical_close(fd);if let Ok(c)=r{if c.flags&32!=0 {meter::start(c.mode);} *CONFIG.get()=Some(c)}}
     });
     unsafe{(&*CONFIG.get()).as_ref().ok_or(Error::Invalid)}
 }
@@ -293,6 +294,7 @@ pub(crate) fn route_read(volume:u16,offset:u64,len:usize,fixed:Option<u8>)->Resu
 // Called only after the upstream pack and reactor workers have stopped.
 pub(crate) fn shutdown(){
     lanes::stop();
+    meter::stop();
     for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
     for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
     unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}

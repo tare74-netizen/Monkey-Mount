@@ -9,6 +9,12 @@
 use super::*;
 use crate::rt::stats::{self, Stat};
 
+// Dynamic only. A parked peer gets first refusal before a second
+// reservation. An unavailable peer never holds the first read hostage.
+fn dynamic_room(own: u32, peer: u32, peer_waiting: bool) -> bool {
+    own < 4 && (own == 0 || peer != 0 || !peer_waiting)
+}
+
 // ---- pool size ----
 //
 // The pool keeps PREAD_MIN_THREADS threads and grows by one thread per
@@ -105,7 +111,7 @@ pub(crate) struct NetTask {
     pub(crate) volume: u16,
     /// A pool thread could have read it too: a failed lane read goes back.
     pub(crate) mirror: bool,
-    queuedNs: u64,
+    pub(crate) queuedNs: u64,
     callback: PackPreadCallback,
     context: *mut c_void,
 }
@@ -224,6 +230,16 @@ impl AprAioReactor {
                         if task.state.load(Ordering::Acquire) != PREAD_QUEUED || task.noLocal {
                             continue;
                         }
+                        if task.netOk {
+                            let r = unsafe { &*this };
+                            if !r.preadStop && !dynamic_room(
+                                r.dynamicUsb.load(Ordering::Acquire),
+                                r.dynamicLan.load(Ordering::Acquire),
+                                r.lanesWaiting.load(Ordering::Relaxed) != 0,
+                            ) {
+                                continue;
+                            }
+                        }
                         if found.is_none_or(|best| {
                             let prior = unsafe { &*addr_of!((*this).preadTasks[best]) };
                             task.priority > prior.priority
@@ -275,6 +291,12 @@ impl AprAioReactor {
                     }
                     if let Some(slot) = found {
                         let task = unsafe { &*addr_of!((*this).preadTasks[slot]) };
+                        if task.netOk {
+                            let r = unsafe { &*this };
+                            if r.dynamicUsb.fetch_add(1, Ordering::AcqRel) == 0 {
+                                r.netCv.notify_one();
+                            }
+                        }
                         task.state.store(PREAD_RUNNING, Ordering::Release);
                         unsafe { &*addr_of!((*this).preadQueuedCount) }
                             .fetch_sub(1, Ordering::AcqRel);
@@ -297,6 +319,10 @@ impl AprAioReactor {
                     woken = true;
                 }
             };
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            let meter = if packCallback.is_some() && unsafe { (*this).preadTasks[slot].meterUsb } {
+                crate::rt::banana_network::meter::begin(0, queuedNs)
+            } else { 0 };
             let readStartNs = stats::now();
             let queueNs = readStartNs.saturating_sub(queuedNs);
             stats::add(Stat::PreadQueueNs, queueNs);
@@ -327,6 +353,13 @@ impl AprAioReactor {
             // The task is RUNNING, so only this thread touches it until DONE.
             let task = unsafe { addr_of_mut!((*this).preadTasks[slot]) };
             if let Some(callback) = packCallback {
+                if unsafe { (*task).netOk } {
+                    unsafe { (*this).dynamicUsb.fetch_sub(1, Ordering::AcqRel) };
+                }
+                #[cfg(all(not(test), target_os = "freebsd"))]
+                if meter != 0 {
+                    crate::rt::banana_network::meter::end(0, meter, result == request.nbyte as i64, request.nbyte);
+                }
                 unsafe { Self::finish_pack_task(task, queuedNs, callback, packContext) };
                 spinner = unsafe { Self::spin_for_task(this, slot) };
                 finished = true;
@@ -905,6 +938,9 @@ impl AprAioReactor {
     ) -> Result<usize, c_int> {
         let this = self as *const Self as *mut Self;
         let _g = self.preadMutex.lock();
+        // 3 marks an explicitly pinned USB-only window for telemetry.
+        let meter_usb = net == 1 || net == 3;
+        let net = if net == 3 { 0 } else { net };
         // Only a thread whose creation returned: one still being created
         // may fail and take its count back with this task queued. A lanes-only
         // task needs no pool thread.
@@ -937,6 +973,11 @@ impl AprAioReactor {
             task.statQueuedNs = stats::now();
             task.packCallback = Some(callback);
             task.packContext = context;
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            if task.statQueuedNs==0 && (meter_usb || net==2) {
+                task.statQueuedNs=crate::rt::banana_network::meter::queued();
+            }
+            task.meterUsb = meter_usb;
             task.netOk = net != 0;
             task.noLocal = net == 2;
             task.netVolume = volume;
@@ -972,6 +1013,11 @@ impl AprAioReactor {
                 if task.state.load(Ordering::Acquire) != PREAD_QUEUED || !task.netOk {
                     continue;
                 }
+                if !task.noLocal && !self.preadStop && !stop.load(Ordering::Acquire)
+                    && !dynamic_room(self.dynamicLan.load(Ordering::Acquire),
+                        self.dynamicUsb.load(Ordering::Acquire), self.preadIdle != 0) {
+                    continue;
+                }
                 if found.is_none_or(|best| {
                     let prior = &self.preadTasks[best];
                     task.priority > prior.priority
@@ -984,6 +1030,9 @@ impl AprAioReactor {
                 let task = unsafe { &mut (*this).preadTasks[slot] };
                 task.state.store(PREAD_RUNNING, Ordering::Release);
                 if !task.noLocal {
+                    if self.dynamicLan.fetch_add(1, Ordering::AcqRel) == 0 {
+                        self.preadCv.notify_one();
+                    }
                     self.preadQueuedCount.fetch_sub(1, Ordering::AcqRel);
                 }
                 return Some(NetTask {
@@ -999,7 +1048,9 @@ impl AprAioReactor {
             if self.preadStop || stop.load(Ordering::Acquire) {
                 return None;
             }
+            self.lanesWaiting.fetch_add(1, Ordering::Relaxed);
             self.netCv.wait(&mut guard);
+            self.lanesWaiting.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
@@ -1012,14 +1063,18 @@ impl AprAioReactor {
                 (*t.request.result).state = SCE_KERNEL_AIO_STATE_COMPLETED as u32;
             }
         }
+        if t.mirror { self.dynamicLan.fetch_sub(1, Ordering::AcqRel); }
         unsafe { Self::finish_pack_task(task, t.queuedNs, t.callback, t.context) };
     }
 
     /// See `pread_pool_net_requeue_local`. Returns the pool threads to start.
     fn net_requeue_local(&self, t: NetTask) -> usize {
         let _g = self.preadMutex.lock();
+        if t.mirror { self.dynamicLan.fetch_sub(1, Ordering::AcqRel); }
         let task = &self.preadTasks[t.slot] as *const PreadTask as *mut PreadTask;
         unsafe {
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            if !cfg!(feature = "mem_report") { (*task).statQueuedNs=crate::rt::banana_network::meter::queued(); }
             (*task).netOk = false;
             (*task).state.store(PREAD_QUEUED, Ordering::Release);
         }
@@ -1388,6 +1443,37 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_claim_release_and_fixed_isolation() {
+        let r = test_reactor();
+        unsafe { (*(r.0 as *const AprAioReactor as *mut AprAioReactor)).preadThreadCount = 1 };
+        let stop = AtomicBool::new(false);
+        let mut res: SceKernelAioResult = unsafe { core::mem::zeroed() };
+        let rq = req(&mut res);
+        unsafe extern "C" fn done(_: *mut c_void, _: *const AprExternalAioNotification) {}
+        for net in [1u8, 2, 1, 2] {
+            r.0.queue_pack_pread_src(&rq, 0, done, core::ptr::null_mut(), net, 0).unwrap();
+            let t = r.0.net_take(&stop).unwrap();
+            assert_eq!(t.mirror, net==1);
+            assert_eq!(r.0.dynamicLan.load(Ordering::Acquire), if net==1 {1} else {0});
+            unsafe { r.0.net_finish(t,4096); }
+            assert_eq!(r.0.dynamicLan.load(Ordering::Acquire),0);
+        }
+        r.0.queue_pack_pread_src(&rq, 0, done, core::ptr::null_mut(), 3, 0).unwrap();
+        stop.store(true,Ordering::Release);
+        assert!(r.0.net_take(&stop).is_none());
+        assert_eq!(r.0.preadQueuedCount.load(Ordering::Acquire),1);
+    }
+
+    #[test]
+    fn dynamic_first_turn_and_depth() {
+        assert!(dynamic_room(0, 0, true));
+        assert!(!dynamic_room(1, 0, true));
+        assert!(dynamic_room(1, 0, false));
+        assert!(dynamic_room(3, 1, true));
+        assert!(!dynamic_room(4, 2, false));
+    }
+
+    #[test]
     fn mirrored_task_failed_on_the_network_goes_back_to_the_pool_once() {
         reset(100..110);
         let r = test_reactor();
@@ -1399,8 +1485,10 @@ mod tests {
         let stop = AtomicBool::new(false);
         let t = r.0.net_take(&stop).unwrap();
         assert!(t.mirror);
+        assert_eq!(r.0.dynamicLan.load(Ordering::Acquire), 1);
         assert_eq!(r.0.preadQueuedCount.load(Ordering::SeqCst), 0, "taken by the lane");
         r.0.net_requeue_local(t);
+        assert_eq!(r.0.dynamicLan.load(Ordering::Acquire), 0);
         let task = r.0.preadTasks.iter().find(|t| t.state.load(Ordering::SeqCst) == PREAD_QUEUED).unwrap();
         assert!(!task.netOk && !task.noLocal, "now a plain pool task");
         assert_eq!(r.0.preadQueuedCount.load(Ordering::SeqCst), 1);

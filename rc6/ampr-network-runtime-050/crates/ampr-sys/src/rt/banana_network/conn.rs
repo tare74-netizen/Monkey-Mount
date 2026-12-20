@@ -73,3 +73,18 @@ impl Transport for Conn {
         } Ok(())
     }
 }
+
+// Telemetry never leaves the console. UDP sends are best effort.
+pub(super) fn meter_socket()->c_int {
+    let fd=unsafe{socket(AF_INET,2|SOCK_NONBLOCK,0)};
+    if fd<0{return -1}
+    let addr=Addr{len:16,family:2,port:39149u16.to_be(),addr:u32::from_ne_bytes([127,0,0,1]),zero:[0;8]};
+    if unsafe{connect(fd,&addr,16)}!=0 {
+        unsafe{real_physical_close(fd);}
+        return -1
+    }
+    fd
+}
+pub(super) fn meter_send(fd:c_int, data:&[u8]){
+    if fd>=0 {unsafe{let _=send(fd,data.as_ptr().cast(),data.len(),0);}}
+}

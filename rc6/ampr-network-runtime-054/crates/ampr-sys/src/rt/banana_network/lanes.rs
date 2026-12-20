@@ -67,7 +67,10 @@ unsafe extern "C" fn lane_entry(arg: *mut c_void) -> *mut c_void {
     let lane = arg as usize;
     while let Some(task) = pread_pool_net_take(&STOP) {
         let nbyte = task.request.nbyte;
-        match run(lane, &task) {
+        let started=super::meter::begin(1,task.queuedNs);
+        let result=run(lane, &task);
+        super::meter::end(1,started,result.is_ok(),nbyte);
+        match result {
             Ok(()) => pread_pool_net_finish(task, nbyte as i64),
             // A mirrored task is read by a pool thread from its replica instead.
             Err(_) if task.mirror => pread_pool_net_requeue_local(task),

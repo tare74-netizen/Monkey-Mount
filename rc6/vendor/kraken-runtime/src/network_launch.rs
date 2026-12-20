@@ -130,7 +130,7 @@ fn fixed_map(id: &[u8], chunks: u64) -> io::Result<Vec<u8>> {
     Ok(map)
 }
 
-fn prepare_runtime(mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
+fn prepare_runtime(meter:bool,mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
@@ -201,7 +201,7 @@ fn prepare_runtime(mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Va
         else {replicas[14..16].copy_from_slice(&[1,1]);} // shared queue
     }
     atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
-    let flags=flags|if dual {0} else {2<<3};
+    let flags=flags|(u8::from(meter)<<5)|if dual {0} else {2<<3};
     // Reserved byte 17 selects the map format. 3 rejects old 1 MiB Fixed readers.
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,if mode==1 {3} else {mode}]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
@@ -284,9 +284,9 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     // to the existing ownership or registration rules.
     let mode=read_mode(&request)?;
     let candidates=usb_candidates(state,tid);
-    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(mode,state,&candidates,&app0,&cfg,tid)?;
+    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(request["io_meter"]==true,mode,state,&candidates,&app0,&cfg,tid)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
-    let mut owner=json!({"schema":1,"status":"install_pending","read_mode":(["single","fixed","dynamic"][mode as usize]),"title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
+    let mut owner=json!({"schema":1,"status":"install_pending","io_meter":request["io_meter"],"read_mode":(["single","fixed","dynamic"][mode as usize]),"title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
     owner_path(tid,&owner)?;
     // Persist intent BEFORE calling the same installer. On error the title is
     // reserved for a retry; the local scanner cannot take over a partial install.

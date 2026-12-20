@@ -893,7 +893,7 @@ unsafe fn submit_pipeline_io_locked(
                 aio_priority,
                 complete_pack_pread,
                 ctx,
-                p.net_src,
+                if p.replica_pin != 0 && p.net_src == 0 { 3 } else { p.net_src },
                 p.io_range.pack_id,
             ) {
                 Ok(grow) => {

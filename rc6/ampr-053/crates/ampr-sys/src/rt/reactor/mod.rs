@@ -1606,6 +1606,7 @@ pub(crate) struct PreadTask {
     pub(crate) packContext: *mut c_void,
     /// Pack task a BNP2 lane may take (banana_network/lanes.rs), like a pool
     /// thread. A task both may take goes to whichever is free first.
+    pub(crate) meterUsb: bool,
     pub(crate) netOk: bool,
     /// Pack task with no local file: pool threads skip it, and it is not in
     /// preadQueuedCount.
@@ -1652,6 +1653,9 @@ pub(crate) struct AprAioReactor {
     pub(crate) preadCv: Condvar,
     /// BNP2 lanes wait here, under preadMutex (pread_pool_net_take).
     pub(crate) netCv: Condvar,
+    pub(crate) dynamicUsb: AtomicU32,
+    pub(crate) dynamicLan: AtomicU32,
+    pub(crate) lanesWaiting: AtomicU32,
     pub(crate) preadThreads: [ScePthread; AMPR_EMU_PACK_PREAD_WORKERS],
     /// Per thread slot, under preadMutex: PREAD_SLOT_EMPTY/LIVE/EXITED/JOINING.
     pub(crate) preadSlots: [u8; AMPR_EMU_PACK_PREAD_WORKERS],
