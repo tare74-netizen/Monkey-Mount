@@ -113,23 +113,6 @@ pub(crate) fn fixed_enabled() -> bool {
     config().is_ok_and(|cfg| cfg.mode==3)
 }
 
-// Read once before the validated index is published. No map I/O during play.
-pub(crate) fn load_fixed_map(index:&super::pack::zstd::ZstdIndex, bits:&mut [u8])->Result<()> {
-    let fd=unsafe{sys::real_posix_open(c"/app0/dual.map".as_ptr(),0,0)};
-    if fd<0 {return Err(Error::Io)}
-    let result=(||->Result<()>{
-        let mut h=[0u8;32];
-        read_exact_at(fd,&mut h,0)?;
-        if &h[..8]!=b"DMAP0001" || h[8..24]!=index.archive_id()[..]
-            || h[24..32]!=u64::from(index.chunk_count()).to_le_bytes()
-            || file_stamp(fd)?[0]!=32+bits.len() as u64 {return Err(Error::Invalid)}
-        read_exact_at(fd,bits,32)?;
-        if bits.iter().any(|&b|b!=0x55) {return Err(Error::Invalid)}
-        Ok(())
-    })();
-    unsafe{sys::real_physical_close(fd);}
-    result
-}
 struct ReplicaPlan { map:[u8;2], fd:c_int, roots:usize, volumes:u32, stride:u64 }
 static PLAN_INIT:Once=Once::new();
 static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
@@ -153,7 +136,13 @@ impl LocalSlot {
 }
 // Existing pack workers are the only callers. These are reusable read-only
 // descriptors, not extra worker threads or data buffers.
-static LOCAL_SLOTS:[LocalSlot;8]=[const{LocalSlot::new()};8];
+// A Fixed read cannot spill to LAN. Allow one pin per live pipeline
+// even when all of them read distinct volumes. No extra data buffers.
+const SLOT_COUNT:usize = if super::pack::AMPR_EMU_PACK_PIPELINE_SLOTS > 8 {
+    super::pack::AMPR_EMU_PACK_PIPELINE_SLOTS
+} else { 8 };
+const _: () = assert!(SLOT_COUNT <= u8::MAX as usize);
+static LOCAL_SLOTS:[LocalSlot;SLOT_COUNT]=[const{LocalSlot::new()};SLOT_COUNT];
 fn file_stamp(fd:c_int)->Result<[u64;7]>{
     let mut st=super::index::Stat::default();
     if unsafe{sys::real_physical_fstat(fd,(&mut st as *mut super::index::Stat).cast())}!=0
@@ -221,9 +210,11 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
 fn pin_replica(volume:u16,index:&super::pack::zstd::ZstdIndex)->Option<(c_int,u8)>{
     let plan=local_plan(index)?;
     if LOCAL_FAILED.load(Ordering::Acquire)&1!=0 {return None}
+    let strict=fixed_enabled();
+    let slots=if strict { &LOCAL_SLOTS[..] } else { &LOCAL_SLOTS[..8] };
     let root=0usize;
     let key=1+(root as u32)*4096+u32::from(volume);
-    for (n,slot) in LOCAL_SLOTS.iter().enumerate(){
+    for (n,slot) in slots.iter().enumerate(){
         if slot.key.load(Ordering::Relaxed)!=key{continue}
         if let Some(_g)=slot.lock.try_lock(){
             let st=unsafe{&*slot.state.get()};
@@ -233,8 +224,23 @@ fn pin_replica(volume:u16,index:&super::pack::zstd::ZstdIndex)->Option<(c_int,u8
             }
         }
     }
-    for (n,slot) in LOCAL_SLOTS.iter().enumerate(){
-        let Some(_g)=slot.lock.try_lock() else{continue};
+    for (n,slot) in slots.iter().enumerate(){
+        // Fixed cannot substitute another source. On a descriptor miss,
+        // wait for a contended slot to finish opening, then recheck its key.
+        // Never hold this lock during the queued payload read.
+        let _g=match slot.lock.try_lock() {
+            Some(g)=>g,
+            None if strict=>slot.lock.lock(),
+            None=>continue,
+        };
+        if strict && slot.key.load(Ordering::Relaxed)==key {
+            let fd=unsafe{(*slot.state.get()).fd};
+            if fd>=0 {
+                slot.pins.fetch_add(1,Ordering::AcqRel);
+                ROOT_PINS[root].fetch_add(1,Ordering::Relaxed);
+                return Some((fd,n as u8+1))
+            }
+        }
         if slot.pins.load(Ordering::Acquire)!=0{continue}
         let st=unsafe{&mut*slot.state.get()};
         st.close();slot.key.store(0,Ordering::Relaxed);
@@ -281,7 +287,8 @@ pub(crate) fn route_read(volume:u16,offset:u64,len:usize,fixed:Option<u8>)->Resu
                 None=>Err(Error::Io),
             };
         }
-        if plan.map!=[3,0] || !matches!(fixed,Some(0|2)) {return Err(Error::Invalid)}
+        // Older Fixed mounts carry [3,0]. New mounts share Dynamic's USB plan.
+        if (plan.map!=[1,1] && plan.map!=[3,0]) || !matches!(fixed,Some(0|2)) {return Err(Error::Invalid)}
         if fixed==Some(0) {
             let (fd,pin)=pin_replica(volume,index).ok_or(Error::Io)?;
             return Ok(Route{fd,pin,src:0});

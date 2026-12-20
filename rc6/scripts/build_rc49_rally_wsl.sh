@@ -33,6 +33,7 @@ python3 scripts/check_fixed_dual.py
 # Run the actual host queue tests serially (they share test-only counters).
 for d in ampr-network-runtime-050 ampr-network-runtime-051 ampr-network-runtime ampr-053 ampr-network-runtime-054; do
     (cd "$d"; CARGO_HOME="$out/rc6/build/ampr-cargo" CARGO_TARGET_DIR="$out/host/$d" cargo test --offline --locked -p ampr-sys --lib pread_pool::tests -- --test-threads=1) | tee "$out/$d.tests"
+    grep -Fq 'fixed_lane_skips_older_usb_and_never_steals_it ... ok' "$out/$d.tests"
     grep -Fq 'dynamic_claim_release_and_fixed_isolation ... ok' "$out/$d.tests"
 done
 touch "$out/queue-tests-ok"
@@ -45,7 +46,7 @@ s=Path(sys.argv[1]).read_text()
 s=s.replace('rc49-shared-*','rc49-rally-*').replace('out/shared49','out/rally49').replace('rc49que','rc49ral')
 s=s.replace("""grep -q '^=== RC49 HOST PASS ===' "$out/verification.log" """.strip(),'test -f "$out/queue-tests-ok"')
 s=s.replace("b'Load balancing' not in data","any(x not in data for x in (b'Dual Dynamic',b'Dual Fixed Map',b'RALLY / I/O',b'io-meter'))")
-s=s.replace('grep -aFq banana_lane "$file"','grep -aFq banana_lane "$file"\n  grep -aFq /app0/dual.map "$file"')
+s=s.replace('grep -aFq banana_lane "$file"','grep -aFq banana_lane "$file"\n  if grep -aFq /app0/dual.map "$file"; then echo "Stale Fixed module: $file"; exit 1; fi')
 s=s.replace('rc49-shared-test.elf','rc49-rally-test.elf').replace('SHARED QUEUE BUILD','RALLY BUILD')
 (out/'build-rally.sh').write_text(s)
 paths={Path(x).relative_to('rc6') for x in (out/'changed').read_text().splitlines()}
@@ -58,4 +59,7 @@ manifest.write_text('\n'.join(lines)+'\n')
 PY
 bash "$out/build-rally.sh" "$out"
 (cd "$out"; sha256sum -c elf.sha256)
+if grep -aFq /app0/dual.map "$out/rc49-rally-test.elf"; then
+    echo "Stale Fixed module in ELF"; exit 1
+fi
 echo "ELF: $out/rc49-rally-test.elf"

@@ -12,7 +12,7 @@ use crate::rt::stats::{self, Stat};
 // Dynamic only. A parked peer gets first refusal before a second
 // reservation. An unavailable peer never holds the first read hostage.
 fn dynamic_room(own: u32, peer: u32, peer_waiting: bool) -> bool {
-    own < 4 && (own == 0 || peer != 0 || !peer_waiting)
+    own == 0 || peer != 0 || !peer_waiting
 }
 
 // ---- pool size ----
@@ -1465,12 +1465,40 @@ mod tests {
     }
 
     #[test]
+    fn fixed_lane_skips_older_usb_and_never_steals_it() {
+        let r = test_reactor();
+        unsafe { (*(r.0 as *const AprAioReactor as *mut AprAioReactor)).preadThreadCount = 1 };
+        let stop = AtomicBool::new(false);
+        let mut results: Vec<SceKernelAioResult> =
+            (0..8).map(|_| unsafe { core::mem::zeroed() }).collect();
+        unsafe extern "C" fn done(_: *mut c_void, _: *const AprExternalAioNotification) {}
+        for (i, result) in results.iter_mut().enumerate() {
+            let usb = i % 2 == 0;
+            r.0.queue_pack_pread_src(&req(result), if usb { 5 } else { 0 },
+                done, core::ptr::null_mut(), if usb { 3 } else { 2 }, i as u16).unwrap();
+        }
+        stop.store(true, Ordering::Release); // never wait if a claim is missing
+        for expected in [1u16, 3, 5, 7] {
+            let t = r.0.net_take(&stop).expect("pending LAN task");
+            assert_eq!(t.volume, expected);
+            assert!(!t.mirror);
+            unsafe { r.0.net_finish(t, 4096); }
+        }
+        assert!(r.0.net_take(&stop).is_none());
+        assert_eq!(r.0.preadQueuedCount.load(Ordering::Acquire), 4);
+        assert!(r.0.preadTasks.iter().filter(|t| t.state.load(Ordering::Acquire) == PREAD_QUEUED)
+            .all(|t| !t.netOk && !t.noLocal && t.netVolume % 2 == 0));
+    }
+
+    #[test]
     fn dynamic_first_turn_and_depth() {
         assert!(dynamic_room(0, 0, true));
         assert!(!dynamic_room(1, 0, true));
         assert!(dynamic_room(1, 0, false));
         assert!(dynamic_room(3, 1, true));
-        assert!(!dynamic_room(4, 2, false));
+        assert!(dynamic_room(4, 2, false));
+        assert!(dynamic_room(12, 0, false));
+        assert!(!dynamic_room(12, 0, true));
     }
 
     #[test]

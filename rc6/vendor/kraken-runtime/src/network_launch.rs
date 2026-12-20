@@ -116,20 +116,6 @@ pub(crate) fn read_modes(state:&State,body:&[u8])->io::Result<Value>{
     Ok(single)
 }
 
-// DMAP0001: magic, archive id, LE chunk count, then one bit per global
-// Forge chunk (LSB first). Set = network, clear = local. Ignore padding.
-fn fixed_map(id: &[u8], chunks: u64) -> io::Result<Vec<u8>> {
-    if id.len()!=16 || chunks==0 || chunks>8*1024*1024 {
-        return Err(error("Invalid Fixed map geometry"));
-    }
-    let mut map=Vec::with_capacity(32+(chunks as usize).div_ceil(8));
-    map.extend_from_slice(b"DMAP0001");
-    map.extend_from_slice(id);
-    map.extend_from_slice(&chunks.to_le_bytes());
-    map.resize(32+(chunks as usize).div_ceil(8),0x55);
-    Ok(map)
-}
-
 fn prepare_runtime(meter:bool,mode:u8,state:&State,candidates:&[PathBuf],app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
@@ -192,13 +178,8 @@ fn prepare_runtime(meter:bool,mode:u8,state:&State,candidates:&[PathBuf],app0:&P
         if replicas.get(12..14)!=Some(&[1u8,0][..]) {
             return Err(error("Dual requires a verified matching USB archive"));
         }
-        if mode==1 {
-            let chunks=network::num(&cfg["archive"],"chunks")?;
-            let map=fixed_map(&replicas[16..32],chunks)?;
-            atomic_bytes(&app0.join("dual.map"),&map,0o644)?;
-            replicas[14..16].copy_from_slice(&[3,0]);
-        }
-        else {replicas[14..16].copy_from_slice(&[1,1]);} // shared queue
+        // Same verified USB + LAN plan for both modes. BNET selects task ownership.
+        replicas[14..16].copy_from_slice(&[1,1]);
     }
     atomic_bytes(&app0.join("banana-replicas.bin"),&replicas,0o644)?;
     let flags=flags|(u8::from(meter)<<5)|if dual {0} else {2<<3};

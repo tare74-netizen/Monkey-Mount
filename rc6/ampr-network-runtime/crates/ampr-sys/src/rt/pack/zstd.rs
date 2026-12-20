@@ -74,7 +74,6 @@ const fn ends_with(path: &[u8], name: &[u8]) -> bool {
 }
 pub(crate) const ZSTD_INDEX_MIN_BYTES: usize = ampr_format::zstd::INDEX_HEADER_SIZE;
 struct ZstdMount {
-    fixed: Option<&'static [u8]>,
     /// The index, its chunk and volume tables at `tables`.
     index: Option<ZstdIndex>,
     /// The chunk and volume tables (8 B per chunk and per volume),
@@ -85,7 +84,6 @@ struct ZstdMount {
 
 impl ZstdMount {
     const EMPTY: Self = Self {
-        fixed: None,
         index: None,
         tables: null_mut(),
         tables_bytes: 0,
@@ -197,8 +195,7 @@ pub(crate) unsafe fn zstd_mount_join(len: u64, read: ReadAt, b: &mut Builder<'_>
     let Ok((_, chunks, volumes)) = ampr_format::zstd::header_counts(&head) else {
         return false;
     };
-    let needed = table_bytes(chunks, u64::from(volumes)).saturating_add(2 * WINDOW)
-        .saturating_add(fixed_bytes(chunks as usize));
+    let needed = table_bytes(chunks, u64::from(volumes)).saturating_add(2 * WINDOW);
     if needed > im::index_room() {
         unsafe { im::index_refused(needed) };
         return false;
@@ -258,31 +255,14 @@ unsafe fn mount_from_file(b: &mut Builder<'_>) -> bool {
 /// allocation is refused or on a read error.
 unsafe fn attach_chunks(index: ZstdIndex, mount: &mut ZstdMount) -> Option<ZstdIndex> {
     let (c, v) = index.chunk_lens();
-    let base = table_bytes(c as u64, v as u64).max(8);
-    let extra = fixed_bytes(c);
-    let bytes = base.checked_add(extra)?;
+    let bytes = table_bytes(c as u64, v as u64).max(8);
     let p = unsafe { im::index_alloc(bytes, 8, c"apr.zstd.chunks".as_ptr()) }.cast::<u64>();
     if p.is_null() {
         return None;
     }
-    #[cfg(all(not(test), target_os = "freebsd"))]
-    if extra != 0 {
-        // Disjoint tail of the same allocation, released with the chunk tables.
-        let bits = unsafe {
-            let tail = p.cast::<u8>().add(base);
-            core::ptr::write_bytes(tail, 0, extra);
-            core::slice::from_raw_parts_mut(tail, extra)
-        };
-        if super::super::banana_network::load_fixed_map(&index, bits).is_err() {
-            unsafe { im::index_free(p.cast(), c"apr.zstd.map.invalid".as_ptr()) };
-            return None;
-        }
-        mount.fixed = Some(bits);
-    }
     let all = unsafe { core::slice::from_raw_parts_mut(p, c + v) };
     let (chunks, volumes) = all.split_at_mut(c);
     if index.fill_chunks(chunks, volumes).is_err() {
-        mount.fixed = None;
         unsafe { im::index_free(p.cast(), c"apr.zstd.chunks.invalid".as_ptr()) };
         return None;
     }
@@ -317,23 +297,6 @@ pub(crate) unsafe fn zstd_mount_release() {
 /// `zstd_mount_join` wrote it before `LOAD_STATE` turned ready).
 fn ready_mount() -> Option<&'static ZstdMount> {
     (LOAD_STATE.load(Ordering::Acquire) == PACK_LOAD_READY).then(|| unsafe { &*ZSTD_MOUNT.get() })
-}
-
-fn fixed_bytes(_chunks: usize) -> usize {
-    #[cfg(all(not(test), target_os = "freebsd"))]
-    if super::super::banana_network::fixed_enabled() {
-        return _chunks.div_ceil(8);
-    }
-    0
-}
-
-fn map_entry(bits: &[u8], chunk: u32) -> Option<u8> {
-    let byte = *bits.get((chunk / 8) as usize)?;
-    Some(((byte >> (chunk % 8)) & 1) * 2)
-}
-
-pub(crate) fn fixed_source(chunk: u32) -> Option<u8> {
-    map_entry(ready_mount()?.fixed?, chunk)
 }
 
 pub(crate) fn zstd_index() -> Option<&'static ZstdIndex> {

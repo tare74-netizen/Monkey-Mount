@@ -6,6 +6,13 @@ use super::*;
 use crate::rt::index::IndexIo;
 use core::ptr::copy_nonoverlapping;
 
+// The existing Forge task holds the global chunk number. No per-file
+// restart, extra index allocation, or counter based on arrival order.
+fn fixed_owner(strict: bool, global_chunk: u32) -> Option<u8> {
+    if !strict { return None; }
+    Some(if global_chunk & 1 == 0 { 2 } else { 0 }) // LAN only / USB only
+}
+
 /// A copy of decoded bytes into the caller's buffer, timed in debug builds.
 #[inline(always)]
 unsafe fn timed_copy(src: *const u8, dst: *mut u8, len: usize) {
@@ -700,7 +707,11 @@ unsafe fn prepare_exact_task_window(
         // chunk.
         let chunk_count = pack_chunk_count(state);
         // Adjacent global chunks alternate sources in Fixed. Other modes keep coalescing.
-        let fixed = if zstd_mode() { zstd::fixed_source(global_chunk) } else { None };
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        let strict = zstd_mode() && super::super::banana_network::fixed_enabled();
+        #[cfg(not(all(not(test), target_os = "freebsd")))]
+        let strict = false;
+        let fixed = fixed_owner(strict, global_chunk);
         let next = (pipeline.task_index + 1..pipeline.task_count)
             .take(if fixed.is_some() { 0 } else { usize::MAX })
             .map_while(|task_index| {
