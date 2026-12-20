@@ -392,7 +392,7 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
         (_, p) if p.starts_with("/api/banana-network/") => {
             // Network mutation owns the existing work lock, preventing local
             // scanning/registration from racing the network install.
-            let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache") {
+            let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/read-modes"|"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache") {
                 match state.work.try_lock() { Ok(g) => Some(g), Err(_) => return reply(409,"text/plain","local engine busy") }
             } else { None };
             let tracked=_work.is_some() && method=="POST" && !matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile");
@@ -401,6 +401,7 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
             if toast{sys::notify("Banana Network - preparing operation");}
             let network_result: Option<std::io::Result<serde_json::Value>> = match (method,p) {
                 ("GET","/api/banana-network/progress") => Some(Ok(crate::network::progress_snapshot())),
+                ("POST","/api/banana-network/read-modes") => Some(crate::network_launch::read_modes(state,body)),
                 ("POST","/api/banana-network/install") => Some(crate::network_launch::install(state,body)),
                 ("GET","/api/banana-network/installed") => Some(Ok(serde_json::json!({"games":crate::network_launch::list().into_iter().map(|mut g|{if let Some(tid)=g["title_id"].as_str().map(str::to_owned){g["ownership"]=crate::network_launch::describe(state,&tid,None,None);}g}).collect::<Vec<_>>()}))),
                 ("POST","/api/banana-network/uninstall") => Some(network_uninstall(state,body)),
@@ -1619,6 +1620,9 @@ fn switch_source(state:&State,body:&[u8])->Reply {
             let (code,data)=crate::network::handle("POST","/api/banana-network/stage",req.as_bytes(),||state.mutation_hold());
             if code!=200{return Err(Error::other(format!("Target preparation failed; old Home unchanged: {data}")))}
             let staged:Value=serde_json::from_str(&data).map_err(Error::other)?;
+            if crate::network_launch::read_mode(&v)?!=0 && !crate::network_launch::dual_available(state,&staged,tid)? {
+                return Err(Error::other("Dual requires a matching USB archive; old Home unchanged"))
+            }
             if staged["archive"]["verified"]!=true{return Err(Error::other("Only verified ZSTD network sources can be switched"))}
             None
         }else{return Err(Error::other("Unknown target kind"))};
@@ -1650,7 +1654,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
                 state.wake();Ok(json!({"queued":true,"message":"New local source queued. Verify Home and mount before launch; previous source retained."}))
             }else{
                 // No automatic cleanup of previous network cache generations during a source switch.
-                let installed=crate::network_launch::install(state,json!({"path":path,"force":false,"preserve_old_cache":true}).to_string().as_bytes())?;
+                let installed=crate::network_launch::install(state,json!({"path":path,"force":false,"read_mode":v["read_mode"],"preserve_old_cache":true}).to_string().as_bytes())?;
                 let check=crate::source_guard::describe(state,tid)?;
                 if check["owner"]!="network"||check["network"]["source"].as_str()!=Some(path)||check["network"]["host"]!=v["host"]||check["network"]["port"]!=v["port"]{return Err(Error::other("New network registration not verified; inspect before retry"))}
                 journal["phase"]=json!("verified");crate::network::atomic_json(&intent,&journal)?;

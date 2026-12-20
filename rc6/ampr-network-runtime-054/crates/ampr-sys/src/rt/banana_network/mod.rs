@@ -8,7 +8,7 @@ use ampr_format::{banana_wire::{self,request}, Error,Result};
 use core::{ffi::c_int,sync::atomic::{AtomicU32,Ordering}};
 use super::{sync::{Mutex,Once,SyncCell},sys};
 const MAX_ROOT:usize=4000;
-struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,dual:bool,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
+struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,mode:u8,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
 static INIT:Once=Once::new();
 static CONFIG:SyncCell<Option<Config>>=SyncCell::new(None);
 // Each slot owns one persistent connection. No lock is held across an unrelated
@@ -36,8 +36,8 @@ fn config()->Result<&'static Config>{
             if !(ip[0]==10 || ip[0]==172&&(16..=31).contains(&ip[1]) || ip[0]==192&&ip[1]==168 || ip[0]==169&&ip[1]==254){return Err(Error::Invalid)}
             let port=u16::from_be_bytes([h[12],h[13]]);let timeout=h[14];let flags=h[15];let workers=h[16] as usize;
             let root_len=u16::from_be_bytes([h[18],h[19]]) as usize;
-            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||h[17]>1{return Err(Error::Invalid)}
-            let mut cfg=Config{ip,port,timeout,flags,dual:h[17]==1,workers,root_len,root:[0;MAX_ROOT]};
+            if port==0||!(1..=60).contains(&timeout)||!(1..=8).contains(&workers)||root_len>MAX_ROOT||h[17]>2{return Err(Error::Invalid)}
+            let mut cfg=Config{ip,port,timeout,flags,mode:h[17],workers,root_len,root:[0;MAX_ROOT]};
             read_exact_at(fd,&mut cfg.root[..root_len],20)?;
             if root_len!=0&&!banana_wire::valid_path(&cfg.root[..root_len]){return Err(Error::Invalid)}
             Ok(cfg)
@@ -150,7 +150,7 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
         if fd<0{return}
         let parsed=(||->Result<ReplicaPlan>{
             let mut h=[0u8;32];read_exact_at(fd,&mut h,0)?;
-            if &h[..8]!=b"BREP0001"||h[14..16]!=[2,0]||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
+            if &h[..8]!=b"BREP0001"||(h[14..16]!=[2,0] && h[14..16]!=[1,1])||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
             let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
             let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
             if volumes!=index.volume_count()||volumes==0||volumes>4096||roots!=1{return Err(Error::Invalid)}
@@ -248,12 +248,22 @@ pub(crate) struct Route {
     /// 2 lane only (reactor `queue_pack_pread_src`).
     pub src:u8,
 }
-/// Resolve a prepared route by window start. No shared-source race.
+/// Fixed assigns by window start. Dynamic lets both readers claim the task.
 pub(crate) fn route_read(volume:u16,offset:u64,len:usize)->Result<Route> {
     let cfg=config()?;let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
     if offset.checked_add(len as u64).is_none_or(|end|end>index.volume_size(u32::from(volume)).unwrap_or(0)){return Err(Error::OutOfRange)}
-    if cfg.dual {
+    if cfg.mode!=0 {
         let plan=local_plan(index).ok_or(Error::Invalid)?;
+        if cfg.mode==2 {
+            if plan.map!=[1,1] {return Err(Error::Invalid)}
+            let net=lanes::ensure_started(cfg.workers);
+            return match pin_replica(volume,index) {
+                Some((fd,pin))=>Ok(Route{fd,pin,src:if net {1} else {0}}),
+                None if net=>Ok(Route{fd:-1,pin:0,src:2}),
+                None=>Err(Error::Io),
+            };
+        }
+        if plan.map!=[2,0] {return Err(Error::Invalid)}
         if mapped_source(plan.map,offset)==0 {
             let (fd,pin)=pin_replica(volume,index).ok_or(Error::Io)?;
             return Ok(Route{fd,pin,src:0});
