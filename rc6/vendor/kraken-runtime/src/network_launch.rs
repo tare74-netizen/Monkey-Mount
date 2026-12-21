@@ -74,10 +74,24 @@ fn copy_libs(src:&Path,dst:&Path,filter_full:bool,from_fakelib2:bool)->io::Resul
         if ty.is_dir(){copy_libs(&p,&out,filter_full,from_fakelib2)?;}else if ty.is_file(){let name=e.file_name();let name=name.to_string_lossy();if name.eq_ignore_ascii_case("libSceAmpr.sprx")||(filter_full&&(name.eq_ignore_ascii_case("libkernel.sprx")||(!from_fakelib2&&name.eq_ignore_ascii_case("libSceSaveData.native.sprx")))){continue}let b=fs::read(&p)?;atomic_bytes(&out,&b,0o777)?;}
     }Ok(())
 }
-pub(crate) fn read_mode(request:&Value)->io::Result<()>{
+fn usb_candidates(state:&State,tid:&str)->Vec<PathBuf>{
+    let candidates:Vec<PathBuf>=state.games.lock().unwrap().iter()
+        .filter(|g|g.src.title_id==tid&&g.src.kind==crate::scan::Kind::Folder(crate::scan::Packing::Zstd))
+        .map(|g|g.src.path.clone()).collect();
+    candidates.into_iter().filter(|p|(0..=7).any(|i|p.starts_with(PathBuf::from(format!("/mnt/usb{i}"))))).collect()
+}
+pub(crate) fn check_split(state:&State,staged:&Value,tid:&str)->io::Result<()> {
+    let app0=PathBuf::from(network::string(staged,"path")?);
+    let cfg=network::read_json_file(&app0.join("network.json"),16*1024*1024)?;
+    if network::string(&cfg,"title_id")?!=tid {return Err(error("Staged title changed"))}
+    network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).map(|_|())
+}
+
+pub(crate) fn read_mode(request:&Value)->io::Result<bool>{
     match request.get("read_mode").filter(|x|!x.is_null()).map(Value::as_str) {
-        None|Some(Some("single"))=>Ok(()),
-        _=>Err(error("RC49.1 supports Single LAN only")),
+        None|Some(Some("single"))=>Ok(false),
+        Some(Some("split"))=>Ok(true),
+        _=>Err(error("Choose Single LAN or Split 50/50")),
     }
 }
 
@@ -87,10 +101,10 @@ pub(crate) fn read_modes(state:&State,body:&[u8])->io::Result<Value>{
     let tid=network::string(&req,"title_id")?;
     if !valid_tid(tid){return Err(error("Invalid title"))}
     let single=json!({"modes":["single"]});
-    Ok(single)
+    if usb_candidates(state,tid).is_empty(){Ok(single)}else{Ok(json!({"modes":["single","split"],"requires_verification":true}))}
 }
 
-fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
+fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
@@ -145,6 +159,11 @@ fn prepare_runtime(app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
     let workers=network::num(options,"workers")?.clamp(1,8)as u8;
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
     network::validate_staged_index(app0)?;
+    let flags=if split {
+        let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold())?;
+        atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
+        flags | 0x40
+    } else {flags};
     // RC3.1.1 readers require reserved byte 17 to be zero.
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
@@ -192,7 +211,7 @@ pub(crate) fn describe(state:&State,tid:&str,cfg:Option<&Value>,path:Option<&str
                 let home=register::home_db_presence(tid).ok().map(|(_,b)|b);
                 let status=if !same{"other_network"}else if v["status"]=="installed"{"network"}else{"pending"};
                 let prepared=if home==Some(true)&&m=="mounted"&&v["status"]=="installed"{owner_path(tid,&v).ok().and_then(|p|network::read_json_file(&p.join("network.json"),16*1024*1024).ok()).map(|p|p["profile"].clone())}else{None};
-                json!({"state":status,"mount":m,"home":home,"detail":v["status"],"source":v["remote_root"],"host":v["host"],"port":v["port"],"prepared_profile":prepared})},
+                json!({"state":status,"mount":m,"home":home,"detail":v["status"],"source":v["remote_root"],"host":v["host"],"port":v["port"],"read_mode":v["read_mode"],"prepared_profile":prepared})},
             Err(e)if e.kind()==io::ErrorKind::NotFound=>{let managed=state.titles.lock().unwrap().contains(tid);match crate::web::network_home_present(tid){Ok(b)if b||managed=>json!({"state":"local_or_foreign","detail":"Existing Home entry or mount; protected"}),Ok(_)=>json!({"state":"available","detail":"No existing Home owner found"}),Err(e)=>json!({"state":"unknown","detail":e.to_string()})}},
             Err(e)=>json!({"state":"unknown","detail":e.to_string()}),
         }
@@ -202,7 +221,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     if state.mutation_hold(){return Err(error("close active game first"))}
     network::progress_phase("ownership_check","",0,0);
     let request:Value=serde_json::from_slice(body).map_err(io::Error::other)?;
-    read_mode(&request)?;
+    let split=read_mode(&request)?;
     let source=network::string(&request,"path")?;let settings=network::load()?;
     let (expected_tid,_,_)=network::inspect_game(&settings,source)?;
     guard_source(state,&expected_tid,&settings,source)?;
@@ -224,9 +243,9 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
         if state.titles.lock().unwrap().contains(tid)||crate::web::network_home_present(tid)?{return Err(error("title already has a local/foreign Home installation; uninstall it explicitly first"))}
     }
     if state.mutation_hold(){return Err(error("game started during preparation"))}
-    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(&app0,&cfg,tid)?;
+    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,split,&app0,&cfg,tid)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
-    let mut owner=json!({"schema":1,"status":"install_pending","read_mode":"single","title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
+    let mut owner=json!({"schema":1,"status":"install_pending","read_mode":(if split {"split"} else {"single"}),"title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
     owner_path(tid,&owner)?;
     // Persist intent BEFORE calling the same installer. On error the title is
     // reserved for a retry; the local scanner cannot take over a partial install.

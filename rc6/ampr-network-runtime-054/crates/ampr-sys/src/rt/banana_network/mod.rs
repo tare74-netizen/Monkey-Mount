@@ -1,5 +1,5 @@
 //! Banana Network: only built into the separate network SPRX. Never returns
-//! successful zero-filled data or falls back to local PAKs. The ordinary AMPR
+//! successful zero-filled data and only uses verified USB copies in Split. The ordinary AMPR
 //! binaries are not modified. Runs in AMPR's existing pack worker, outside PACK_M.
 mod conn;
 use conn::Conn;
@@ -111,5 +111,143 @@ pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let mut spins=0;loop{for slot in &SLOTS[..cfg.workers]{if let Some(_g)=slot.lock.try_lock(){return read_slot(unsafe{&mut *slot.state.get()},cfg,&path[..len],u32::from(volume),offset,out,index)}}spin_pause_or_yield(&mut spins);}
 }
 
+
+pub(crate) fn split_enabled() -> bool {
+    config().is_ok_and(|cfg| cfg.flags & 0x40 != 0)
+}
+
+const REPLICA_ROOT_BYTES:usize=1024;
+const REPLICA_STAMP_BYTES:usize=56;
+const REPLICA_MAX_ROOTS:usize=1;
+struct ReplicaPlan { fd:c_int, roots:usize, volumes:u32, stride:u64 }
+static PLAN_INIT:Once=Once::new();
+static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
+static LOCAL_FAILED:AtomicU32=AtomicU32::new(0);
+struct LocalState {fd:c_int,root:usize,volume:u16,stamp:[u64;7]}
+impl LocalState {
+    const fn new()->Self{Self{fd:-1,root:usize::MAX,volume:u16::MAX,stamp:[0;7]}}
+    fn close(&mut self){
+        if self.fd>=0 {
+            unsafe{sys::real_physical_close(self.fd);}
+            super::fd_cache::ampr_index_fd_pack_note_close();
+        }
+        *self=Self::new();
+    }
+}
+struct LocalSlot {lock:Mutex,state:SyncCell<LocalState>,key:AtomicU32}
+impl LocalSlot {
+    const fn new()->Self{Self{lock:Mutex::new(),state:SyncCell::new(LocalState::new()),key:AtomicU32::new(0)}}
+}
+// Existing pack workers are the only callers. These are reusable read-only
+// descriptors, not extra worker threads or data buffers.
+static LOCAL_SLOTS:[LocalSlot;8]=[const{LocalSlot::new()};8];
+fn file_stamp(fd:c_int)->Result<[u64;7]>{
+    let mut st=super::index::Stat::default();
+    if unsafe{sys::real_physical_fstat(fd,(&mut st as *mut super::index::Stat).cast())}!=0
+        ||!st.is_reg()||st.st_size<0{return Err(Error::Io)}
+    Ok([st.st_size as u64,st.st_dev as u64,st.st_ino as u64,
+        st.st_mtim.tv_sec as u64,st.st_mtim.tv_nsec as u64,
+        st.st_ctim.tv_sec as u64,st.st_ctim.tv_nsec as u64])
+}
+fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
+    PLAN_INIT.call_once(||{
+        let fd=unsafe{sys::real_posix_open(c"/app0/banana-replicas.bin".as_ptr(),0,0)};
+        if fd<0{return}
+        let parsed=(||->Result<ReplicaPlan>{
+            let mut h=[0u8;32];read_exact_at(fd,&mut h,0)?;
+            if &h[..8]!=b"BREP0001"||h[14..16]!=[0;2]||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
+            let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
+            let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
+            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots==0||roots>REPLICA_MAX_ROOTS{return Err(Error::Invalid)}
+            let stride=(2+REPLICA_ROOT_BYTES)as u64+u64::from(volumes)*REPLICA_STAMP_BYTES as u64;
+            if file_stamp(fd)?[0]!=32+stride*roots as u64{return Err(Error::Invalid)}
+            Ok(ReplicaPlan{fd,roots,volumes,stride})
+        })();
+        match parsed{
+            Ok(p)=>unsafe{*PLAN.get()=Some(p)},
+            Err(_)=>{unsafe{sys::real_physical_close(fd);}}
+        }
+    });
+    unsafe{(&*PLAN.get()).as_ref()}
+}
+fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Result<()> {
+    let v=u32::from(volume);
+    if root>=plan.roots||v>=plan.volumes{return Err(Error::OutOfRange)}
+    let expected=index.volume_size(v)?;
+    if offset.checked_add(out.len()as u64).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
+    if s.fd<0||s.root!=root||s.volume!=volume{
+        s.close();
+        let base=32+root as u64*plan.stride;
+        let mut rec=[0u8;2+REPLICA_ROOT_BYTES];read_exact_at(plan.fd,&mut rec,base)?;
+        let n=u16::from_le_bytes([rec[0],rec[1]])as usize;
+        if n==0||n>960{return Err(Error::Invalid)}
+        let r=&rec[2..2+n];
+        if r.len()<9 || !r.starts_with(b"/mnt/usb") || !(b'0'..=b'7').contains(&r[8]) || (r.len()>9 && r[9]!=b'/')||r.contains(&0)||core::str::from_utf8(r).is_err()
+            ||r[1..].split(|&c|c==b'/').any(|p|p.is_empty()||p==b"."||p==b".."){return Err(Error::Invalid)}
+        let mut stamp_bytes=[0u8;REPLICA_STAMP_BYTES];
+        read_exact_at(plan.fd,&mut stamp_bytes,base+(2+REPLICA_ROOT_BYTES)as u64+u64::from(v)*REPLICA_STAMP_BYTES as u64)?;
+        let mut stamp=[0u64;7];
+        for(i,x)in stamp.iter_mut().enumerate(){*x=u64::from_le_bytes(stamp_bytes[i*8..i*8+8].try_into().unwrap());}
+        if stamp[0]!=expected{return Err(Error::Invalid)}
+        let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(v,&mut name)?.as_bytes();
+        let mut path=[0u8;1024];path[..n].copy_from_slice(r);path[n]=b'/';path[n+1..n+1+name.len()].copy_from_slice(name);
+        if !super::fd_cache::ampr_index_fd_cache_release_open_fd_budget_headroom(1){return Err(Error::Io)}
+        let fd=unsafe{sys::real_posix_open(path.as_ptr().cast(),0,0)};
+        if fd<0{return Err(Error::Io)}
+        super::fd_cache::ampr_index_fd_pack_note_open();
+        s.fd=fd;s.root=root;s.volume=volume;s.stamp=stamp;
+        // RC49: identity check only when opening a source.
+        if file_stamp(s.fd)?!=s.stamp{return Err(Error::Invalid)}
+        let mut header=[0u8;64];read_exact_at(fd,&mut header,0)?;
+        ampr_format::zstd::volume_header(&header,index,v)?;
+    }
+    read_exact_at(s.fd,out,offset)?;
+    Ok(())
+}
+
+// Reuse existing pack workers and one descriptor per active USB read.
+// No PACK_M lock or shared pread queue. A failed partial read is overwritten
+// in full by the original reader before the window can become valid.
+fn usb_read(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+    let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
+    let plan=local_plan(index).ok_or(Error::Invalid)?;
+    let key=1+u32::from(volume);
+    let mut spins=0;
+    loop {
+        if LOCAL_FAILED.load(Ordering::Acquire)!=0 {return Err(Error::Io)}
+        for pass in 0..2 {
+            for slot in &LOCAL_SLOTS {
+                if pass==0 && slot.key.load(Ordering::Relaxed)!=key {continue}
+                if let Some(_guard)=slot.lock.try_lock() {
+                    let state=unsafe{&mut *slot.state.get()};
+                    let result=local_read(state,plan,0,volume,offset,out,index);
+                    if result.is_err() {
+                        state.close();
+                        slot.key.store(0,Ordering::Relaxed);
+                    } else {
+                        slot.key.store(key,Ordering::Relaxed);
+                    }
+                    return result
+                }
+            }
+        }
+        spin_pause_or_yield(&mut spins);
+    }
+}
+
+pub(crate) fn read_split_usb(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+    if LOCAL_FAILED.load(Ordering::Acquire)==0 {
+        if usb_read(volume,offset,out).is_ok() {return Ok(())}
+        if LOCAL_FAILED.swap(1,Ordering::AcqRel)==0 {
+            if let Ok(cfg)=config(){log(cfg,b"Split USB unavailable, retrying full range over LAN\n");}
+        }
+    }
+    read_zstd(volume,offset,out)
+}
+
 // Called only after the upstream pack and reactor workers have stopped.
-pub(crate) fn shutdown(){for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}}
+pub(crate) fn shutdown(){
+    for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
+    for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
+    unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}
+}

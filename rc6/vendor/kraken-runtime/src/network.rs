@@ -262,3 +262,85 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();std::env::remove_var("MONKEY_NETWORK_TEST_ROOT");
     }
 }
+
+const REPLICA_MAX_ROOTS:usize=1;
+const REPLICA_ROOT_BYTES:usize=1024;
+type ReplicaStamp=[u64;7];
+
+fn replica_stamp(m:&fs::Metadata)->ReplicaStamp {
+    use std::os::unix::fs::MetadataExt;
+    [m.size(),m.dev(),m.ino(),m.mtime() as u64,m.mtime_nsec() as u64,
+     m.ctime() as u64,m.ctime_nsec() as u64]
+}
+fn replica_file(p:&Path)->io::Result<(fs::File,ReplicaStamp)> {
+    let before=fs::symlink_metadata(p)?;
+    if !before.is_file()||before.file_type().is_symlink(){return Err(err("replica is not a regular file"))}
+    let f=fs::File::open(p)?;
+    let after=f.metadata()?;
+    if !after.is_file()||replica_stamp(&before)!=replica_stamp(&after){return Err(err("replica changed while opening"))}
+    Ok((f,replica_stamp(&after)))
+}
+fn compare_index(a:&Path,b:&Path,blocked:&impl Fn()->bool)->io::Result<bool>{
+    let(mut a,sa)=replica_file(a)?;let(mut b,sb)=replica_file(b)?;
+    if sa[0]!=sb[0]{return Ok(false)}
+    let mut x=vec![0u8;65536];let mut y=vec![0u8;65536];let mut left=sa[0];
+    while left!=0{
+        if blocked(){return Err(err("engine hold during replica verification"))}
+        let n=left.min(x.len()as u64)as usize;
+        a.read_exact(&mut x[..n])?;b.read_exact(&mut y[..n])?;
+        if x[..n]!=y[..n]{return Ok(false)}left-=n as u64;
+    }
+    Ok(replica_stamp(&a.metadata()?)==sa&&replica_stamp(&b.metadata()?)==sb)
+}
+fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<ReplicaStamp>)])->io::Result<Vec<u8>> {
+    if volumes==0||volumes>4096||roots.len()>REPLICA_MAX_ROOTS{return Err(err("invalid replica plan geometry"))}
+    let mut b=b"BREP0001".to_vec();
+    b.extend((volumes as u32).to_le_bytes());b.extend((roots.len()as u16).to_le_bytes());b.extend([0u8;2]);b.extend(archive_id);
+    for(root,stamps)in roots{
+        if root.len()>960||!root.starts_with('/')||root.as_bytes().contains(&0)||stamps.len()!=volumes{return Err(err("invalid replica root"))}
+        b.extend((root.len()as u16).to_le_bytes());b.extend(root.as_bytes());b.resize(b.len()+REPLICA_ROOT_BYTES-root.len(),0);
+        for stamp in stamps{for field in stamp{b.extend(field.to_le_bytes());}}
+    }
+    Ok(b)
+}
+pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>> {
+    let archive=&cfg["archive"];
+    if archive["verified"]!=true || archive["format"]!="zstd" {return Err(err("Split requires verified ZSTD"))}
+    let volumes=archive["volumes"].as_array().ok_or_else(||err("Missing volume list"))?;
+    if volumes.is_empty() || volumes.len()>4096 {return Err(err("Invalid volume count"))}
+    let index=app0.join("ampr_zstd.index");
+    let (mut file,stamp)=replica_file(&index)?;
+    let mut h=[0u8;40];
+    file.read_exact(&mut h)?;
+    if &h[..8]!=b"AMPRZPK1" {return Err(err("Invalid index"))}
+    let mut id=[0;16];
+    id.copy_from_slice(&h[24..40]);
+    for root in candidates {
+        if blocked(){return Err(err("Close active game first"))}
+        if !(0..=7).any(|i|root.starts_with(format!("/mnt/usb{i}"))) || fs::canonicalize(root).ok().as_ref()!=Some(root){continue}
+        let Some(name)=root.to_str().filter(|n|n.len()<=960) else {continue};
+        match compare_index(&index,&root.join("ampr_zstd.index"),&blocked) {
+            Ok(true)=>{},
+            _ if blocked()=>return Err(err("Close active game first")),
+            _=>continue,
+        }
+        let mut stamps=Vec::with_capacity(volumes.len());
+        for (i,v) in volumes.iter().enumerate() {
+            if blocked(){return Err(err("Close active game first"))}
+            let filename=format!("ampr_zstd-{i:03}.pak");
+            if v["name"].as_str()!=Some(filename.as_str()){return Err(err("Wrong volume order"))}
+            let Ok((mut f,st))=replica_file(&root.join(filename)) else {break};
+            let mut header=[0u8;64];
+            if st[0]!=num(v,"size")? || f.read_exact(&mut header).is_err() || &header[..8]!=b"AMPRZDT1"
+                || header[24..40]!=id[..] || u32le(&header,16)?!=i as u32 || u32le(&header,20)?!=volumes.len() as u32 {break}
+            let expected=u32le(&header,60)?;
+            header[60..64].fill(0);
+            if crc(&header)!=expected || num(v,"header_crc32")?!=u64::from(expected) || replica_stamp(&f.metadata()?)!=st {break}
+            stamps.push(st);
+        }
+        if stamps.len()==volumes.len() && replica_stamp(&fs::symlink_metadata(&index)?)==stamp {
+            return encode_replica_plan(id,volumes.len(),&[(name.to_owned(),stamps)])
+        }
+    }
+    Err(err("Split 50/50 requires a scanned USB copy with matching ZSTD index and volume headers"))
+}

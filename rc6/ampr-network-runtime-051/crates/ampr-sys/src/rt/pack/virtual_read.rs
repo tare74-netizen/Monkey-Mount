@@ -502,7 +502,7 @@ pub(crate) unsafe fn advance_virtual_read_aio(
 
             if !pipeline_window_contains(pipeline, &chunk) {
                 if let Some(step) = prepare_exact_task_window(
-                    state, pipeline, file_ptr, offset, length, &chunk, error_out,
+                    state, pipeline, file_ptr, offset, length, &chunk, task.chunk_index, error_out,
                 ) {
                     return step;
                 }
@@ -682,6 +682,7 @@ unsafe fn prepare_exact_task_window(
     logical_offset: u64,
     logical_length: u64,
     chunk: &AmprPackChunkView,
+    chunk_index: u32,
     error_out: *mut c_int,
 ) -> Option<PipelineStep> {
     unsafe {
@@ -695,7 +696,12 @@ unsafe fn prepare_exact_task_window(
         // ends the run too; the main loop fails it in its turn, not this
         // chunk.
         let chunk_count = pack_chunk_count(state);
-        let next = (pipeline.task_index + 1..pipeline.task_count)
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        let split = zstd_mode() && super::super::banana_network::split_enabled();
+        #[cfg(not(all(not(test), target_os = "freebsd")))]
+        let split = false;
+        let (limit, usb) = split_window(split, chunk_index, pipeline.task_index, pipeline.task_count);
+        let next = (pipeline.task_index + 1..limit)
             .map_while(|task_index| {
                 let mut task = AmprPackBlockReadTask::default();
                 (ampr_pack_core_make_task(
@@ -726,7 +732,7 @@ unsafe fn prepare_exact_task_window(
             pack_id: chunk.pack_id,
         };
         let mut prepare_error = 0;
-        let prepared = prepare_exact_window_aio(&range, pipeline, &mut prepare_error);
+        let prepared = prepare_exact_window_aio(&range, pipeline, usb, &mut prepare_error);
         if matches!(
             prepared,
             PipelineStep::YieldIo | PipelineStep::YieldCache | PipelineStep::YieldFd
@@ -1062,4 +1068,20 @@ mod tests {
         assert!(covered(0x30_0000, 0, &none));
         assert!(!covered(usize::MAX - 8, 0x100, &none));
     }
+}
+
+// The first task owns this window. Split must never coalesce across owners.
+fn split_window(split: bool, chunk: u32, current: usize, count: usize) -> (usize, bool) {
+    if split { (current + 1, chunk & 1 != 0) } else { (count, false) }
+}
+
+#[cfg(test)]
+#[test]
+fn split_global_parity_and_window_bounds() {
+    for chunk in 0..4096 {
+        assert_eq!(split_window(false, chunk, 2, 8), (8, false));
+        assert_eq!(split_window(true, chunk, 2, 8), (3, chunk % 2 == 1));
+    }
+    assert_eq!(split_window(true, 101, 0, 1), (1, true));
+    assert_eq!(split_window(true, 102, 3, 4), (4, false));
 }

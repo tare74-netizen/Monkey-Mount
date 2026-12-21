@@ -102,6 +102,7 @@ pub(crate) unsafe fn ensure_pipeline_io_scratch(pipeline: &mut ReadPipelineConte
 pub(crate) unsafe fn prepare_exact_window_aio(
     range: &PipelineIoRange,
     pipeline: &mut ReadPipelineContext,
+    _usb: bool,
     error_out: *mut c_int,
 ) -> PipelineStep {
     unsafe {
@@ -124,7 +125,12 @@ pub(crate) unsafe fn prepare_exact_window_aio(
         if zstd_mode() {
             let dst = core::slice::from_raw_parts_mut(pipeline.io_scratch, range.length as usize);
             let started = stats::now();
-            if super::super::banana_network::read_zstd(range.pack_id, range.offset, dst).is_err() {
+            let result = if _usb {
+                super::super::banana_network::read_split_usb(range.pack_id, range.offset, dst)
+            } else {
+                super::super::banana_network::read_zstd(range.pack_id, range.offset, dst)
+            };
+            if result.is_err() {
                 pipeline.io_range = PipelineIoRange::EMPTY;
                 set_error_out(error_out, SCE_KERNEL_ERROR_EIO);
                 return PipelineStep::Failed;

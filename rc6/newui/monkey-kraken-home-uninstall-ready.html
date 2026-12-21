@@ -213,7 +213,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
     <div><b>Traditional virtual-drive concept</b><p>Monkey Mount began with Monkey Incorporate’s original idea of bringing the convenience of a virtual drive to a homebrew environment: recognising different content formats, reading data on demand and avoiding unnecessary full installation or extraction.</p></div>
     <div><b>Long-term objective</b><p>One Rust-managed engine, format-specific adapters, unified game management and an integrated graphical interface. Kraken is an important technological foundation, not the final destination.</p></div>
   </div></div>
-  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · Network AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC49.1 · Single LAN · BNP2 direct reads. Includes local AMPR 0.5.0–0.5.4 and network AMPR 0.5.0–0.5.4 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
+  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · Network AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC49.1 Split · Single LAN / Split 50/50 · BNP2 direct reads. Includes local AMPR 0.5.0–0.5.4 and network AMPR 0.5.0–0.5.4 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
     <div><b>Rust runtime</b><p>Kraken Mount 0.3.1 provides package parsing, indexed on-demand content access, AMPR, native folder mounting, Home registration and an embedded HTTP service. A small C entrypoint and platform components connect the Rust runtime to the PS5.</p></div>
     <div><b>Banana Drive</b><p>One HTML/CSS/JavaScript interface served by the native runtime, shared by PS5 and external web browsers. The interface is functional but remains unfinished; several planned features and format-specific solutions are missing. No separate ShadowMountPlus or LVD runtime is active.</p></div>
   </div></div>
@@ -584,7 +584,27 @@ function rc3PaintHome(group){
 }
 
 function rc3NetworkCurrent(e){return e.kind==='network'&&!e.installedOnly&&bnCatalogKnown&&rc3CatalogScope===rc3Scope(rc3Config)&&e.host===rc3Config?.host&&Number(e.port)===Number(rc3Config?.port);}
-function rc3ReadMode(){return 'single';}
+const splitChoices=new Map();
+function splitKey(e){return JSON.stringify([e.tid,e.host,Number(e.port),e.path]);}
+function rc3ReadMode(e){
+ if(e.kind!=='network')return 'single';
+ const active=rc3Home.get(e.tid);
+ return splitChoices.get(splitKey(e))??(rc3IsActive(e,active)&&active.network?.read_mode==='split'?'split':'single');
+}
+function splitPicker(e,actions){
+ if(e.kind!=='network'||e.game?.format!=='zstd'||e.installedOnly)return;
+ const label=node('label','detail-muted','Read mode '),select=node('select');
+ for(const [key,text] of [['single','Single LAN'],['split','Split 50/50 · LAN + USB']]){
+  const option=node('option',null,text);option.value=key;select.append(option);
+ }
+ select.value=rc3ReadMode(e);
+ const note=node('p','detail-muted');
+ function draw(){
+  note.textContent=select.value==='split'?'Mount to apply. Requires a scanned matching USB copy. Even chunks use LAN, odd chunks use USB. USB errors retry over LAN.':'Mount to apply. Reads use LAN only.';
+ }
+ select.onchange=()=>{splitChoices.set(splitKey(e),select.value);draw();};
+ label.append(select);actions.append(label,note);draw();
+}
 let rc3Operation=false;
 async function rc3Mount(e,fromRadio=false){
  if(ui.busy||bnBusy||rc3Dirty||rc3Saving||rc3Operation)return;
@@ -688,7 +708,7 @@ function renderDetails(){
  const actions=node('div','action-stack'),mount=button(e.kind==='network'?'Mount from Network':'Mount to Home','primary',()=>void rc3Mount(e)),cache=button('Rebuild cache','secondary',()=>void rc3Rebuild(e)),remove=button('Uninstall from Home','secondary',()=>void rc3Remove(e));
  const mountNote=node('p','detail-muted','Checking action availability…');mountNote.setAttribute('role','status');
  const controls=blocked=>{const busy=blocked||ui.busy||bnBusy||rc3Operation||!isNative()||!validKrakenTitle(e.tid);mount.disabled=busy||!rc3CanSelect(e,rc3Home.get(e.tid));cache.disabled=busy||e.kind==='home'||(e.kind==='local'&&e.game.status==='duplicate')||(e.kind==='network'&&!rc3NetworkCurrent(e));remove.disabled=busy||!rc3IsActive(e,rc3Home.get(e.tid));rc3PaintHome(group);const v=rc3Home.get(e.tid);const reasons=[];if(rc3Dirty)reasons.push('Unsaved profile changes');if(rc3Saving)reasons.push('Profile save in progress');if(blocked&&!rc3Dirty&&!rc3Saving)reasons.push('Profile not ready — see Game settings');if(ui.busy||bnBusy||rc3Operation)reasons.push('Another operation is in progress');if(!isNative())reasons.push('Runtime connection not verified');if(!validKrakenTitle(e.tid))reasons.push('Title ID not verified');if(rc3HomeErrors.has(e.tid))reasons.push('Home check failed: '+rc3HomeErrors.get(e.tid));else if(!v)reasons.push('Home status not checked');else{if(v.running)reasons.push('Title reported running');if(!['local','network','not_visible'].includes(v.owner))reasons.push('Home ownership: '+sgOwnerLabel(v.owner));}if(e.kind==='home')reasons.push('Home-only entry');if(mount.disabled&&!reasons.length)reasons.push('Source eligibility not confirmed');mountNote.textContent=mount.disabled?'Mount unavailable: '+reasons.join(' · '):'Mount available according to current UI checks; runtime verification still required.';};
- controls(true);actions.append(mount,cache,remove,mountNote);
+ controls(true);splitPicker(e,actions);actions.append(mount,cache,remove,mountNote);
  const check=button('Check Home status','secondary',()=>{if(!rc3Dirty&&!rc3Saving)void rc3CheckSelected(group,true);else report('Save game settings first.',true);});
  check.disabled=!validKrakenTitle(e.tid);
  const diagnostics=node('details'),diag=node('div','sg-panel');diagnostics.append(node('summary',null,'Advanced Home diagnostics'),button('Inspect sources / storage','secondary',()=>{if(!rc3Dirty&&!rc3Saving)void sgRender(diag,e.tid,e.kind==='local'?e.path:null,true);}),diag);
