@@ -6,13 +6,6 @@ use super::*;
 use crate::rt::index::IndexIo;
 use core::ptr::copy_nonoverlapping;
 
-// The existing Forge task holds the global chunk number. No per-file
-// restart, extra index allocation, or counter based on arrival order.
-fn fixed_owner(strict: bool, global_chunk: u32) -> Option<u8> {
-    if !strict { return None; }
-    Some(if global_chunk & 1 == 0 { 2 } else { 0 }) // LAN only / USB only
-}
-
 /// A copy of decoded bytes into the caller's buffer, timed in debug builds.
 #[inline(always)]
 unsafe fn timed_copy(src: *const u8, dst: *mut u8, len: usize) {
@@ -327,9 +320,6 @@ pub(crate) unsafe fn cleanup_pipeline_continuation(
             release_pack_fd(pipeline.io_range.pack_id);
             pipeline.pack_fd = -1;
         }
-        if pipeline.replica_pin != 0 && !pipeline.native_accepted {
-            release_replica_pin(pipeline);
-        }
         pipeline.io_range = PipelineIoRange::EMPTY;
         pipeline.io_window_valid = false;
         pipeline.io_window_data = null();
@@ -512,7 +502,7 @@ pub(crate) unsafe fn advance_virtual_read_aio(
 
             if !pipeline_window_contains(pipeline, &chunk) {
                 if let Some(step) = prepare_exact_task_window(
-                    state, pipeline, file_ptr, offset, length, &chunk, task.chunk_index, error_out,
+                    state, pipeline, file_ptr, offset, length, &chunk, error_out,
                 ) {
                     return step;
                 }
@@ -692,7 +682,6 @@ unsafe fn prepare_exact_task_window(
     logical_offset: u64,
     logical_length: u64,
     chunk: &AmprPackChunkView,
-    global_chunk: u32,
     error_out: *mut c_int,
 ) -> Option<PipelineStep> {
     unsafe {
@@ -706,14 +695,7 @@ unsafe fn prepare_exact_task_window(
         // ends the run too; the main loop fails it in its turn, not this
         // chunk.
         let chunk_count = pack_chunk_count(state);
-        // Adjacent global chunks alternate sources in Fixed. Other modes keep coalescing.
-        #[cfg(all(not(test), target_os = "freebsd"))]
-        let strict = zstd_mode() && super::super::banana_network::fixed_enabled();
-        #[cfg(not(all(not(test), target_os = "freebsd")))]
-        let strict = false;
-        let fixed = fixed_owner(strict, global_chunk);
         let next = (pipeline.task_index + 1..pipeline.task_count)
-            .take(if fixed.is_some() { 0 } else { usize::MAX })
             .map_while(|task_index| {
                 let mut task = AmprPackBlockReadTask::default();
                 (ampr_pack_core_make_task(
@@ -744,7 +726,7 @@ unsafe fn prepare_exact_task_window(
             pack_id: chunk.pack_id,
         };
         let mut prepare_error = 0;
-        let prepared = prepare_exact_window_aio(&range, pipeline, fixed, &mut prepare_error);
+        let prepared = prepare_exact_window_aio(&range, pipeline, &mut prepare_error);
         if matches!(
             prepared,
             PipelineStep::YieldIo | PipelineStep::YieldCache | PipelineStep::YieldFd

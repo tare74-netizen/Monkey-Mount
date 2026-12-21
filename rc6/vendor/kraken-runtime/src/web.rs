@@ -400,7 +400,6 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
             if tracked{crate::network::progress_begin(p.trim_start_matches("/api/banana-network/"));}
             if toast{sys::notify("Banana Network - preparing operation");}
             let network_result: Option<std::io::Result<serde_json::Value>> = match (method,p) {
-                ("GET","/api/banana-network/io-meter") => Some(io_meter_sample()),
                 ("GET","/api/banana-network/progress") => Some(Ok(crate::network::progress_snapshot())),
                 ("POST","/api/banana-network/read-modes") => Some(crate::network_launch::read_modes(state,body)),
                 ("POST","/api/banana-network/install") => Some(crate::network_launch::install(state,body)),
@@ -1621,9 +1620,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
             let (code,data)=crate::network::handle("POST","/api/banana-network/stage",req.as_bytes(),||state.mutation_hold());
             if code!=200{return Err(Error::other(format!("Target preparation failed; old Home unchanged: {data}")))}
             let staged:Value=serde_json::from_str(&data).map_err(Error::other)?;
-            if crate::network_launch::read_mode(&v)?!=0 && !crate::network_launch::dual_available(state,&staged,tid)? {
-                return Err(Error::other("Dual requires a matching USB archive; old Home unchanged"))
-            }
+            crate::network_launch::read_mode(&v)?;
             if staged["archive"]["verified"]!=true{return Err(Error::other("Only verified ZSTD network sources can be switched"))}
             None
         }else{return Err(Error::other("Unknown target kind"))};
@@ -1655,7 +1652,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
                 state.wake();Ok(json!({"queued":true,"message":"New local source queued. Verify Home and mount before launch; previous source retained."}))
             }else{
                 // No automatic cleanup of previous network cache generations during a source switch.
-                let installed=crate::network_launch::install(state,json!({"path":path,"force":false,"read_mode":v["read_mode"],"io_meter":v["io_meter"],"preserve_old_cache":true}).to_string().as_bytes())?;
+                let installed=crate::network_launch::install(state,json!({"path":path,"force":false,"read_mode":v["read_mode"],"preserve_old_cache":true}).to_string().as_bytes())?;
                 let check=crate::source_guard::describe(state,tid)?;
                 if check["owner"]!="network"||check["network"]["source"].as_str()!=Some(path)||check["network"]["host"]!=v["host"]||check["network"]["port"]!=v["port"]{return Err(Error::other("New network registration not verified; inspect before retry"))}
                 journal["phase"]=json!("verified");crate::network::atomic_json(&intent,&journal)?;
@@ -1679,40 +1676,4 @@ fn switch_source(state:&State,body:&[u8])->Reply {
     let msg=match &result{Ok(v)=>v["message"].as_str().unwrap_or("Switch request completed").to_owned(),Err(e)=>e.to_string()};
     crate::network::progress_finish(result.is_ok(),&msg);
     match result{Ok(v)=>reply(200,"application/json",v.to_string()),Err(e)=>reply(409,"text/plain",format!("{e}. Review the SourceGuard journal. A safe local rollback may be queued only if no new Home installation remains."))}
-}
-
-// The browser sees counters only. No listener on LAN and no background worker.
-fn io_meter_sample()->std::io::Result<serde_json::Value>{
-    use std::{net::UdpSocket, sync::Mutex, time::Instant, io::ErrorKind};
-    struct Meter { socket:UdpSocket, last:Option<([u64;19],Instant)> }
-    static STATE:Mutex<Option<Meter>>=Mutex::new(None);
-    let mut slot=STATE.lock().map_err(|_|std::io::Error::other("meter lock"))?;
-    if slot.is_none(){
-        let socket=UdpSocket::bind("127.0.0.1:39149")?;
-        socket.set_nonblocking(true)?;
-        *slot=Some(Meter{socket,last:None});
-    }
-    let m=slot.as_mut().unwrap();
-    let mut buf=[0u8;161];
-    for _ in 0..256 {
-        match m.socket.recv_from(&mut buf){
-            Ok((160,addr)) if addr.ip().is_loopback() && &buf[..8]==b"MMIO0001"=>{
-                let mut row=[0u64;19];
-                for (n,b) in row.iter_mut().zip(buf[8..160].chunks_exact(8)){
-                    *n=u64::from_le_bytes(b.try_into().unwrap());
-                }
-                if row[0]!=0 && row[1]>=row[0] && matches!(row[2],0|2|3)
-                    && m.last.as_ref().is_none_or(|(old,_)|row[1]>old[1]){
-                    m.last=Some((row,Instant::now()));
-                }
-            }
-            Ok(_)=>continue,
-            Err(e) if e.kind()==ErrorKind::WouldBlock=>break,
-            Err(e)=>return Err(e),
-        }
-    }
-    Ok(match &m.last {
-        Some((row,t))=>serde_json::json!({"sample":row,"age_ms":t.elapsed().as_millis() as u64}),
-        None=>serde_json::json!({"sample":null})
-    })
 }

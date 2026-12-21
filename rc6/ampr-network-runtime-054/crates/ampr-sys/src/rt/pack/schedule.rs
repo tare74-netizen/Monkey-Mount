@@ -341,7 +341,6 @@ pub(crate) unsafe fn release_pipeline_locked(state: *mut PackState, owner: u32) 
     let free_head = (*state).pipeline_free_head;
     let pipeline = &mut (*state).pipelines[index as usize];
     if pipeline.pack_fd >= 0
-        || pipeline.replica_pin != 0
         || pipeline.native_accepted
         || native_submitted(pipeline).load(Ordering::Acquire)
         || pipeline.decoded_lease.entry != INVALID_INDEX
