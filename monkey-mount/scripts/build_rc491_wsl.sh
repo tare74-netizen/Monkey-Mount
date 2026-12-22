@@ -8,7 +8,11 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 old=$(realpath -e "$1")
-[[ "$old" == "$HOME"/monkey-backups/rc49-fixed-* ]]
+test -d "$old/dependencies/ampr-cargo"
+test -d "$old/dependencies/network-cargo"
+test -d "$old/dependencies/source-files"
+test -f "$old/dependencies.sha256"
+test -f "$old/original-inputs/vendor/kraken-runtime/vendor/ampr-emu-ng/libSceAmpr-0.5.4.sprx"
 ref=$(git rev-parse --verify "${RC491_REF:-HEAD}^{commit}")
 out=$(mktemp -d "$HOME/monkey-backups/rc49-dualll-XXXXXXXX")
 echo "BUILD: $out"
@@ -25,15 +29,15 @@ cd "$out/monkey-mount"
 
 mkdir -p build
 for cache in ampr-cargo network-cargo; do
-    cp -a --reflink=auto "$old/rc6/build/$cache" build/
+    cp -a --reflink=auto "$old/dependencies/$cache" build/
 done
 for d in ampr-network-runtime-050 ampr-network-runtime-051 ampr-network-runtime ampr-053 ampr-network-runtime-054; do
     for f in ps5/target/x86_64-ps5-freebsd.json ps5/prx/prx.script; do
-        install -D -m644 "$old/rc6/$d/$f" "$d/$f"
+        install -D -m644 "$old/dependencies/source-files/$d/$f" "$d/$f"
     done
 done
 f=vendor/kraken-runtime/vendor/ampr-emu-ng/libSceAmpr-0.5.4.sprx
-install -D -m644 "$old/rc6/$f" "$f"
+install -D -m644 "$old/original-inputs/$f" "$f"
 echo "61ad78cf0bcb8baa5f64d356139b501e696818dcf58dcd64828d0b1b2c753e15  $f" | sha256sum -c -
 echo "842e4cc51b43dfd3c2635ef1e8bc3c2e95a9332842108c8ed0485c2652c4ddde  kraken-reader/src/lib.rs" | sha256sum -c -
 install -D -m644 kraken-reader/src/lib.rs vendor/kraken-runtime/target/ps5/.kraken-reader-src/lib.rs
