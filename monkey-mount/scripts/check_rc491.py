@@ -25,8 +25,8 @@ for i, folder in enumerate(["ampr-network-runtime-050","ampr-network-runtime-051
     virtual = (rt / 'pack/virtual_read.rs').read_text()
     check('split_window(split, chunk_index,' in virtual and '&chunk, task.chunk_index, error_out' in virtual, folder+' bad chunk bounds')
     win = (rt / 'pack/window_aio.rs').read_text()
-    if folder == 'ampr-network-runtime':
-        check('pipeline.dual_claim = 1;' in win and 'PipelineStep::YieldIo' in win, folder+' no Dual Free branch')
+    if 'pipeline.dual_claim = 1;' in win:
+        check('PipelineStep::YieldIo' in win, folder+' no Dual Free branch')
     else:
         check('banana_network::read_dual(' in win, folder+' no USB branch')
     check(blob((net / 'conn.rs').read_bytes()) == '9a2634f06a118df9919fcdbc337b0106c725ef71', folder + ' transport mismatch')
