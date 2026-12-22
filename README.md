@@ -99,7 +99,6 @@ Kraken Mount: Quer3q and contributors.
 Original reader development: respective upstream authors
 and contributors, including Quer3q and drakmor.
 
-AI-assisted software development was used.
 
 ## Repository layout
 

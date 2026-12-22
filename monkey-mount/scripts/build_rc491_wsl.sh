@@ -3,7 +3,11 @@
 set -Eeuo pipefail
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-old=$(realpath -e "${1:-$(cat "$HOME/monkey-backups/rc49-fixed-latest.txt")}")
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 <verified-dependency-snapshot>" >&2
+    exit 2
+fi
+old=$(realpath -e "$1")
 [[ "$old" == "$HOME"/monkey-backups/rc49-fixed-* ]]
 ref=$(git rev-parse --verify "${RC491_REF:-HEAD}^{commit}")
 out=$(mktemp -d "$HOME/monkey-backups/rc49-dualll-XXXXXXXX")
@@ -48,7 +52,7 @@ for i in 0 1 2 3 4; do
   docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e CARGO_HOME=/cargo-cache -e CARGO_NET_OFFLINE=true -e CARGO_BUILD_JOBS=3 \
     -v "$work/$dir:/work" -v "$work/build/ampr-cargo:/cargo-cache" -w /work \
-    ampr-emu-ng-ps5:latest make verify OUT=out/split AMPR_MEM_REPORT=0 AMPR_GIT_REV=rc491dll
+    sha256:d5070b96cfd9f3c0db11339b663b2ee031639b5c96e46b956b5d55c88dfd4a5e make verify OUT=out/split AMPR_MEM_REPORT=0 AMPR_GIT_REV=rc491dll
   file="$dir/out/split/libSceAmpr.sprx"
   grep -aFq "BNET connected AMPR 0.5.$i Network" "$file"
   grep -aFq 'Dual USB unavailable' "$file"
@@ -64,7 +68,7 @@ cp "$out/build-inputs.sha256" SHA256SUMS
 mkdir -p build/network-full
 docker run --rm --network none --user "$(id -u):$(id -g)" \
  -e HOME=/tmp -e CARGO_HOME=/work/build/network-cargo -e CARGO_NET_OFFLINE=true \
- -e CARGO_BUILD_JOBS=3 -v "$PWD:/work" -w /work monkeyvd-kraken-ps5:latest \
+ -e CARGO_BUILD_JOBS=3 -v "$PWD:/work" -w /work sha256:807e69f20166ac113cf1756432f5dcbdca36ee9249900a1641105d92a5a1d4b8 \
  bash /work/scripts/build_network_in_docker.sh
 python3 - "$elf" <<'PY'
 from pathlib import Path
