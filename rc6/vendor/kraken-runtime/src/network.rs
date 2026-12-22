@@ -305,7 +305,7 @@ fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<Repl
 }
 pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>> {
     let archive=&cfg["archive"];
-    if archive["verified"]!=true || archive["format"]!="zstd" {return Err(err("Split requires verified ZSTD"))}
+    if archive["verified"]!=true || archive["format"]!="zstd" {return Err(err("Dual requires verified ZSTD"))}
     let volumes=archive["volumes"].as_array().ok_or_else(||err("Missing volume list"))?;
     if volumes.is_empty() || volumes.len()>4096 {return Err(err("Invalid volume count"))}
     let index=app0.join("ampr_zstd.index");
@@ -342,5 +342,5 @@ pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:imp
             return encode_replica_plan(id,volumes.len(),&[(name.to_owned(),stamps)])
         }
     }
-    Err(err("Split 50/50 requires a scanned USB copy with matching ZSTD index and volume headers"))
+    Err(err("Dual requires a scanned USB copy with matching ZSTD index and volume headers"))
 }

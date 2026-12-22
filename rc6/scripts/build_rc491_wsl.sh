@@ -6,12 +6,17 @@ cd "$root"
 old=$(realpath -e "${1:-$(cat "$HOME/monkey-backups/rc49-fixed-latest.txt")}")
 [[ "$old" == "$HOME"/monkey-backups/rc49-fixed-* ]]
 ref=$(git rev-parse --verify "${RC491_REF:-HEAD}^{commit}")
-out=$(mktemp -d "$HOME/monkey-backups/rc49-split-XXXXXXXX")
+out=$(mktemp -d "$HOME/monkey-backups/rc49-dualll-XXXXXXXX")
 echo "BUILD: $out"
-exec > >(tee "$out/split.log") 2>&1
-trap 'echo "STOP $LINENO | $out/split.log"' ERR
+exec > >(tee "$out/dualll.log") 2>&1
+trap 'echo "STOP $LINENO | $out/dualll.log"' ERR
 echo "$ref" | tee "$out/revision"
-git archive "$ref" rc6 | tar -x -C "$out"
+if [[ "${RC491_LOCAL_WORKTREE:-0}" == 1 ]]; then
+    cp -a "$root/rc6" "$out/rc6"
+    git diff --binary HEAD -- rc6 > "$out/local.patch"
+else
+    git archive "$ref" rc6 | tar -x -C "$out"
+fi
 cd "$out/rc6"
 
 mkdir -p build
@@ -28,11 +33,11 @@ install -D -m644 "$old/rc6/$f" "$f"
 echo "61ad78cf0bcb8baa5f64d356139b501e696818dcf58dcd64828d0b1b2c753e15  $f" | sha256sum -c -
 echo "842e4cc51b43dfd3c2635ef1e8bc3c2e95a9332842108c8ed0485c2652c4ddde  kraken-reader/src/lib.rs" | sha256sum -c -
 install -D -m644 kraken-reader/src/lib.rs vendor/kraken-runtime/target/ps5/.kraken-reader-src/lib.rs
-test "$(cat vendor/kraken-runtime/src/monkey_version.txt)" = 4.4-rc49.1-split
+test "$(cat vendor/kraken-runtime/src/monkey_version.txt)" = 4.4-rc49.1-dual-ll
 python3 scripts/check_rc491.py
 python3 scripts/check_rendered_ui.py vendor/kraken-runtime/src/ui.html newui/monkey-kraken-home-uninstall-ready.html
 work=$PWD
-elf="build/monkey mount v4.4-rc49.1-split.elf"
+elf="build/monkey mount v4.4-rc49.1-dual-ll.elf"
 verified="$out/NETWORK-SHA256SUMS"
 for i in 0 1 2 3 4; do
   dir=ampr-network-runtime-05$i
@@ -43,10 +48,10 @@ for i in 0 1 2 3 4; do
   docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e CARGO_HOME=/cargo-cache -e CARGO_NET_OFFLINE=true -e CARGO_BUILD_JOBS=3 \
     -v "$work/$dir:/work" -v "$work/build/ampr-cargo:/cargo-cache" -w /work \
-    ampr-emu-ng-ps5:latest make verify OUT=out/split AMPR_MEM_REPORT=0 AMPR_GIT_REV=rc491split
+    ampr-emu-ng-ps5:latest make verify OUT=out/split AMPR_MEM_REPORT=0 AMPR_GIT_REV=rc491dll
   file="$dir/out/split/libSceAmpr.sprx"
   grep -aFq "BNET connected AMPR 0.5.$i Network" "$file"
-  grep -aFq 'Split USB unavailable' "$file"
+  grep -aFq 'Dual USB unavailable' "$file"
   if grep -aEq 'banana_lane|/app0/dual.map' "$file"; then echo "Unexpected dual reader $dir"; exit 1; fi
   mkdir -p "$dst"
   install -m 644 "$file" "$dst/libSceAmpr.sprx"
@@ -65,7 +70,7 @@ python3 - "$elf" <<'PY'
 from pathlib import Path
 import sys
 data=Path(sys.argv[1]).read_bytes()
-if not data.startswith(b'\x7fELF') or b'Split 50/50' not in data:raise SystemExit('Split ELF missing')
+if not data.startswith(b'\x7fELF') or b'Dual ON' not in data:raise SystemExit('Dual ELF missing')
 base=Path('vendor/kraken-runtime/vendor')
 for i in range(5):
     folder='banana-ampr-network'+('' if i==2 else '-05'+str(i))
@@ -77,7 +82,9 @@ for i in range(5):
 PY
 cp "$elf" "$out/"
 cd "$out"
-sha256sum "monkey mount v4.4-rc49.1-split.elf" | tee elf.sha256
-echo "=== RC49.1 SPLIT BUILD PASS ==="
-echo "ELF: $out/monkey mount v4.4-rc49.1-split.elf"
+sha256sum "monkey mount v4.4-rc49.1-dual-ll.elf" | tee elf.sha256
+echo "=== RC49.1 DUAL LL BUILD PASS ==="
+echo "ELF: $out/monkey mount v4.4-rc49.1-dual-ll.elf"
+sha256sum -c elf.sha256
+printf '%s\n' "$out" > "$HOME/.monkey-dualll-latest"
 echo "=== SHAZAM ==="

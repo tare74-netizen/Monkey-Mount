@@ -235,14 +235,69 @@ fn usb_read(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     }
 }
 
-pub(crate) fn read_split_usb(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
-    if LOCAL_FAILED.load(Ordering::Acquire)==0 {
-        if usb_read(volume,offset,out).is_ok() {return Ok(())}
-        if LOCAL_FAILED.swap(1,Ordering::AcqRel)==0 {
-            if let Ok(cfg)=config(){log(cfg,b"Split USB unavailable, retrying full range over LAN\n");}
+mod dual_route;
+static ROUTES:dual_route::Routes=dual_route::Routes::new();
+use core::sync::atomic::AtomicU64;
+static USB_IO:Mutex=Mutex::new();
+static LAN_FAILED:AtomicU32=AtomicU32::new(0);
+static USB_BYTES:AtomicU64=AtomicU64::new(0);
+static LAN_BYTES:AtomicU64=AtomicU64::new(0);
+static LONG:AtomicU64=AtomicU64::new(0);
+static ERRORS:AtomicU64=AtomicU64::new(0);
+static READS:AtomicU64=AtomicU64::new(0);
+static MICROS:AtomicU64=AtomicU64::new(0);
+static PEAK:AtomicU64=AtomicU64::new(0);
+static LAST:AtomicU64=AtomicU64::new(0);
+static REPORT:Mutex=Mutex::new();
+
+fn sample(start:u64,local:bool,bytes:usize,ok:bool){
+    use core::fmt::Write;
+    let now=sys::monotonic_ns();
+    let us=now.saturating_sub(start)/1000;
+    let o=Ordering::Relaxed;
+    if ok {
+        let n=if local {&USB_BYTES}else{&LAN_BYTES};
+        n.fetch_add(bytes as u64,o);
+    }else{ERRORS.fetch_add(1,o);}
+    READS.fetch_add(1,o);
+    MICROS.fetch_add(us,o);
+    PEAK.fetch_max(us,o);
+    if us>20000{LONG.fetch_add(1,o);}
+    let last=LAST.load(o);
+    if last!=0 && now.saturating_sub(last)<1_000_000_000{return}
+    let Some(_guard)=REPORT.try_lock() else{return};
+    if LAST.compare_exchange(last,now,o,o).is_err(){return}
+    let mut line=LogLine{buf:[b' ';192],len:0};
+    if write!(&mut line,"D1 {} {} {} {} {} {} {} {} {} {} END",
+        now/1_000_000,USB_BYTES.load(o),LAN_BYTES.load(o),READS.load(o),
+        MICROS.load(o),PEAK.load(o),LONG.load(o),LOCAL_FAILED.load(o),ERRORS.load(o),LAN_FAILED.load(o)).is_err(){return}
+    // Fixed-size management file created while staging. Never create a source file.
+    let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.stats".as_ptr(),0x101,0)};
+    if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}
+}
+pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+    let start=sys::monotonic_ns();
+    let ticket=ROUTES.take(LOCAL_FAILED.load(Ordering::Acquire)==0);
+    let mut used_usb=false;
+    if ticket.local || LAN_FAILED.load(Ordering::Acquire)!=0 {
+        let _io=USB_IO.lock();
+        if usb_read(volume,offset,out).is_ok(){used_usb=true;}
+        else if LOCAL_FAILED.swap(1,Ordering::AcqRel)==0 {
+            if let Ok(cfg)=config(){log(cfg,b"Dual USB unavailable, retrying full range over LAN\n");}
         }
     }
-    read_zstd(volume,offset,out)
+    // A partial USB failure must be fully overwritten before success.
+    let mut r=if used_usb{Ok(())}else{read_zstd(volume,offset,out)};
+    if r.is_err() && LOCAL_FAILED.load(Ordering::Acquire)==0 {
+        let _io=USB_IO.lock();
+        if usb_read(volume,offset,out).is_ok(){
+            LAN_FAILED.store(1,Ordering::Release);
+            used_usb=true;r=Ok(());
+        }else{LOCAL_FAILED.store(1,Ordering::Release);}
+    }
+    drop(ticket);
+    sample(start,used_usb,out.len(),r.is_ok());
+    r
 }
 
 // Called only after the upstream pack and reactor workers have stopped.

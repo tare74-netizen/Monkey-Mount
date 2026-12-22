@@ -720,8 +720,8 @@ unsafe fn prepare_exact_task_window(
         let Some((end, _)) = ampr_format::run::exact_run_end(
             begin,
             chunk.stored_size as u64,
-            PACK_PIPELINE_IO_BYTES as u64,
-            EXACT_READ_GAP_MAX_BYTES,
+            if split { (PACK_PIPELINE_IO_BYTES as u64).min(1 << 20) } else { PACK_PIPELINE_IO_BYTES as u64 },
+            if split {0} else {EXACT_READ_GAP_MAX_BYTES},
             next,
         ) else {
             return Some(fail_virtual_read(pipeline, SCE_KERNEL_ERROR_EIO, error_out));
@@ -1070,18 +1070,19 @@ mod tests {
     }
 }
 
-// The first task owns this window. Split must never coalesce across owners.
-fn split_window(split: bool, chunk: u32, current: usize, count: usize) -> (usize, bool) {
-    if split { (current + 1, chunk & 1 != 0) } else { (count, false) }
+// Dual routes each checked window at issue time. Preserve ordinary Single reads.
+fn split_window(split: bool, _chunk: u32, current: usize, count: usize) -> (usize, bool) {
+    if split { (current.saturating_add(4).min(count),true) } else { (count,false) }
 }
-
 #[cfg(test)]
 #[test]
-fn split_global_parity_and_window_bounds() {
-    for chunk in 0..4096 {
-        assert_eq!(split_window(false, chunk, 2, 8), (8, false));
-        assert_eq!(split_window(true, chunk, 2, 8), (3, chunk % 2 == 1));
+fn dual_window_bounds(){
+    for chunk in 0..64 {
+        for count in 1..16 {
+            for cur in 0..count {
+                assert_eq!(split_window(false,chunk,cur,count),(count,false));
+                assert_eq!(split_window(true,chunk,cur,count),((cur+4).min(count),true));
+            }
+        }
     }
-    assert_eq!(split_window(true, 101, 0, 1), (1, true));
-    assert_eq!(split_window(true, 102, 3, 4), (4, false));
 }

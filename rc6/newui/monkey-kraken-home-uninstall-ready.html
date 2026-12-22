@@ -213,7 +213,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
     <div><b>Traditional virtual-drive concept</b><p>Monkey Mount began with Monkey Incorporate’s original idea of bringing the convenience of a virtual drive to a homebrew environment: recognising different content formats, reading data on demand and avoiding unnecessary full installation or extraction.</p></div>
     <div><b>Long-term objective</b><p>One Rust-managed engine, format-specific adapters, unified game management and an integrated graphical interface. Kraken is an important technological foundation, not the final destination.</p></div>
   </div></div>
-  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · Network AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC49.1 Split · Single LAN / Split 50/50 · BNP2 direct reads. Includes local AMPR 0.5.0–0.5.4 and network AMPR 0.5.0–0.5.4 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
+  <div class="panel"><h2>Version &amp; components</h2><p>Monkey Mount: v__MONKEY_VERSION__ · Build: __MONKEY_BUILD_ID__</p><p>Kraken foundation: __VERSION__ · Local AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · Network AMPR profile choices: 0.5.0 / 0.5.1 / 0.5.2 / 0.5.3 / 0.5.4 · PlayGo stub: 0.6 · DLC emulator: 0.3 · Protocol: BNP2</p><p>RC49.1 Dual LL · Single LAN / Dual ON · BNP2 direct reads. Includes local AMPR 0.5.0–0.5.4 and network AMPR 0.5.0–0.5.4 support in profiles and cache pinning. File presence or profile selection alone does not prove active in-game module loading until verified on PS5.</p></div><div class="panel"><h2>Current Technical Architecture</h2><div class="about-stack">
     <div><b>Rust runtime</b><p>Kraken Mount 0.3.1 provides package parsing, indexed on-demand content access, AMPR, native folder mounting, Home registration and an embedded HTTP service. A small C entrypoint and platform components connect the Rust runtime to the PS5.</p></div>
     <div><b>Banana Drive</b><p>One HTML/CSS/JavaScript interface served by the native runtime, shared by PS5 and external web browsers. The interface is functional but remains unfinished; several planned features and format-specific solutions are missing. No separate ShadowMountPlus or LVD runtime is active.</p></div>
   </div></div>
@@ -593,17 +593,17 @@ function rc3ReadMode(e){
 }
 function splitPicker(e,actions){
  if(e.kind!=='network'||e.game?.format!=='zstd'||e.installedOnly)return;
- const label=node('label','detail-muted','Read mode '),select=node('select');
- for(const [key,text] of [['single','Single LAN'],['split','Split 50/50 · LAN + USB']]){
-  const option=node('option',null,text);option.value=key;select.append(option);
- }
- select.value=rc3ReadMode(e);
- const note=node('p','detail-muted');
+ const label=node('label','detail-muted'),toggle=node('input'),note=node('p','detail-muted');
+ toggle.type='checkbox';toggle.checked=rc3ReadMode(e)==='split';
+ toggle.setAttribute('role','switch');
+ toggle.setAttribute('aria-label','Dual LAN and USB');
+ const title=node('strong');
  function draw(){
-  note.textContent=select.value==='split'?'Mount to apply. Requires a scanned matching USB copy. Even chunks use LAN, odd chunks use USB. USB errors retry over LAN.':'Mount to apply. Reads use LAN only.';
+  title.textContent=toggle.checked?' Dual ON · LAN + USB':' Dual OFF · Single LAN';
+  note.textContent=toggle.checked?'Mount to apply. Requires a scanned matching USB copy. Up to 4 LAN connections and 1 USB read.':'Mount to apply. Reads use LAN only.';
  }
- select.onchange=()=>{splitChoices.set(splitKey(e),select.value);draw();};
- label.append(select);actions.append(label,note);draw();
+ toggle.onchange=()=>{splitChoices.set(splitKey(e),toggle.checked?'split':'single');draw();};
+ label.append(toggle,title);actions.append(label,note);draw();
 }
 let rc3Operation=false;
 async function rc3Mount(e,fromRadio=false){
@@ -1168,7 +1168,42 @@ const bnLabels={available:'Available',network:'Network Home owner',native:'Conso
 function bnOwnership(game){const o=game.ownership||{state:'unknown'};const el=document.createElement('span');el.title='Ownership at last catalog or installed-list refresh; open SourceGuard for current shared Home evidence.';el.className='bn-state '+(o.state==='available'||(o.state==='network'&&o.mount==='mounted')?'good':'warn');el.textContent='Last list: '+(bnLabels[o.state]||o.state)+(o.running?' · Running':'')+(o.mount?' · Mount: '+o.mount:'');return el;}
 function bnText(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 function bnButton(text,fn,primary=false){const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'secondary');b.textContent=text;b.onclick=fn;return b;}
-async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
+function dualMeter(row,game){
+ const box=node('div','detail-muted'),value=node('p','detail-muted','');
+ let running=false,last=null,timer=null,seq=0;
+ const button=bnButton('Live I/O',()=>{
+  running=!running;clearTimeout(timer);last=null;seq++;
+  button.textContent=running?'Stop I/O display':'Live I/O';
+  value.textContent=running?'Reading counters…':'';
+  if(running)poll(seq);
+ });
+ async function poll(epoch){
+  if(!running||epoch!==seq||!row.isConnected)return;
+  try{
+   const msg=await bnReq('dual-meter',{title_id:game.title_id});
+   if(!running||epoch!==seq||!row.isConnected)return;
+   const fields=String(msg.sample||'').trim().split(/\s+/);
+   if(fields.length!==12||fields[0]!=='D1'||fields[11]!=='END'){
+    value.textContent='Waiting for Dual reads. Remount with Dual ON if needed.';last=null;
+   }else{
+    const a=fields.slice(1,-1).map(Number);
+    if(!a.every(Number.isSafeInteger)||a.some(x=>x<0))throw Error('Invalid sample');
+    const [ms,u,l,n,us,peak,slow,usbDown,errors,lanDown]=a;
+    let rate='Waiting for next sample';
+    if(last&&ms===last[0])rate='Idle or no new sample';
+    if(last&&ms>last[0]&&u>=last[1]&&l>=last[2]){
+      const scale=1/((ms-last[0])*1000),usb=(u-last[1])*scale,lan=(l-last[2])*scale;
+      rate='USB '+usb.toFixed(1)+' · LAN '+lan.toFixed(1)+' · Total '+(usb+lan).toFixed(1)+' MB/s';
+    }
+    value.textContent=rate+' | Session '+n+' reads · avg '+(us/Math.max(1,n)/1000).toFixed(2)+' ms · max '+(peak/1000).toFixed(1)+' ms · >20 ms '+slow+' · errors '+errors+(usbDown?' · USB failed':'')+(lanDown?' · LAN failed':'');
+    last=a;
+   }
+  }catch(e){if(epoch===seq)value.textContent='Meter unavailable: '+String(e.message||e);}
+  if(running&&epoch===seq&&row.isConnected)timer=setTimeout(()=>poll(epoch),1100);
+ }
+ box.append(button,value);row.append(box);
+}
+async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);if(game.read_mode==="split")dualMeter(row,game);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
 $('bn-preview-cache').onclick=()=>bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache',preview:true});bnStatus({...v,eligible_mib:(Number(v.eligible_bytes||0)/1048576).toFixed(2)});},true);
 $('bn-clear-old-cache').onclick=()=>{if(!confirm('Delete unused Banana Network cache generations and old runtime overlays? Current and registered caches, original games and saves are kept.'))return;bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache'});bnStatus({...v,freed_mib:(Number(v.freed_bytes||0)/1048576).toFixed(2)});},true);};
 $('bn-installed-refresh').onclick=()=>bnRun(bnInstalled);$('bn-repair').onclick=()=>bnRun(async()=>{bnStatus(await bnReq('repair',{}));await bnInstalled();},true);

@@ -91,7 +91,7 @@ pub(crate) fn read_mode(request:&Value)->io::Result<bool>{
     match request.get("read_mode").filter(|x|!x.is_null()).map(Value::as_str) {
         None|Some(Some("single"))=>Ok(false),
         Some(Some("split"))=>Ok(true),
-        _=>Err(error("Choose Single LAN or Split 50/50")),
+        _=>Err(error("Choose Single LAN or Dual")),
     }
 }
 
@@ -156,12 +156,13 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     let profile=&resolved_profile;
 
     let timeout=network::num(options,"timeout_sec")?.clamp(1,60)as u8;
-    let workers=network::num(options,"workers")?.clamp(1,8)as u8;
+    let workers=if split {4u8}else{network::num(options,"workers")?.clamp(1,8)as u8};
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
     network::validate_staged_index(app0)?;
     let flags=if split {
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold())?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
+        atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
         flags | 0x40
     } else {flags};
     // RC3.1.1 readers require reserved byte 17 to be zero.
@@ -292,4 +293,17 @@ pub(crate) fn runtime_log(tid:&str)->io::Result<Value>{
     let current=tail(&base.join("banana-runtime.log"),65536)?;
     let previous=tail(&base.join("banana-runtime.previous.log"),65536)?;
     Ok(json!({"ok":true,"title_id":tid,"current":current,"previous":previous}))
+}
+
+pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
+    use std::io::Read;
+    let v=read_record(tid)?;
+    let p=owner_path(tid,&v)?.join("banana-dual.stats");
+    if v["read_mode"]!="split" || !p.exists(){return Ok(json!({"sample":""}))}
+    let m=fs::symlink_metadata(&p)?;
+    if !m.is_file() || m.len()!=192{return Err(error("invalid meter"))}
+    let mut buf=[0u8;192];
+    fs::File::open(p)?.read_exact(&mut buf)?;
+    let value=std::str::from_utf8(&buf).unwrap_or("").trim();
+    Ok(json!({"sample":value}))
 }
