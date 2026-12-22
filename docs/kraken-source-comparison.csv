@@ -1,0 +1,4 @@
+comparison,added_files,removed_files,modified_files,unchanged_files,insertions,deletions
+Kraken031-to-Monkey,8,0,13,35,8701,2593
+Kraken031-to-Kraken060,31,0,34,14,25968,2270
+Kraken060-to-Monkey,8,31,34,14,10269,27859

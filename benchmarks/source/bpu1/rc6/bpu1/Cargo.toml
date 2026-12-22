@@ -1,0 +1,11 @@
+[package]
+name = "bpu1"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ampr-format = { path = "../ampr-network-runtime/crates/ampr-format" }
+serde_json = "1"
+
+[workspace]

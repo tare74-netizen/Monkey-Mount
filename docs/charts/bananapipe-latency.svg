@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="365" viewBox="0 0 960 365">
+<rect width="960" height="365" rx="12" fill="#101820"/>
+<g font-family="Arial,sans-serif" fill="#f1f5f9">
+<text x="30" y="38" font-size="24" font-weight="bold">BananaPipe - Request Latency</text>
+<text x="30" y="65" font-size="14">Mean of individual run P95 latency values</text>
+<text x="30" y="112" font-size="16">1 TCP lanes</text>
+<rect x="220" y="90" width="79.05" height="30" rx="4" fill="#38bdf8"/>
+<text x="309.05" y="111" font-size="15">15.85 ms</text>
+<text x="30" y="167" font-size="16">2 TCP lanes</text>
+<rect x="220" y="145" width="136.37" height="30" rx="4" fill="#38bdf8"/>
+<text x="366.37" y="166" font-size="15">27.33 ms</text>
+<text x="30" y="222" font-size="16">4 TCP lanes</text>
+<rect x="220" y="200" width="259.11" height="30" rx="4" fill="#38bdf8"/>
+<text x="489.11" y="221" font-size="15">51.94 ms</text>
+<text x="30" y="277" font-size="16">8 TCP lanes</text>
+<rect x="220" y="255" width="509.09" height="30" rx="4" fill="#38bdf8"/>
+<text x="739.09" y="276" font-size="15">102.05 ms</text>
+<text x="30" y="347" font-size="12">Monkey Incorporate | Physical PS5 I/O measurements</text>
+</g></svg>

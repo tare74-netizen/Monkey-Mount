@@ -1,0 +1,10 @@
+Monkey Mount: 4.4-rc49.1-dual-ll
+Original build: 20261221T115519Z-c9a70d0dc7b2
+Reader Rust: 1.100.0
+Reader SDK: 0.45
+Runtime Rust: 1.99.0
+Runtime SDK: 0.43
+LLVM: 19
+SQLite: 3.46.1
+Reader Docker image: sha256:d5070b96cfd9f3c0db11339b663b2ee031639b5c96e46b956b5d55c88dfd4a5e
+Runtime Docker image: sha256:807e69f20166ac113cf1756432f5dcbdca36ee9249900a1641105d92a5a1d4b8

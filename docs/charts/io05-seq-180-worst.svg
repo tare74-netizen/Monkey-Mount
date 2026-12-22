@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="684" viewBox="0 0 1000 684">
+<rect width="1000" height="684" rx="12" fill="#101820"/>
+<g font-family="Arial,sans-serif" fill="#f1f5f9">
+<text x="30" y="38" font-size="24" font-weight="bold">Worst Replay Stall Metric</text>
+<text x="30" y="65" font-size="14">Sequential reads | Target consumption 180 MB/s</text>
+<text x="30" y="114" font-size="15">USB only</text>
+<rect x="230" y="95" width="232.69" height="26" rx="3" fill="#94a3b8"/>
+<text x="472.69" y="114" font-size="14">48.910 ms</text>
+<text x="30" y="156" font-size="15">LAN only (4 lanes)</text>
+<rect x="230" y="137" width="82.76" height="26" rx="3" fill="#94a3b8"/>
+<text x="322.76" y="156" font-size="14">17.396 ms</text>
+<text x="30" y="198" font-size="15">Reserve 4 MiB</text>
+<rect x="230" y="179" width="147.54" height="26" rx="3" fill="#38bdf8"/>
+<text x="387.54" y="198" font-size="14">31.012 ms</text>
+<text x="30" y="240" font-size="15">Reserve 8 MiB</text>
+<rect x="230" y="221" width="42.55" height="26" rx="3" fill="#38bdf8"/>
+<text x="282.55" y="240" font-size="14">8.944 ms</text>
+<text x="30" y="282" font-size="15">Urgent 04</text>
+<rect x="230" y="263" width="139.58" height="26" rx="3" fill="#22c55e"/>
+<text x="379.58" y="282" font-size="14">29.339 ms</text>
+<text x="30" y="324" font-size="15">Urgent 1 MiB</text>
+<rect x="230" y="305" width="55.47" height="26" rx="3" fill="#22c55e"/>
+<text x="295.47" y="324" font-size="14">11.659 ms</text>
+<text x="30" y="366" font-size="15">Urgent 2 MiB</text>
+<rect x="230" y="347" width="508.93" height="26" rx="3" fill="#22c55e"/>
+<text x="748.93" y="366" font-size="14">106.974 ms</text>
+<text x="30" y="408" font-size="15">Urgent 4 MiB</text>
+<rect x="230" y="389" width="109.74" height="26" rx="3" fill="#22c55e"/>
+<text x="349.74" y="408" font-size="14">23.066 ms</text>
+<text x="30" y="450" font-size="15">Urgent 8 MiB</text>
+<rect x="230" y="431" width="298.14" height="26" rx="3" fill="#22c55e"/>
+<text x="538.14" y="450" font-size="14">62.668 ms</text>
+<text x="30" y="492" font-size="15">Adaptive low 0</text>
+<rect x="230" y="473" width="121.87" height="26" rx="3" fill="#a78bfa"/>
+<text x="361.87" y="492" font-size="14">25.617 ms</text>
+<text x="30" y="534" font-size="15">Adaptive low 2</text>
+<rect x="230" y="515" width="54.58" height="26" rx="3" fill="#a78bfa"/>
+<text x="294.58" y="534" font-size="14">11.473 ms</text>
+<text x="30" y="576" font-size="15">Adaptive low 4</text>
+<rect x="230" y="557" width="86.34" height="26" rx="3" fill="#a78bfa"/>
+<text x="326.34" y="576" font-size="14">18.147 ms</text>
+<text x="30" y="664" font-size="12">Monkey Incorporate | Benchmark 0.5 | Physical PS5 I/O</text>
+</g></svg>

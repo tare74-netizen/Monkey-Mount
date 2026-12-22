@@ -1,84 +1,162 @@
-<p align="center">
-  <img src="MonkeyMount-v44-SOURCEGUARD-RC2/newui/monkey-mascot.webp" width="260" alt="Monkey Mount mascot holding a disc">
-</p>
+# Monkey Mount
 
-# Monkey Mount — PS5 Homebrew
 
-**Monkey Incorporate · v4.4 RC8 · Current stable release (maintainer-selected)**
+<!-- MONKEY_DOWNLOADS_BEGIN -->
+## Downloads
 
-**Recommended PS5 release:** [Monkey Mount RC8 — PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc8/monkey.mount.v4.4-rc8.elf)
+### Monkey Mount v4.4 RC49.1 Dual LL
 
-[RC8 release and checksum](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc8) · [Tagged RC8 source](https://github.com/tare74-netizen/Monkey-Mount/tree/v4.4-rc8)
+PlayStation 5 — original tested ELF.
 
-RC8 is the maintainer-selected stable release
+Release asset pending publication.
 
-The server is required only for Banana Network / BananaPipe. Local Banana Drive use does not require the server. These archived downloads belong to RC3.1; use the compatible server version for your RC8 setup.
+### Monkey Network Server 1.3.0-dev
 
-- [Windows x64 — desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Windows-x64.zip)
-- [Linux x64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-x64.tar.gz)
-- [Linux x64 — GTK3 desktop application](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-Desktop-x64.tar.gz)
-- [Linux ARM64 — headless server](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc3.1/Monkey-Network-Server-v1.2.0-Linux-ARM64.tar.gz)
+**[Download Network Server — all platforms](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip)**
 
-[**All RC3.1 release files, source code, licenses and checksums**](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc3.1) · [Server documentation](docs/SERVER.md)
+[SHA-256 checksum](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip.sha256)
 
-## Tested environment and compatibility
+| Platform | Edition |
+| --- | --- |
+| Windows x64 | Native Desktop |
+| Linux x64 | GTK Desktop |
+| Linux x64 | Headless Server |
+| Linux ARM64 | Headless Server |
 
-The maintainer's previously documented test environment for **Monkey Mount v4.4 RC3.1** on PS5 firmware 13.60 consists of **Relapse, ELF Loader and KSLite 1.15 DR Test 3 Stable**.
+The ZIP includes all four builds, source code,
+English setup instructions and checksums.
 
-- **KSLite 1.15 DR Test 3 Stable** is recommended when native A53 / Dev Install support is needed and has provided the best results in the maintainer's tests.
-- **KSLite 1.11** has also been tested for ordinary Monkey Mount use when native installation through the Dev menu is not needed.
-- Native installation is optional; a compatible KSLite runtime is still required.
+<!-- MONKEY_DOWNLOADS_END -->
 
-**Recommendation:** Users are advised to stick with a compatible version that has already worked reliably in their own setup, rather than changing a working configuration unnecessarily. Other versions and firmware combinations have not been verified.
 
-## Browser-based management
+**Monkey Incorporate**
 
-Monkey Mount can be managed directly on the PS5. As an additional option, the same management interface can also be accessed from a computer on the same trusted private LAN at `http://CONSOLE_LAN_IP:18765/` (replace `CONSOLE_LAN_IP` with the console's actual local IP address). No separate PC management application is required. This is the console-hosted interface, distinct from the Monkey Network Server's optional host-local dashboard. Never expose the management service to the public internet.
+## Current release
 
-## Release status
+Monkey Mount v4.4-rc49.1-dual-ll
 
-Monkey Mount 5, including the independent Rust Monkey Engine, is the next major development line and is not included in this stable snapshot.
+Companion host software: Monkey Network Server v1.3.0-dev.
 
-RC3.1 was published on 2026-12-09 as a public pre-release. RC2 and RC3.1 are retained as historical candidates. See the [RC3.1 candidate review record](docs/RC3.1-REVIEW.md) for earlier build and validation details.
+## Project overview
 
-## Features
+Monkey Mount extends the original Kraken Mount architecture
+with network storage integration, BananaDrive management,
+BananaPipe networking and combined USB/LAN data delivery.
+
+The project focuses on storage performance, low-latency
+data delivery and practical management tools.
+
+## Components
 
 | Component | Purpose |
-| --- | --- |
-| Web management | Console-hosted management interface, also accessible from a computer on the same trusted private LAN. |
-| Banana Drive | Manages supported package containers, extracted directories and ZSTD/LZ4-packed content on internal and USB storage. |
-| Banana Network | Provides on-demand access to prepared ZSTD content hosted on a trusted local network. |
-| BananaPipe (BNP2) | Custom read-only host-content protocol and corresponding server implementation. |
-| SourceGuard | Identifies storage sources, tracks Home registration ownership and provides guarded source switching. |
-| NativeGuard | Protects native installations by pausing applicable runtime activity when a native title is active. |
-| Storage Inspector | Read-only inspection of storage and potentially unregistered content. |
+|---|---|
+| BananaDrive | Storage management |
+| BananaPipe | Network data transport |
+| USB Pipe | Local storage data delivery |
+| Dual LL | Combined USB and LAN data delivery |
+| Network Server | Host-side library and network services |
+| I/O Benchmarks | Physical hardware performance measurements |
 
-SourceGuard keeps source-specific compatibility profiles and distinguishes verified registrations from unknown or protected installations. The project is designed to preserve original content and saved data; experimental system operations still require backups and careful testing.
+## Performance testing
 
-## Development and validation
+Real-world PS5 I/O benchmarks using actual compressed game
+data, Gigabit Ethernet and a mechanical USB 3.0 hard drive.
 
-The maintainer selected RC3.1 after reporting successful RC3 operation and approving the compact RC3.1 interface on physical hardware. RC3.1 groups matching verified title IDs into one library entry, displays the verified active source, retains source-specific settings and presents compact controls and network status. This is a maintainer report, not a complete regression certification.
+Measurements distinguish initial reads, repeated reads,
+network throughput, combined throughput and latency.
 
-For historical context only, the earlier RC2 release candidate was **4.4-sourceguard-rc2**. A successful console-target build was recorded with build identifier `20261208T154757Z-30a232350440`. The developer subsequently reported good gameplay on physical hardware running firmware 13.60, with no observed gameplay-impacting issues during the sessions tested. This is a user observation, not comprehensive compatibility certification.
+Cached reads must not be interpreted as physical HDD speed.
+Ordered consumption replay is a benchmark analysis method,
+not a replacement for actual I/O operations.
 
-A subsequent clean review checkout build completed with identifier `20261208T180912Z-947ac1666d4c` after verified retrieval of all six inherited inputs. The maintainer subsequently reported that this newly built ELF works as before on the physical console. Comprehensive regression testing remains open.
+## Source comparison
 
-Earlier development builds demonstrated smooth ZSTD streaming on a standard gigabit LAN in successful sessions, with potentially longer initial loading. Faster networks are an area for future validation.
+![Reader source comparison](docs/charts/reader-source-comparison.svg)
 
-Community testing with faster network connections is welcome, especially with a compatible 10GbE USB network adapter on the console connected to a 10GbE LAN. Adapter compatibility and actual throughput have not been verified. A 10 Gbit/s USB interface alone does not guarantee 10GbE performance.
+The Kraken-based management component was compared against
+Kraken Mount v0.3.1.
 
-A related independent project worth testing is [tom-ps5-usbnet by wujiezero](https://store.brewology.com/ps5/tom-ps5-usbnet/), an experimental user-space driver for Realtek 2.5/5/10GbE USB Ethernet adapters. Banana Network uses standard TCP/IP sockets and has no fixed 1 Gbit/s link-speed cap in its connection code.
+- 8 added files
+- 13 modified files
+- 35 unchanged files
+- 8,701 inserted lines
+- 2,593 deleted lines
 
-Any faster network path accessible to both Monkey Mount and the AMPR streaming runtime may improve performance without link-speed-specific changes. The separate user-space lwIP stack may require integration; interoperability has not been tested.
+These figures describe the inspected source files, not
+exclusive authorship or total project development effort.
 
-I do not currently have access to suitable high-speed USB Ethernet hardware to test this setup myself. Community testing and feedback are welcome.
+## Credits
 
-## Documentation
+Monkey Incorporate is responsible for Monkey Mount project
+development, integration, testing and project-specific
+extensions.
 
-- [Installation and usage](docs/USAGE.md)
-- [Build instructions and existing build scripts](docs/BUILD.md)
-- [Network server instructions](docs/SERVER.md)
+Original upstream components retain their respective
+authors, copyrights and license obligations.
 
-## Safety and independence
+Kraken Mount: Quer3q and contributors.
 
-Back up important data before testing. The experimental management service and network protocol are intended for trusted private networks and must not be exposed to the public internet.
+Original reader development: respective upstream authors
+and contributors, including Quer3q and drakmor.
+
+AI-assisted software development was used.
+
+## Repository layout
+
+- `monkey-mount/` — console application source
+- `network-server/` — host server source
+- `benchmarks/` — benchmark measurements
+- `docs/` — technical documentation and comparisons
+- `toolchain/` — build environment references
+
+## Release preparation
+
+Source provenance, dependency completeness, distribution
+licenses and independent build verification must be
+completed before publishing release binaries.
+
+
+## Measured performance
+
+### BananaPipe network throughput
+
+![Network throughput](docs/charts/bananapipe-throughput.svg)
+
+### BananaPipe request latency
+
+![Network latency](docs/charts/bananapipe-latency.svg)
+
+### Combined USB and LAN throughput
+
+![First-read throughput](docs/charts/dual-first-read-throughput.svg)
+
+### Combined USB and LAN request latency
+
+![First-read latency](docs/charts/dual-first-read-latency.svg)
+
+The measurements were obtained using physical hardware
+and actual storage and network read operations.
+
+First-read and repeated-read results are distinguished.
+The reported mean P95 is the arithmetic mean of
+individual run P95 values, not a pooled percentile.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for methodology.
+
+## Benchmark 0.5 — Latency-first I/O
+
+See the [complete benchmark 0.5 report](docs/BENCHMARK-05.md) for all 120 summary records and performance charts at 80, 100, 120, 150 and 180 MB/s target consumption rates.
+
+
+## Technical documentation
+
+- [Project modifications](MODIFICATIONS.md)
+- [Source provenance](SOURCE-PROVENANCE.md)
+- [Benchmark methodology](BENCHMARKS.md)
+- [Benchmark source code](benchmarks/source/README.md)
+- [Benchmark 0.5 results](docs/BENCHMARK-05.md)
+
+
+## Project Credits
+
+[Project Credits](CREDITS.md)

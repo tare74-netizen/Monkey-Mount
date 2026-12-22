@@ -1,0 +1,2 @@
+Version: 1.3.0-dev
+Source commit: e95880a3ae725c8a1487508637d4cd81d0bd5a09

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="684" viewBox="0 0 1000 684">
+<rect width="1000" height="684" rx="12" fill="#101820"/>
+<g font-family="Arial,sans-serif" fill="#f1f5f9">
+<text x="30" y="38" font-size="24" font-weight="bold">Measured I/O Throughput</text>
+<text x="30" y="65" font-size="14">Sequential reads | Target consumption 100 MB/s</text>
+<text x="30" y="114" font-size="15">USB only</text>
+<rect x="230" y="95" width="282.20" height="26" rx="3" fill="#94a3b8"/>
+<text x="522.20" y="114" font-size="14">131.506 MB/s</text>
+<text x="30" y="156" font-size="15">LAN only (4 lanes)</text>
+<rect x="230" y="137" width="247.60" height="26" rx="3" fill="#94a3b8"/>
+<text x="487.60" y="156" font-size="14">115.383 MB/s</text>
+<text x="30" y="198" font-size="15">Reserve 4 MiB</text>
+<rect x="230" y="179" width="466.23" height="26" rx="3" fill="#38bdf8"/>
+<text x="706.23" y="198" font-size="14">217.261 MB/s</text>
+<text x="30" y="240" font-size="15">Reserve 8 MiB</text>
+<rect x="230" y="221" width="496.12" height="26" rx="3" fill="#38bdf8"/>
+<text x="736.12" y="240" font-size="14">231.194 MB/s</text>
+<text x="30" y="282" font-size="15">Urgent 04</text>
+<rect x="230" y="263" width="492.30" height="26" rx="3" fill="#22c55e"/>
+<text x="732.30" y="282" font-size="14">229.411 MB/s</text>
+<text x="30" y="324" font-size="15">Urgent 1 MiB</text>
+<rect x="230" y="305" width="377.85" height="26" rx="3" fill="#22c55e"/>
+<text x="617.85" y="324" font-size="14">176.079 MB/s</text>
+<text x="30" y="366" font-size="15">Urgent 2 MiB</text>
+<rect x="230" y="347" width="425.56" height="26" rx="3" fill="#22c55e"/>
+<text x="665.56" y="366" font-size="14">198.310 MB/s</text>
+<text x="30" y="408" font-size="15">Urgent 4 MiB</text>
+<rect x="230" y="389" width="476.50" height="26" rx="3" fill="#22c55e"/>
+<text x="716.50" y="408" font-size="14">222.048 MB/s</text>
+<text x="30" y="450" font-size="15">Urgent 8 MiB</text>
+<rect x="230" y="431" width="508.93" height="26" rx="3" fill="#22c55e"/>
+<text x="748.93" y="450" font-size="14">237.160 MB/s</text>
+<text x="30" y="492" font-size="15">Adaptive low 0</text>
+<rect x="230" y="473" width="446.47" height="26" rx="3" fill="#a78bfa"/>
+<text x="686.47" y="492" font-size="14">208.057 MB/s</text>
+<text x="30" y="534" font-size="15">Adaptive low 2</text>
+<rect x="230" y="515" width="405.88" height="26" rx="3" fill="#a78bfa"/>
+<text x="645.88" y="534" font-size="14">189.138 MB/s</text>
+<text x="30" y="576" font-size="15">Adaptive low 4</text>
+<rect x="230" y="557" width="443.20" height="26" rx="3" fill="#a78bfa"/>
+<text x="683.20" y="576" font-size="14">206.530 MB/s</text>
+<text x="30" y="664" font-size="12">Monkey Incorporate | Benchmark 0.5 | Physical PS5 I/O</text>
+</g></svg>

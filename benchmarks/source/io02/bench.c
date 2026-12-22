@@ -1,0 +1,398 @@
+// Monkey I/O Bench 0.2. PS5 userspace + POSIX test harness. Read-only sources.
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <time.h>
+#include "settings.h"
+
+#ifndef ROOT
+#define ROOT "/mnt/usb0"
+#define OUT "/data"
+#endif
+#define WIN (2u<<20)
+#ifndef SKIP
+#define SKIP (128ULL<<20)
+#define GAP (4ULL<<20)
+#endif
+#define PLAN (SKIP+40ULL*(LIMIT+GAP+524288))
+#define MAXVOL 4096
+#define MAXWORK 8
+#define IDX "ampr_zstd.index"
+typedef struct { uint32_t v,off,len; } Block;
+static Block *blocks;
+static unsigned count,volumes;
+static int files[MAXVOL];
+static uint64_t sizes[MAXVOL];
+static char base[1024],remote[1024];
+static FILE *logfile,*csv;
+#define LOG(...) do{fprintf(logfile,__VA_ARGS__);fflush(logfile);}while(0)
+static uint64_t now(void){
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
+}
+static uint32_t le(const unsigned char *p){uint32_t x;memcpy(&x,p,4);return x;}
+static uint64_t wide(const unsigned char *p){uint64_t x;memcpy(&x,p,8);return x;}
+static uint32_t crc(const unsigned char *p,size_t n){
+    uint32_t x=~0u;
+    while(n--){x^=*p++;for(int i=0;i<8;i++)x=(x>>1)^((0u-(x&1))&0xedb88320u);}
+    return ~x;
+}
+static int exact(int fd,void *buf,size_t n,uint64_t pos,int sequential){
+    unsigned char *p=buf;
+    if(sequential && lseek(fd,(off_t)pos,SEEK_SET)<0)return -1;
+    while(n){
+        ssize_t got=sequential?read(fd,p,n):pread(fd,p,n,(off_t)pos);
+        if(got<0 && errno==EINTR)continue;
+        if(got<=0)return -1;
+        p+=got;pos+=got;n-=got;
+    }
+    return 0;
+}
+static int transfer(int fd,void *buf,size_t n,int writing){
+    unsigned char *p=buf;
+    while(n){
+        ssize_t got=writing?send(fd,p,n,MSG_NOSIGNAL):recv(fd,p,n,0);
+        if(got<0&&errno==EINTR)continue;
+        if(got<=0)return -1;
+        p+=got;n-=got;
+    }
+    return 0;
+}
+static int dial(void){
+    int fd=socket(AF_INET,SOCK_STREAM,0),one=1;
+    if(fd<0)return -1;
+    struct sockaddr_in addr={0};
+#ifdef __FreeBSD__
+    addr.sin_len=sizeof(addr);
+#endif
+    addr.sin_family=AF_INET;addr.sin_port=htons(PORT);
+    struct timeval tv={8,0};
+    setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));
+    if(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv)) ||
+       setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv)) ||
+       inet_pton(AF_INET,HOST,&addr.sin_addr)!=1 ||
+       connect(fd,(struct sockaddr*)&addr,sizeof(addr))){
+        close(fd);return -1;
+    }
+    return fd;
+}
+static int fetch(int fd,uint32_t id,const char *name,uint64_t off,unsigned n,uint64_t expected,void *buf){
+    char path[1152];
+    int len=snprintf(path,sizeof(path),"%s%s%s",remote,*remote?"/":"",name);
+    if(len<=0 || len>=(int)sizeof(path))return -1;
+    uint32_t q[]={htonl(0x424e5032),htonl(3),htonl(id),htonl(off>>32),htonl((uint32_t)off),htonl(len),htonl(n)};
+    uint32_t h[6];
+    if(transfer(fd,q,28,1)||transfer(fd,path,len,1)||transfer(fd,h,24,0))return -1;
+    uint64_t size=((uint64_t)ntohl(h[3])<<32)|ntohl(h[4]);
+    if(h[0]!=q[0]||h[1]||h[2]!=q[2]||size!=expected||ntohl(h[5])!=n)return -1;
+    return transfer(fd,buf,n,0);
+}
+static unsigned visited;
+static uint64_t largest;
+static int match=-1;
+static void find_usb(const char *dir,int depth){
+    if(depth>6 || ++visited>30000 || match>=0)return;
+    char path[1100];
+    struct stat st;
+    snprintf(path,sizeof(path),"%s/" IDX,dir);
+    if(!lstat(path,&st)&&S_ISREG(st.st_mode)&&st.st_size>=128){
+        unsigned char h[128];
+        int fd=open(path,O_RDONLY);
+        if(fd>=0){
+            int valid=!exact(fd,h,128,0,0)&&!memcmp(h,"AMPRZPK1",8);
+            close(fd);
+            if(valid){
+                for(int i=0;i<CANDIDATES;i++)if(!memcmp(h,candidates[i].header,128)){match=i;break;}
+                if(match>=0 || wide(h+96)>largest){
+                    largest=wide(h+96);snprintf(base,sizeof(base),"%s",dir);
+                }
+                return;
+            }
+        }
+    }
+    DIR *d=opendir(dir);
+    if(!d)return;
+    struct dirent *e;
+    while(match<0 && visited<30000 && (e=readdir(d))){
+        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+        int n=snprintf(path,sizeof(path),"%s/%s",dir,e->d_name);
+        if(n>0&&n<(int)sizeof(base)&&!lstat(path,&st)&&S_ISDIR(st.st_mode))find_usb(path,depth+1);
+    }
+    closedir(d);
+}
+static int prepare(unsigned char **index,size_t *size){
+    char path[1152];
+    snprintf(path,sizeof(path),"%s/" IDX,base);
+    int fd=open(path,O_RDONLY);
+    if(fd<0)return -1;
+    struct stat st;
+    if(fstat(fd,&st)||st.st_size<128||st.st_size>64*1024*1024){close(fd);return -1;}
+    *size=st.st_size;
+    unsigned char *h=*index=malloc(*size);
+    int fail=!h||exact(fd,h,*size,0,0);
+    close(fd);
+    if(fail)return -1;
+    uint32_t a=le(h+112),b=le(h+116);
+    memset(h+112,0,8);
+    if(memcmp(h,"AMPRZPK1",8)||le(h+8)!=1||le(h+12)!=128||h[16]!=18||
+       crc(h,128)!=b||crc(h+128,*size-128)!=a)return -1;
+    memcpy(h+112,&a,4);memcpy(h+116,&b,4);
+    uint64_t co=wide(h+64),vo=wide(h+72),nc=wide(h+48),so=wide(h+80);
+    volumes=le(h+20);
+    if(!volumes||volumes>MAXVOL||!nc||nc>4000000||wide(h+56)!=128||
+       wide(h+40)>(*size-128)/32||co!=128+32*wide(h+40)||vo!=co+8*nc||
+       so!=vo+8*volumes||so>*size||wide(h+88)!=*size-so)return -1;
+    blocks=calloc(nc,sizeof(Block));
+    if(!blocks)return -1;
+    uint64_t bytes=0;
+    for(unsigned i=0;i<volumes;i++)sizes[i]=wide(h+vo+i*8);
+    for(unsigned i=0;i<nc && bytes<PLAN;i++){
+        uint64_t q=wide(h+co+8*i);
+        Block x={(q>>32)&4095,(uint32_t)q,1+((q>>44)&262143)};
+        if(x.v>=volumes||x.off<64||(q>>62)>1||(uint64_t)x.off+x.len>sizes[x.v])return -1;
+        if(files[x.v]<0){
+            snprintf(path,sizeof(path),"%s/ampr_zstd-%03u.pak",base,x.v);
+            int f=files[x.v]=open(path,O_RDONLY|O_NOFOLLOW);
+            unsigned char vh[64];
+            if(f<0||fstat(f,&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=sizes[x.v]||
+                exact(f,vh,64,0,0)||memcmp(vh,"AMPRZDT1",8)||le(vh+8)!=1||le(vh+12)!=64||
+                le(vh+16)!=x.v||le(vh+20)!=volumes||memcmp(vh+24,h+24,16)||wide(vh+40)!=sizes[x.v]-64)return -1;
+            uint32_t c=le(vh+60);memset(vh+60,0,4);if(crc(vh,64)!=c)return -1;
+        }
+        blocks[count++]=x;bytes+=x.len;
+    }
+    LOG("sample=%llu bytes chunks=%u\n",(unsigned long long)bytes,count);
+    return 0;
+}
+
+static int verify(const unsigned char *index,size_t size){
+    if(match<0)return -1;
+    snprintf(remote,sizeof(remote),"%s",candidates[match].path);
+    int fd=dial();
+    if(fd<0)return -1;
+    unsigned char *a=malloc(WIN),*b=malloc(WIN);
+    int ok=0;uint32_t id=0;
+    if(!a||!b)goto done;
+    for(size_t p=0;p<size;){
+        unsigned n=size-p>WIN?WIN:(unsigned)(size-p);
+        if(fetch(fd,++id,IDX,p,n,size,a)||memcmp(index+p,a,n))goto done;
+        p+=n;
+    }
+    for(unsigned i=0;i<1;i++){
+        Block x=blocks[i];char name[48];
+        snprintf(name,sizeof(name),"ampr_zstd-%03u.pak",x.v);
+        if(exact(files[x.v],a,x.len,x.off,0)||fetch(fd,++id,name,x.off,x.len,sizes[x.v],b)||memcmp(a,b,x.len)){
+            LOG("preflight failed at chunk %u\n",i);goto done;
+        }
+    }
+    ok=1;
+done:
+    free(a);free(b);close(fd);return ok?0:-1;
+}
+
+enum mode {BASE, DIRECT, MERGE, LAN, FIXED, FREE, PLAIN};
+typedef struct {unsigned first,n,owner;} Job;
+static Job *jobs;
+static unsigned njobs,cursor[2],ready,go,stop_run;
+static enum mode mode;
+static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv=PTHREAD_COND_INITIALIZER;
+typedef struct {int lane,fd;unsigned char *buf;uint64_t bytes,requests,completed;} Worker;
+static uint64_t *latency,progress_at,progress_bytes;
+static unsigned progress_n;
+static double progress[3600];
+static int compare(const void *x,const void *y){
+    uint64_t a=*(const uint64_t*)x,b=*(const uint64_t*)y;
+    return (a>b)-(a<b);
+}
+static void *run(void *arg){
+    Worker *w=arg;
+    unsigned lane=mode==FIXED?w->lane:0;
+    pthread_mutex_lock(&lock);
+    ready++;pthread_cond_broadcast(&cv);
+    while(!go)pthread_cond_wait(&cv,&lock);
+    for(;;){
+        while(cursor[lane]<njobs&&mode==FIXED&&jobs[cursor[lane]].owner!=lane)cursor[lane]++;
+        if(stop_run||cursor[lane]>=njobs)break;
+        unsigned j=cursor[lane]++;
+        pthread_mutex_unlock(&lock);
+        Job job=jobs[j];uint64_t start=now();
+        unsigned pos=0;int err=0;
+        for(unsigned i=0;i<job.n;){
+            Block x=blocks[job.first+i++];
+            unsigned n=x.len;
+            while(mode!=DIRECT && mode!=BASE && (mode!=PLAIN||w->lane) && i<job.n){
+                Block y=blocks[job.first+i];
+                if(y.v!=x.v||(uint64_t)x.off+n!=y.off)break;
+                n+=y.len;i++;
+            }
+            if(n>WIN-pos){err=1;break;}
+            w->requests++;
+            if(w->lane){
+                char name[48];snprintf(name,sizeof(name),"ampr_zstd-%03u.pak",x.v);
+                err=fetch(w->fd,(uint32_t)w->requests,name,x.off,n,sizes[x.v],w->buf+pos);
+            }else err=exact(files[x.v],w->buf+pos,n,x.off,mode==BASE);
+            if(err)break;
+            pos+=n;
+        }
+        latency[j]=now()-start;
+        pthread_mutex_lock(&lock);
+        if(err){stop_run=1;break;}
+        w->bytes+=pos;w->completed++;
+        progress_bytes+=pos;
+        uint64_t stamp=now();
+        if(stamp-progress_at>=1000000000ULL && progress_n<3600){
+            progress[progress_n++]=progress_bytes*1000./(stamp-progress_at);
+            progress_at=stamp;progress_bytes=0;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+static int trial(const char *label,enum mode m,unsigned usb,unsigned lan,unsigned group,unsigned period,unsigned random,unsigned round,unsigned slot,unsigned pass){
+    Worker w[MAXWORK]={0};pthread_t threads[MAXWORK];
+    unsigned total=usb+lan,made=0;
+    mode=m;ready=go=stop_run=njobs=cursor[0]=cursor[1]=0;
+    for(unsigned i=0;i<count;i+=group){
+        jobs[njobs++]=(Job){i,count-i<group?count-i:group,period==3 ? (i/group)%4!=0 : (i/group)%period==0};
+    }
+    if(random){
+        uint32_t seed=1234567;
+        for(unsigned i=njobs-1;i;i--){
+            seed=seed*1664525u+1013904223u;
+            unsigned j=seed%(i+1);Job temp=jobs[i];jobs[i]=jobs[j];jobs[j]=temp;
+        }
+    }
+    for(unsigned i=0;i<total;i++)w[i].fd=-1;
+    for(unsigned i=0;i<total;i++){
+        w[i].lane=i>=usb;w[i].buf=malloc(WIN);
+        if(!w[i].buf||(w[i].lane&&(w[i].fd=dial())<0))break;
+        memset(w[i].buf,0,WIN);
+        if(pthread_create(&threads[i],NULL,run,&w[i]))break;
+        made++;
+    }
+    pthread_mutex_lock(&lock);
+    while(ready<made)pthread_cond_wait(&cv,&lock);
+    stop_run=made!=total;
+    uint64_t start=now();progress_at=start;progress_n=0;progress_bytes=0;go=1;
+    pthread_cond_broadcast(&cv);pthread_mutex_unlock(&lock);
+    for(unsigned i=0;i<made;i++)pthread_join(threads[i],NULL);
+    double seconds=(now()-start)/1e9;
+    if(progress_n){
+        LOG("interval_MB_s");
+        for(unsigned k=0;k<progress_n;k++)fprintf(logfile," %.1f",progress[k]);
+        LOG("\n");
+    }
+    uint64_t bytes[2]={0},requests=0,done=0,expected=0;
+    for(unsigned i=0;i<count;i++)expected+=blocks[i].len;
+    for(unsigned i=0;i<total;i++){
+        bytes[w[i].lane]+=w[i].bytes;requests+=w[i].requests;done+=w[i].completed;
+        free(w[i].buf);if(w[i].fd>=0)close(w[i].fd);
+    }
+    if(stop_run||done!=njobs||bytes[0]+bytes[1]!=expected||seconds<=0){
+        LOG("FAIL %s workers=%u/%u complete=%llu/%u\n",label,made,total,(unsigned long long)done,njobs);return -1;
+    }
+    qsort(latency,njobs,sizeof(uint64_t),compare);
+    double scale=1e-6/seconds;
+    const char *status=usb&&lan&&(!bytes[0]||!bytes[1])?"ONE_SOURCE":"OK";
+    fprintf(csv,"%s,%s,%u,%u,%u,%u,%u,%u,%llu,%llu,%.6f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%u,%s\n",
+       label,status,round,random,usb,lan,group,njobs,(unsigned long long)bytes[0],(unsigned long long)bytes[1],
+       seconds,bytes[0]*scale,bytes[1]*scale,expected*scale,requests/seconds,
+       latency[((uint64_t)njobs*95+99)/100-1]/1000.,latency[((uint64_t)njobs*99+99)/100-1]/1000.,slot,pass?"repeat":"first");
+    fflush(csv);LOG("%s %s %.2f MB/s\n",label,status,expected*scale);
+    return 0;
+}
+typedef struct {const char *name;enum mode m;unsigned u,l,g,p;} Test;
+static const Test tests[]={
+    {"read_seek",BASE,1,0,8,2},{"pread",DIRECT,1,0,8,2},
+    {"bpu_merge1",MERGE,1,0,8,2},{"bpu_merge2",MERGE,2,0,8,2},
+    {"bpu_merge4",MERGE,4,0,8,2},{"bnp2",LAN,0,2,8,2},
+    {"bnp4",LAN,0,4,8,2},{"split8",FIXED,2,2,8,2},
+    {"free",FREE,2,2,8,2},{"free_plain",PLAIN,2,2,8,2}
+};
+static int by_offset(const void *a,const void *b){
+    const Block *x=a,*y=b;
+    if(x->v!=y->v)return x->v<y->v?-1:1;
+    return (x->off>y->off)-(x->off<y->off);
+}
+static unsigned advance(const Block *all,unsigned end,unsigned i,uint64_t need){
+    uint64_t n=0;
+    while(i<end&&n<need)n+=all[i++].len;
+    return n<need?end+1:i;
+}
+static FILE *output(const char *path){
+    int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+    if(fd<0)return NULL;
+    FILE *f=fdopen(fd,"w");if(!f)close(fd);return f;
+}
+int main(void){
+    char path[512];
+    snprintf(path,sizeof(path),OUT "/monkey-io02-%lld-%d.log",(long long)time(NULL),(int)getpid());
+    logfile=output(path);if(!logfile)return 1;
+    LOG("Monkey IO 0.2 USB=%s BNP2=%s:%d\n",ROOT,HOST,PORT);
+    for(int i=0;i<MAXVOL;i++)files[i]=-1;
+    find_usb(ROOT,0);
+    int result=1;
+    unsigned char *index=NULL;size_t size=0;
+    if(!*base){LOG("No AMPRZPK1 archive found\n");goto end;}
+    LOG("USB root=%s match=%d\n",base,match);
+    if(prepare(&index,&size)){LOG("Invalid USB archive, unavailable PAK or memory limit\n");goto end;}
+    unsigned end=count,first[40],last[40],max=0;
+    Block *all=blocks;
+    qsort(all,end,sizeof(Block),by_offset);
+    for(unsigned i=1;i<end;i++){
+        Block a=all[i-1],b=all[i];
+        if(a.v==b.v&&(uint64_t)a.off+a.len>b.off){LOG("Overlapping PAK ranges\n");goto end;}
+    }
+    unsigned at=advance(all,end,0,SKIP);
+    for(unsigned s=0;s<40;s++){
+        first[s]=at;
+        at=advance(all,end,at,LIMIT);
+        if(first[s]==0||at>end){LOG("Insufficient independent ranges at slot %u\n",s);goto end;}
+        last[s]=at;
+        if(at-first[s]>max)max=at-first[s];
+        at=advance(all,end,at,GAP);
+    }
+    jobs=calloc(max,sizeof(Job));latency=calloc(max,sizeof(uint64_t));
+    if(!jobs||!latency)goto end;
+    strcpy(path+strlen(path)-3,"csv");
+    csv=output(path);if(!csv)goto end;
+    fprintf(csv,"mode,status,round,shuffled,usb_threads,lan_threads,group,jobs,usb_bytes,lan_bytes,seconds,usb_MB_s,lan_MB_s,total_MB_s,ranges_s,p95_job_us,p99_job_us,slot,pass\n");
+    LOG("Preflight: comparing index and reserved chunk\n");
+    int network=verify(index,size)==0;
+    LOG("BNP2 %s\n",network?"verified":"unavailable or mismatch; USB only");
+    free(index);index=NULL;
+    unsigned n=sizeof(tests)/sizeof(tests[0]),failures=0;
+    for(unsigned round=0;round<2;round++)for(unsigned random=0;random<2;random++)
+        for(unsigned i=0;i<n;i++){
+            Test t=tests[round?n-1-i:i];
+            if(t.l&&!network)continue;
+            unsigned s=(round*2+random)*n+i;
+            blocks=all+first[s];count=last[s]-first[s];
+            LOG("slot=%u first=%u last_exclusive=%u shuffled=%u mode=%s\n",s,first[s],last[s],random,t.name);
+            for(unsigned pass=0;pass<2;pass++){
+                LOG("%s\n",pass?"repeat":"first");
+                if(trial(t.name,t.m,t.u,t.l,t.g,t.p,random,round+1,s,pass))failures++;
+            }
+        }
+    blocks=all;
+    LOG("DONE errors=%u network=%d\n",failures,network);
+    result=failures?2:0;
+end:
+    if(csv)fclose(csv);
+    for(unsigned i=0;i<volumes&&i<MAXVOL;i++)if(files[i]>=0)close(files[i]);
+    free(index);free(jobs);free(latency);fclose(logfile);return result;
+}

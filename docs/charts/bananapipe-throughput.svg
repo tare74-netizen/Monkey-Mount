@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="365" viewBox="0 0 960 365">
+<rect width="960" height="365" rx="12" fill="#101820"/>
+<g font-family="Arial,sans-serif" fill="#f1f5f9">
+<text x="30" y="38" font-size="24" font-weight="bold">BananaPipe - Network Throughput</text>
+<text x="30" y="65" font-size="14">Mean measured throughput across available runs</text>
+<text x="30" y="112" font-size="16">1 TCP lanes</text>
+<rect x="220" y="90" width="404.56" height="30" rx="4" fill="#38bdf8"/>
+<text x="634.56" y="111" font-size="15">92.67 MB/s</text>
+<text x="30" y="167" font-size="16">2 TCP lanes</text>
+<rect x="220" y="145" width="493.50" height="30" rx="4" fill="#38bdf8"/>
+<text x="723.50" y="166" font-size="15">113.05 MB/s</text>
+<text x="30" y="222" font-size="16">4 TCP lanes</text>
+<rect x="220" y="200" width="507.92" height="30" rx="4" fill="#38bdf8"/>
+<text x="737.92" y="221" font-size="15">116.35 MB/s</text>
+<text x="30" y="277" font-size="16">8 TCP lanes</text>
+<rect x="220" y="255" width="509.09" height="30" rx="4" fill="#38bdf8"/>
+<text x="739.09" y="276" font-size="15">116.62 MB/s</text>
+<text x="30" y="347" font-size="12">Monkey Incorporate | Physical PS5 I/O measurements</text>
+</g></svg>

@@ -1,5 +1,0 @@
-[package]
-name = "ampr-command"
-version = "0.5.1"
-edition = "2021"
-license = "GPL-3.0-or-later"
