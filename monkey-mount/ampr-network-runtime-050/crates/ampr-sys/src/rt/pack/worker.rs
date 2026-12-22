@@ -788,6 +788,7 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
         stats::add(stats::Stat::WorkerStepNs, stats::since(step_start));
         let mut notify_workers;
         let mut pread_grow = 0usize;
+        let mut dual_yielded = false;
         let queued_before;
         let single_wake;
         {
@@ -805,6 +806,8 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
                         notify_workers = true;
                     } else if submit_pipeline_io_locked(state, index, job, p, &mut pread_grow) {
                         notify_workers = true;
+                    } else if p.dual_claim == 1 {
+                        dual_yielded = true;
                     }
                 }
                 PipelineStep::YieldCache => {
@@ -843,6 +846,12 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
             let queued = unsafe { queued_jobs_locked(state) }.saturating_sub(queued_before);
             single_wake = unsafe { single_wake_locked(state, queued) };
         }
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        if dual_yielded {
+            if !unsafe { super::fd_read::dual_drain_one_lan(sp) } {
+                unsafe { super::fd_read::dual_drain_one_usb(sp, 8 * 1024 * 1024) };
+            }
+        }
         if notify_workers {
             wake_queue_workers(single_wake);
         }
@@ -878,6 +887,11 @@ unsafe fn submit_pipeline_io_locked(
     unsafe {
         (*state).virtual_aio[index as usize].phase = VirtualAioPhase::IoQueued;
         p.native_accepted = true;
+        if p.dual_claim == 1 {
+            note_park(&mut (*state).virtual_aio[index as usize], b'i');
+            disk_inflight_add(p, 1);
+            return false;
+        }
         let physical_bytes = p.native_request.nbyte;
         let (priority, work_class) = ((*job).priority, (*job).work_class);
         let aio_priority = native_pack_priority(priority);

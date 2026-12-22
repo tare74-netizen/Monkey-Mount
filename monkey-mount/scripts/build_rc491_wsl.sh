@@ -59,7 +59,7 @@ for i in 0 1 2 3 4; do
     sha256:d5070b96cfd9f3c0db11339b663b2ee031639b5c96e46b956b5d55c88dfd4a5e make verify OUT=out/split AMPR_MEM_REPORT=0 AMPR_GIT_REV=rc491dll
   file="$dir/out/split/libSceAmpr.sprx"
   grep -aFq "BNET connected AMPR 0.5.$i Network" "$file"
-  grep -aFq 'Dual USB unavailable' "$file"
+  if [[ $i != 2 ]]; then grep -aFq 'Dual USB unavailable' "$file"; fi
   if grep -aEq 'banana_lane|/app0/dual.map' "$file"; then echo "Unexpected dual reader $dir"; exit 1; fi
   mkdir -p "$dst"
   install -m 644 "$file" "$dst/libSceAmpr.sprx"

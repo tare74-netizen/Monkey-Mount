@@ -275,6 +275,11 @@ fn sample(start:u64,local:bool,bytes:usize,ok:bool){
     let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.stats".as_ptr(),0x101,0)};
     if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}
 }
+pub(crate) fn read_usb_locked_for_dual(volume: u16, offset: u64, out: &mut [u8]) -> Result<()> {
+    let _io = USB_IO.lock();
+    usb_read(volume, offset, out)
+}
+
 pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let start=sys::monotonic_ns();
     let ticket=ROUTES.take(LOCAL_FAILED.load(Ordering::Acquire)==0);

@@ -245,6 +245,7 @@ fn native_submitted(pipeline: &mut ReadPipelineContext) -> &AtomicBool {
 
 /// Clears the per-read fields shared by acquire and release.
 fn reset_pipeline_io(pipeline: &mut ReadPipelineContext) {
+    pipeline.dual_claim = 0;
     pipeline.io_window_offset = 0;
     pipeline.io_window_size = 0;
     pipeline.io_window_pack_id = u16::MAX;
@@ -256,6 +257,7 @@ fn reset_pipeline_io(pipeline: &mut ReadPipelineContext) {
 }
 
 fn reset_pipeline_native(pipeline: &mut ReadPipelineContext) {
+    pipeline.dual_claim = 0;
     pipeline.native_request = SceKernelAioRWRequest::EMPTY;
     pipeline.native_result = SceKernelAioResult::EMPTY;
     pipeline.cache_wait_epoch = 0;
@@ -367,6 +369,145 @@ pub(crate) unsafe fn release_pipeline_locked(state: *mut PackState, owner: u32) 
 
 // ---- tests --------------------------------------------------------------------
 
+/// Caller must hold PACK_M.
+#[inline]
+unsafe fn dual_claimable_locked(
+    state: *mut PackState,
+    index: usize,
+) -> bool {
+    unsafe {
+        let p = &(*state).pipelines[index];
+
+        p.active
+            && p.owner != INVALID_INDEX
+            && (p.owner as usize)
+                < AMPR_EMU_PACK_VIRTUAL_AIO_SLOTS
+            && p.dual_claim == 1
+            && p.io_range.length != 0
+            && (*state).virtual_aio[p.owner as usize].phase
+                == VirtualAioPhase::IoQueued
+    }
+}
+
+/// Caller must hold PACK_M.
+pub(crate) unsafe fn claim_dual_lan_locked(
+    state: *mut PackState,
+) -> Option<u32> {
+    unsafe {
+        let capacity = (*state).pipeline_capacity as usize;
+
+        for index in 0..capacity {
+            if dual_claimable_locked(state, index) {
+                (*state).pipelines[index].dual_claim = 2;
+                return Some(index as u32);
+            }
+        }
+
+        None
+    }
+}
+
+/// Caller must hold PACK_M.
+///
+/// Claims contiguous ranges from the same volume.
+/// Returns pipeline indices in physical read order.
+pub(crate) unsafe fn claim_dual_usb_locked(
+    state: *mut PackState,
+    limit: usize,
+    claimed: &mut [u32],
+) -> usize {
+    if limit == 0 || claimed.is_empty() {
+        return 0;
+    }
+
+    unsafe {
+        let capacity = (*state).pipeline_capacity as usize;
+
+        let mut first = None;
+
+        for index in 0..capacity {
+            if dual_claimable_locked(state, index) {
+                first = Some(index);
+                break;
+            }
+        }
+
+        let Some(first) = first else {
+            return 0;
+        };
+
+        let range = (*state).pipelines[first].io_range;
+        let pack_id = range.pack_id;
+        let mut total = range.length as usize;
+
+        if total > limit {
+            return 0;
+        }
+
+        let Some(mut end) =
+            range.offset.checked_add(range.length as u64)
+        else {
+            return 0;
+        };
+
+        (*state).pipelines[first].dual_claim = 3;
+        claimed[0] = first as u32;
+
+        let mut count = 1;
+
+        while count < claimed.len() && total < limit {
+            let mut next = None;
+
+            for index in 0..capacity {
+                if !dual_claimable_locked(state, index) {
+                    continue;
+                }
+
+                let range = (*state).pipelines[index].io_range;
+
+                if range.pack_id != pack_id
+                    || range.offset != end
+                {
+                    continue;
+                }
+
+                let Some(next_total) =
+                    total.checked_add(range.length as usize)
+                else {
+                    continue;
+                };
+
+                if next_total > limit {
+                    continue;
+                }
+
+                let Some(next_end) =
+                    end.checked_add(range.length as u64)
+                else {
+                    continue;
+                };
+
+                next = Some((index, next_total, next_end));
+                break;
+            }
+
+            let Some((index, next_total, next_end)) = next
+            else {
+                break;
+            };
+
+            (*state).pipelines[index].dual_claim = 3;
+            claimed[count] = index as u32;
+
+            count += 1;
+            total = next_total;
+            end = next_end;
+        }
+
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +569,111 @@ mod tests {
             assert!(queue_remove_locked(state, 8), "retained list");
             assert_eq!((*state).retained_tail[2][1], INVALID_INDEX);
             std::alloc::dealloc(state.cast(), std::alloc::Layout::new::<PackState>());
+        }
+    }
+
+    #[test]
+    fn dual_claim_lan_and_usb_contiguous_ranges() {
+        const MIB: usize = 1024 * 1024;
+
+        let state = queue_state();
+
+        unsafe {
+            (*state).pipeline_capacity = 6;
+
+            // (pack_id, offset, length, dual_claim)
+            let ranges = [
+                (0u16, 0usize,  MIB, 0u8),
+                (0u16, MIB,     MIB, 1u8),
+                (0u16, 2 * MIB, MIB, 1u8),
+                (0u16, 3 * MIB, MIB, 1u8),
+                (0u16, 5 * MIB, MIB, 1u8),
+                (1u16, 4 * MIB, MIB, 1u8),
+            ];
+
+            for (index, &(pack_id, offset, length, claim))
+                in ranges.iter().enumerate()
+            {
+                let p = &mut (*state).pipelines[index];
+
+                p.active = true;
+                p.owner = index as u32;
+                p.dual_claim = claim;
+                p.io_range = PipelineIoRange::EMPTY;
+                p.io_range.pack_id = pack_id;
+                p.io_range.offset = offset as u64;
+                p.io_range.length = length as _;
+
+                let job = &mut (*state).virtual_aio[index];
+
+                job.pipeline_index = index as u32;
+                job.phase = VirtualAioPhase::IoQueued;
+            }
+
+            // Native I/O must never be claimed.
+            assert!(!dual_claimable_locked(state, 0));
+
+            // LAN claims exactly one available Dual pipeline.
+            assert_eq!(claim_dual_lan_locked(state), Some(1));
+            assert_eq!((*state).pipelines[1].dual_claim, 2);
+            assert!(!dual_claimable_locked(state, 1));
+
+            // USB must respect the byte limit.
+            let mut claimed = [INVALID_INDEX; 6];
+
+            assert_eq!(
+                claim_dual_usb_locked(state, MIB, &mut claimed),
+                1
+            );
+
+            assert_eq!(claimed[0], 2);
+            assert_eq!((*state).pipelines[2].dual_claim, 3);
+            assert_eq!((*state).pipelines[3].dual_claim, 1);
+
+            // Restore this reservation for the batching test.
+            (*state).pipelines[2].dual_claim = 1;
+            claimed.fill(INVALID_INDEX);
+
+            // USB combines contiguous ranges only.
+            assert_eq!(
+                claim_dual_usb_locked(
+                    state,
+                    8 * MIB,
+                    &mut claimed,
+                ),
+                2
+            );
+
+            assert_eq!(&claimed[..2], &[2, 3]);
+            assert_eq!((*state).pipelines[2].dual_claim, 3);
+            assert_eq!((*state).pipelines[3].dual_claim, 3);
+
+            // The gap and different volume remain unclaimed.
+            assert_eq!((*state).pipelines[4].dual_claim, 1);
+            assert_eq!((*state).pipelines[5].dual_claim, 1);
+
+            // LAN must not reclaim USB-owned pipelines.
+            assert_eq!(claim_dual_lan_locked(state), Some(4));
+            assert_eq!(claim_dual_lan_locked(state), Some(5));
+            assert_eq!(claim_dual_lan_locked(state), None);
+
+            // No available Dual work remains.
+            assert_eq!(
+                claim_dual_usb_locked(
+                    state,
+                    8 * MIB,
+                    &mut claimed,
+                ),
+                0
+            );
+
+            // Native work remains untouched.
+            assert_eq!((*state).pipelines[0].dual_claim, 0);
+
+            std::alloc::dealloc(
+                state.cast(),
+                std::alloc::Layout::new::<PackState>(),
+            );
         }
     }
 }

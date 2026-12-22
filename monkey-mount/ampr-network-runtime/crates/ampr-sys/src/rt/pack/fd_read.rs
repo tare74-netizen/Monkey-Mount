@@ -1086,6 +1086,167 @@ const _: () = {
     );
 };
 
+
+/// Completes a claimed Dual window through the existing pipeline
+/// completion state. The physical read must have finished before
+/// calling this function. The caller must not hold PACK_M.
+///
+/// expected_claim: 2 = LAN, 3 = USB.
+/// result: bytes read on success, negative kernel error on failure.
+pub(crate) unsafe fn complete_dual_window(
+    state: *mut PackState,
+    pipeline_index: u32,
+    expected_owner: u32,
+    expected_claim: u8,
+    result: i64,
+) -> bool {
+    if expected_claim != 2 && expected_claim != 3 {
+        return false;
+    }
+
+    let notify_one;
+
+    {
+        let _lock = PACK_M.lock();
+
+        unsafe {
+            if state.is_null()
+                || pipeline_index >= (*state).pipeline_capacity
+                || expected_owner == INVALID_INDEX
+                || expected_owner as usize
+                    >= AMPR_EMU_PACK_VIRTUAL_AIO_SLOTS
+            {
+                return false;
+            }
+
+            let p = &mut (*state).pipelines[pipeline_index as usize];
+
+            if !p.active
+                || p.owner != expected_owner
+                || p.dual_claim != expected_claim
+                || !p.native_accepted
+                || p.native_completion_ready
+                || (*state).virtual_aio[expected_owner as usize].phase
+                    != VirtualAioPhase::IoQueued
+            {
+                return false;
+            }
+
+            // Consume the reservation before publishing completion.
+            p.dual_claim = 0;
+
+            disk_inflight_release(p);
+
+            p.native_result.return_value = result;
+
+            p.native_io_error = if result < 0 {
+                result as c_int
+            } else if result != p.io_range.length as i64 {
+                SCE_KERNEL_ERROR_EIO
+            } else {
+                0
+            };
+
+            p.native_accepted = false;
+            p.native_completion_ready = true;
+
+            queue_push_locked(state, expected_owner);
+
+            notify_one = effective_latency_reserve_locked(state) == 0;
+        }
+    }
+
+    if notify_one {
+        QUEUE_CV.notify_one();
+    } else {
+        QUEUE_CV.notify_all();
+    }
+
+    true
+}
+
+/// Claims one available Dual pipeline for LAN under PACK_M,
+/// releases PACK_M before the network read, and completes it exactly once.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
+    let (pipeline_index, owner, pack_id, offset, length, scratch) = {
+        let _lock = PACK_M.lock();
+        unsafe {
+            let Some(index) = claim_dual_lan_locked(state) else {
+                return false;
+            };
+            let p = &(*state).pipelines[index as usize];
+            (
+                index,
+                p.owner,
+                p.io_range.pack_id,
+                p.io_range.offset,
+                p.io_range.length as usize,
+                p.io_scratch,
+            )
+        }
+    };
+
+    let result = if scratch.is_null() || length == 0 {
+        SCE_KERNEL_ERROR_EIO as i64
+    } else {
+        let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
+        match super::super::banana_network::read_zstd(pack_id, offset, dst) {
+            Ok(()) => length as i64,
+            Err(_) => SCE_KERNEL_ERROR_EIO as i64,
+        }
+    };
+
+    unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };
+    true
+}
+
+/// Claims contiguous available Dual pipelines from the same volume for USB
+/// under PACK_M, releases PACK_M before reading, and completes each claimed
+/// pipeline exactly once.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_drain_one_usb(state: *mut PackState, limit: usize) -> usize {
+    const MAX_BATCH: usize = 8;
+    let mut claimed = [INVALID_INDEX; MAX_BATCH];
+    let mut jobs = [(0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>()); MAX_BATCH];
+
+    let count = {
+        let _lock = PACK_M.lock();
+        unsafe {
+            let n = claim_dual_usb_locked(state, limit, &mut claimed);
+            for i in 0..n {
+                let idx = claimed[i] as usize;
+                let p = &(*state).pipelines[idx];
+                jobs[i] = (
+                    claimed[i],
+                    p.owner,
+                    p.io_range.pack_id,
+                    p.io_range.offset,
+                    p.io_range.length as usize,
+                    p.io_scratch,
+                );
+            }
+            n
+        }
+    };
+
+    for i in 0..count {
+        let (pipeline_index, owner, pack_id, offset, length, scratch) = jobs[i];
+        let result = if scratch.is_null() || length == 0 {
+            SCE_KERNEL_ERROR_EIO as i64
+        } else {
+            let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
+            match super::super::banana_network::read_usb_locked_for_dual(pack_id, offset, dst) {
+                Ok(()) => length as i64,
+                Err(_) => SCE_KERNEL_ERROR_EIO as i64,
+            }
+        };
+        unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };
+    }
+
+    count
+}
+
 pub(crate) unsafe extern "C" fn complete_pack_backing_aio(
     context: *mut c_void,
     notification: *const AprExternalAioNotification,

@@ -1312,6 +1312,8 @@ pub(crate) enum PipelineStep {
 /// Physical-window state of one in-progress logical read; retained across
 /// native AIO completion, any worker may resume its decode continuation.
 pub(crate) struct ReadPipelineContext {
+    /// 0 = non-Dual, 1 = available, 2 = LAN, 3 = USB.
+    pub(crate) dual_claim: u8,
     pub next_free: u32,
     pub owner: u32,
     pub io_scratch: *mut u8,
@@ -1359,6 +1361,7 @@ impl ReadPipelineContext {
     pub(crate) const EMPTY: Self = Self {
         next_free: INVALID_INDEX,
         owner: INVALID_INDEX,
+        dual_claim: 0,
         io_scratch: null_mut(),
         io_scratch_size: 0,
         io_window_offset: 0,
