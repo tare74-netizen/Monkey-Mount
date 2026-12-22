@@ -1,0 +1,35 @@
+{
+  "original_archive_sha256": "4159966d41cd17bbe2c1990f9d9b1482735be102c796d7acb9d5132c3a0e0cfc",
+  "files": [
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/ampr-emu-ng/libSceAmpr.sprx",
+      "sha256": "7379e49953d8f14f26b45ff06a863ecea56aa90a60ba3d5a375f61c52618a174",
+      "bytes": 715264
+    },
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/ampr-emu-ng/libSceAmpr-0.5.1.sprx",
+      "sha256": "7ca61afc444f0b44d2f005506dde16cb43e74dae4b1e045323b291b8db1c3d5d",
+      "bytes": 706976
+    },
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/pgo_stub/libScePlayGo.sprx",
+      "sha256": "f5fdb0ed6cc7413e6dcac79a62e0efd8cfbae04cca0bf932e7a741aed850d213",
+      "bytes": 18150
+    },
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/dlc_emu/libSceGameUpdate.sprx",
+      "sha256": "1e31ddbe4809b7c5ec117e9b7e1227befe757c31d1f5f73e6c7d5a3d2d238973",
+      "bytes": 9126
+    },
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/dlc_emu/libSceAppContent.sprx",
+      "sha256": "53e485e22970c693ab70c05bd78b8f627442ed41ca9a49692b38615046494a6b",
+      "bytes": 32982
+    },
+    {
+      "path": "MonkeyMount-v44-SOURCEGUARD-RC2/vendor/kraken-runtime/vendor/dlc_emu/libSceNpEntitlementAccess.sprx",
+      "sha256": "3f1826f20e174ff0f7aaa8d7f3f7e386dfcca1136c9e4c0e72a49e041c0b1488",
+      "bytes": 43286
+    }
+  ]
+}
