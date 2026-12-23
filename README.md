@@ -4,17 +4,13 @@
 <!-- MONKEY_DOWNLOADS_BEGIN -->
 ## Downloads
 
-### Monkey Mount v4.4 RC49.1 Dual LL
+### Monkey Mount v4.4 RC49.1 Dual FREE All — Latest
 
-PlayStation 5 — original tested ELF.
+[Download PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc49.1-dual-free-all/Monkey-Mount-v4.4-RC49.1-Dual-Free-All.elf) · [SHA-256](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc49.1-dual-free-all/SHA256SUMS) · [Release page](https://github.com/tare74-netizen/Monkey-Mount/releases/latest)
 
-Release asset pending publication.
+### Monkey Network Server v1.3.0-dev
 
-### Monkey Network Server 1.3.0-dev
-
-**[Download Network Server — all platforms](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip)**
-
-[SHA-256 checksum](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip.sha256)
+[Download all platforms](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip) · [SHA-256](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip.sha256)
 
 | Platform | Edition |
 | --- | --- |
@@ -23,8 +19,7 @@ Release asset pending publication.
 | Linux x64 | Headless Server |
 | Linux ARM64 | Headless Server |
 
-The ZIP includes all four builds, source code,
-English setup instructions and checksums.
+Extract the ZIP and follow the included English setup instructions for your platform. The package includes source code and checksums. The server is needed for network storage, not USB-only use.
 
 <!-- MONKEY_DOWNLOADS_END -->
 
@@ -33,7 +28,7 @@ English setup instructions and checksums.
 
 ## Current release
 
-Monkey Mount v4.4-rc49.1-dual-ll
+Monkey Mount v4.4 RC49.1 Dual FREE All — latest development release.
 
 Companion host software: Monkey Network Server v1.3.0-dev.
 
@@ -53,9 +48,20 @@ data delivery and practical management tools.
 | BananaDrive | Storage management |
 | BananaPipe | Network data transport |
 | USB Pipe | Local storage data delivery |
-| Dual LL | Combined USB and LAN data delivery |
+| Dual FREE | Independent USB and LAN readers with shared work reservation |
 | Network Server | Host-side library and network services |
 | I/O Benchmarks | Physical hardware performance measurements |
+
+## Dual FREE development
+
+- Independent USB and LAN readers share a work queue.
+- Configurable LAN reader count and adaptive USB batching.
+- Vectored USB reads with fallback support.
+- Persistent settings for USB batch sizes, latency thresholds, fill and seek gap.
+- Settings take effect after refreshing the Home mount or installing to Home.
+- FREE integration across runtime versions 0.5.0–0.5.4.
+
+The release build and initial physical-console operation have been verified. Extended stability and compatibility testing remain open. Historical benchmark results describe their respective tested configurations, not guaranteed performance of this release.
 
 ## Performance testing
 
@@ -110,9 +116,7 @@ and contributors, including Quer3q and drakmor.
 
 ## Release preparation
 
-Source provenance, dependency completeness, distribution
-licenses and independent build verification must be
-completed before publishing release binaries.
+Release binaries include SHA-256 checksums. Source provenance, distribution licenses and independent build verification remain ongoing responsibilities.
 
 
 ## Measured performance
