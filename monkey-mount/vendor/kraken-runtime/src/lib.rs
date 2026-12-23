@@ -20,6 +20,7 @@ mod launch;
 mod net;
 mod network;
 mod network_launch;
+mod dual_free;
 mod network_cleanup;
 mod source_guard;
 mod register;

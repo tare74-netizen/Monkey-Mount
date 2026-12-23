@@ -848,8 +848,12 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
         }
         #[cfg(all(not(test), target_os = "freebsd"))]
         if dual_yielded {
-            if !unsafe { super::fd_read::dual_drain_one_lan(sp) } {
-                unsafe { super::fd_read::dual_drain_one_usb(sp, 8 * 1024 * 1024) };
+            // Readers take it. Drain here when FREE is off, they could not
+            // start, or shutdown has begun.
+            if !unsafe { dual_readers::ensure(sp) } || WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
+                if !unsafe { super::fd_read::dual_drain_one_lan(sp) } {
+                    unsafe { super::fd_read::dual_drain_one_usb(sp, 8 * 1024 * 1024) };
+                }
             }
         }
         if notify_workers {
@@ -888,6 +892,9 @@ unsafe fn submit_pipeline_io_locked(
         (*state).virtual_aio[index as usize].phase = VirtualAioPhase::IoQueued;
         p.native_accepted = true;
         if p.dual_claim == 1 {
+            p.dual_seq = super::schedule::DUAL_SEQ.fetch_add(1, Ordering::Relaxed);
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            DUAL_CV.notify_all();
             note_park(&mut (*state).virtual_aio[index as usize], b'i');
             disk_inflight_add(p, 1);
             return false;
@@ -1181,5 +1188,121 @@ mod tests {
             buffer_split(one + PACK_PIPELINE_IO_BYTES - 1, 4, 12),
             (0, 0)
         );
+    }
+}
+
+/// Independent Dual readers: one USB and 1-4 LAN, sharing the claimable
+/// windows. Started by the first Dual window; Single mode never gets here.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) mod dual_readers {
+    use super::*;
+    use crate::rt::banana_network::{dual_config, dual_report_active, UsbAdaptive};
+    use core::sync::atomic::AtomicPtr;
+
+    const COUNT: usize = 5;
+    const NONE: u32 = 0;
+    const STARTING: u32 = 1;
+    const READY: u32 = 2;
+    const INLINE: u32 = 3;
+    static STATE: AtomicU32 = AtomicU32::new(NONE);
+    static THREADS: [AtomicPtr<c_void>; COUNT] =
+        [const { AtomicPtr::new(core::ptr::null_mut()) }; COUNT];
+
+    /// Sleeps until a window is claimable; false at shutdown once none is.
+    /// PACK_M covers the check and the wait, so no wakeup or window is lost.
+    unsafe fn wait_for_work(sp: *mut PackState) -> bool {
+        let mut g = PACK_M.lock();
+        loop {
+            if unsafe { super::super::schedule::dual_head_locked(sp) }.is_some() {
+                return true;
+            }
+            if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
+                return false;
+            }
+            DUAL_CV.wait(&mut g);
+        }
+    }
+
+    unsafe extern "C" fn usb(arg: *mut c_void) -> *mut c_void {
+        let sp = arg as *mut PackState;
+        // Settings are validated by the parser, so this is always Some.
+        let Some(mut adaptive) = UsbAdaptive::new(dual_config().usb) else {
+            return core::ptr::null_mut();
+        };
+        while unsafe { wait_for_work(sp) } {
+            unsafe { super::super::fd_read::dual_drain_usb(sp, 0, Some(&mut adaptive)) };
+        }
+        core::ptr::null_mut()
+    }
+
+    unsafe extern "C" fn lan(arg: *mut c_void) -> *mut c_void {
+        let sp = arg as *mut PackState;
+        while unsafe { wait_for_work(sp) } {
+            unsafe { super::super::fd_read::dual_drain_one_lan(sp) };
+        }
+        core::ptr::null_mut()
+    }
+
+    /// True when the USB reader and at least one LAN reader are running.
+    pub(crate) unsafe fn ensure(sp: *mut PackState) -> bool {
+        if let Err(state) =
+            STATE.compare_exchange(NONE, STARTING, Ordering::AcqRel, Ordering::Acquire)
+        {
+            return state == READY;
+        }
+        let config = dual_config();
+        let (mut usb_count, mut lan_count) = (0, 0);
+        if config.free && !WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
+            for i in 0..1 + config.lan_lanes as usize {
+                // Within the runtime thread budget; one of each is always allowed.
+                if !crate::rt::thread_hooks::reserve(i <= 1) {
+                    break;
+                }
+                let mut thread: *mut c_void = core::ptr::null_mut();
+                // create_counted releases the slot on failure and on return.
+                let rc = unsafe {
+                    crate::rt::thread_hooks::create_counted(
+                        &mut thread,
+                        if i == 0 { usb } else { lan },
+                        sp.cast(),
+                        c"ampr_dual_read".as_ptr(),
+                        worker_stack(),
+                    )
+                };
+                if rc != 0 {
+                    break;
+                }
+                THREADS[i].store(thread, Ordering::Release);
+                if i == 0 {
+                    usb_count = 1;
+                } else {
+                    lan_count += 1;
+                }
+            }
+        }
+        let ready = usb_count != 0 && lan_count != 0;
+        STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
+        dual_report_active(&config, usb_count, lan_count);
+        ready
+    }
+
+    /// Shutdown only, after the stop flag, its DUAL_CV broadcast and the pack
+    /// workers' join (so no `ensure` is running).
+    pub(crate) unsafe fn join() -> c_int {
+        let mut error = 0;
+        for slot in &THREADS {
+            let thread = slot.swap(core::ptr::null_mut(), Ordering::AcqRel);
+            if !thread.is_null() {
+                let rc = unsafe { scePthreadJoin(thread.cast(), core::ptr::null_mut()) };
+                if rc != 0 {
+                    slot.store(thread, Ordering::Release);
+                    error = rc;
+                }
+            }
+        }
+        if error == 0 {
+            STATE.store(NONE, Ordering::Release);
+        }
+        error
     }
 }

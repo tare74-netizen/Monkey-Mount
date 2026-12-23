@@ -1087,29 +1087,15 @@ const _: () = {
 };
 
 
-/// Completes a claimed Dual window through the existing pipeline
-/// completion state. The physical read must have finished before
-/// calling this function. The caller must not hold PACK_M.
-///
-/// expected_claim: 2 = LAN, 3 = USB.
-/// result: bytes read on success, negative kernel error on failure.
-pub(crate) unsafe fn complete_dual_window(
+/// The checks and the publish of `complete_dual_window`. PACK_M held.
+pub(crate) unsafe fn complete_dual_window_locked(
     state: *mut PackState,
     pipeline_index: u32,
     expected_owner: u32,
     expected_claim: u8,
     result: i64,
 ) -> bool {
-    if expected_claim != 2 && expected_claim != 3 {
-        return false;
-    }
-
-    let notify_one;
-
-    {
-        let _lock = PACK_M.lock();
-
-        unsafe {
+    unsafe {
             if state.is_null()
                 || pipeline_index >= (*state).pipeline_capacity
                 || expected_owner == INVALID_INDEX
@@ -1152,6 +1138,34 @@ pub(crate) unsafe fn complete_dual_window(
 
             queue_push_locked(state, expected_owner);
 
+        true
+    }
+}
+
+/// Completes a claimed Dual window through the existing pipeline
+/// completion state. The physical read must have finished before
+/// calling this function. The caller must not hold PACK_M.
+///
+/// expected_claim: 2 = LAN, 3 = USB.
+/// result: bytes read on success, negative kernel error on failure.
+pub(crate) unsafe fn complete_dual_window(
+    state: *mut PackState,
+    pipeline_index: u32,
+    expected_owner: u32,
+    expected_claim: u8,
+    result: i64,
+) -> bool {
+    if expected_claim != 2 && expected_claim != 3 {
+        return false;
+    }
+
+    let notify_one;
+    {
+        let _lock = PACK_M.lock();
+        unsafe {
+            if !complete_dual_window_locked(state, pipeline_index, expected_owner, expected_claim, result) {
+                return false;
+            }
             notify_one = effective_latency_reserve_locked(state) == 0;
         }
     }
@@ -1187,6 +1201,8 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
         }
     };
 
+    let meter = super::super::banana_network::dual_config().meter;
+    let started = if meter { super::super::sys::monotonic_ns() } else { 0 };
     let result = if scratch.is_null() || length == 0 {
         SCE_KERNEL_ERROR_EIO as i64
     } else {
@@ -1197,15 +1213,29 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
         }
     };
 
+    if meter {
+        super::super::banana_network::sample(started, false, length, result >= 0);
+    }
     unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };
     true
 }
 
-/// Claims contiguous available Dual pipelines from the same volume for USB
-/// under PACK_M, releases PACK_M before reading, and completes each claimed
-/// pipeline exactly once.
+/// Inline (FREE off) USB drain with a fixed merge limit.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) unsafe fn dual_drain_one_usb(state: *mut PackState, limit: usize) -> usize {
+    unsafe { dual_drain_usb(state, limit, None) }
+}
+
+/// Claims the oldest window and those contiguous with it under PACK_M, reads
+/// them in one request without the lock, and completes each exactly once. A
+/// failed USB request is read again over LAN, window by window.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_drain_usb(
+    state: *mut PackState,
+    fixed_limit: usize,
+    mut adaptive: Option<&mut super::super::banana_network::UsbAdaptive>,
+) -> usize {
+    use super::super::banana_network as net;
     const MAX_BATCH: usize = 8;
     let mut claimed = [INVALID_INDEX; MAX_BATCH];
     let mut jobs = [(0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>()); MAX_BATCH];
@@ -1213,10 +1243,20 @@ pub(crate) unsafe fn dual_drain_one_usb(state: *mut PackState, limit: usize) -> 
     let count = {
         let _lock = PACK_M.lock();
         unsafe {
+            let Some(head) = dual_head_locked(state) else {
+                return 0;
+            };
+            let limit = match adaptive.as_deref_mut() {
+                Some(a) => {
+                    let range = (*state).pipelines[head].io_range;
+                    a.before_read(range.pack_id, range.offset);
+                    a.limit() as usize
+                }
+                None => fixed_limit,
+            };
             let n = claim_dual_usb_locked(state, limit, &mut claimed);
             for i in 0..n {
-                let idx = claimed[i] as usize;
-                let p = &(*state).pipelines[idx];
+                let p = &(*state).pipelines[claimed[i] as usize];
                 jobs[i] = (
                     claimed[i],
                     p.owner,
@@ -1229,21 +1269,48 @@ pub(crate) unsafe fn dual_drain_one_usb(state: *mut PackState, limit: usize) -> 
             n
         }
     };
-
-    for i in 0..count {
-        let (pipeline_index, owner, pack_id, offset, length, scratch) = jobs[i];
-        let result = if scratch.is_null() || length == 0 {
-            SCE_KERNEL_ERROR_EIO as i64
-        } else {
-            let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
-            match super::super::banana_network::read_usb_locked_for_dual(pack_id, offset, dst) {
-                Ok(()) => length as i64,
-                Err(_) => SCE_KERNEL_ERROR_EIO as i64,
-            }
-        };
-        unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };
+    if count == 0 {
+        return 0;
+    }
+    let jobs = &jobs[..count];
+    let total: usize = jobs.iter().map(|j| j.4).sum();
+    let (volume, begin) = (jobs[0].2, jobs[0].3);
+    let mut iov = [SceKernelIovec { iov_base: core::ptr::null_mut(), iov_len: 0 }; MAX_BATCH];
+    let mut usable = true;
+    for (v, job) in iov.iter_mut().zip(jobs) {
+        usable &= !job.5.is_null() && job.4 != 0;
+        *v = SceKernelIovec { iov_base: job.5.cast(), iov_len: job.4 };
     }
 
+    let meter = net::dual_config().meter;
+    let started = if meter || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
+    let usb_ok = usable && net::read_usb_vectored_for_dual(volume, begin, &mut iov[..count]).is_ok();
+    if usb_ok {
+        if let Some(a) = adaptive {
+            let elapsed = super::super::sys::monotonic_ns().saturating_sub(started);
+            a.completed(volume, begin + total as u64, total as u32, elapsed);
+        }
+        if meter {
+            net::sample(started, true, total, true);
+        }
+    }
+    for &(pipeline_index, owner, pack_id, offset, length, scratch) in jobs {
+        let mut result = length as i64;
+        if !usb_ok {
+            let fallback = if meter { super::super::sys::monotonic_ns() } else { 0 };
+            let ok = !scratch.is_null() && length != 0 && {
+                let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
+                net::read_zstd(pack_id, offset, dst).is_ok()
+            };
+            if !ok {
+                result = SCE_KERNEL_ERROR_EIO as i64;
+            }
+            if meter {
+                net::sample(fallback, false, length, ok);
+            }
+        }
+        unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };
+    }
     count
 }
 
@@ -1357,6 +1424,12 @@ pub unsafe fn ampr_pack_shutdown() -> c_int {
         let _g = MANIFEST_MUTEX.lock();
         WORKER_STOP_REQUESTED.store(true, Ordering::Release);
     }
+    // Under PACK_M, so a Dual reader is either waiting or will see the flag.
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    {
+        let _g = PACK_M.lock();
+        DUAL_CV.notify_all();
+    }
     MANIFEST_CV.notify_all();
     for m in VIRTUAL_FD_MUTEXES.iter().chain(DIRECTORY_MUTEXES.iter()) {
         drop(m.lock());
@@ -1416,6 +1489,13 @@ pub unsafe fn ampr_pack_shutdown() -> c_int {
     }
     if join_error != 0 {
         return join_error;
+    }
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    {
+        let rc = unsafe { super::worker::dual_readers::join() };
+        if rc != 0 {
+            return rc;
+        }
     }
 
     close_pack_and_directory_fds(state);

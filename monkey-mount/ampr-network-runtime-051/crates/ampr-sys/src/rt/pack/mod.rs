@@ -1314,6 +1314,8 @@ pub(crate) enum PipelineStep {
 pub(crate) struct ReadPipelineContext {
     /// 0 = non-Dual, 1 = available, 2 = LAN, 3 = USB.
     pub(crate) dual_claim: u8,
+    /// Submission order while claimable (schedule.rs DUAL_SEQ).
+    pub(crate) dual_seq: u64,
     pub next_free: u32,
     pub owner: u32,
     pub io_scratch: *mut u8,
@@ -1362,6 +1364,7 @@ impl ReadPipelineContext {
         next_free: INVALID_INDEX,
         owner: INVALID_INDEX,
         dual_claim: 0,
+        dual_seq: 0,
         io_scratch: null_mut(),
         io_scratch_size: 0,
         io_window_offset: 0,
@@ -1509,6 +1512,9 @@ pub(crate) static DIRECTORY_TABLE_MUTEX: Mutex = Mutex::new();
 pub(crate) static DIRECTORY_MUTEXES: [Mutex; AMPR_EMU_PACK_VIRTUAL_DIRECTORY_SLOTS] =
     [const { Mutex::new() }; AMPR_EMU_PACK_VIRTUAL_DIRECTORY_SLOTS];
 pub(crate) static QUEUE_CV: Condvar = Condvar::new();
+/// Idle Dual readers, waited on with PACK_M.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) static DUAL_CV: Condvar = Condvar::new();
 pub(crate) static AIO_CV: Condvar = Condvar::new();
 pub(crate) static SUBMIT_CV: Condvar = Condvar::new();
 pub(crate) static MANIFEST_CV: Condvar = Condvar::new();

@@ -163,6 +163,8 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold())?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
+        atomic_bytes(&app0.join("banana-dual.conf"),crate::dual_free::saved_text().as_bytes(),0o644)?;
+        atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
         flags | 0x40
     } else {flags};
     // RC3.1.1 readers require reserved byte 17 to be zero.
@@ -298,12 +300,16 @@ pub(crate) fn runtime_log(tid:&str)->io::Result<Value>{
 pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
     use std::io::Read;
     let v=read_record(tid)?;
-    let p=owner_path(tid,&v)?.join("banana-dual.stats");
-    if v["read_mode"]!="split" || !p.exists(){return Ok(json!({"sample":""}))}
+    let dir=owner_path(tid,&v)?;
+    let p=dir.join("banana-dual.stats");
+    // What the running reader reported; empty until its first Dual read.
+    let a=dir.join("banana-dual.active");
+    let active=if fs::symlink_metadata(&a).is_ok_and(|m|m.is_file()&&m.len()==192){fs::read_to_string(a)?.trim().to_owned()}else{String::new()};
+    if v["read_mode"]!="split" || !p.exists(){return Ok(json!({"sample":"","active":""}))}
     let m=fs::symlink_metadata(&p)?;
     if !m.is_file() || m.len()!=192{return Err(error("invalid meter"))}
     let mut buf=[0u8;192];
     fs::File::open(p)?.read_exact(&mut buf)?;
     let value=std::str::from_utf8(&buf).unwrap_or("").trim();
-    Ok(json!({"sample":value}))
+    Ok(json!({"sample":value,"active":active}))
 }

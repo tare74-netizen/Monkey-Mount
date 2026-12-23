@@ -126,7 +126,7 @@ pub(crate) unsafe fn prepare_exact_window_aio(
             let dst = core::slice::from_raw_parts_mut(pipeline.io_scratch, range.length as usize);
             let started = stats::now();
             if _usb {
-                pipeline.dual_claim = 1;
+                arm_dual_window(pipeline, range.length);
                 return PipelineStep::YieldIo;
             }
             let result = super::super::banana_network::read_zstd(range.pack_id, range.offset, dst);
@@ -195,21 +195,38 @@ unsafe fn reset_native_wait(pipeline: &mut ReadPipelineContext) {
     unsafe { clear_native_submitted(pipeline) };
 }
 
+/// Hands a validated window to the Dual readers. finish_pipeline_window_aio
+/// checks the result against `native_request.nbyte`, so it must be set here.
+pub(crate) fn arm_dual_window(pipeline: &mut ReadPipelineContext, length: u32) {
+    pipeline.native_request = SceKernelAioRWRequest::EMPTY;
+    pipeline.native_request.nbyte = length as usize;
+    pipeline.native_result = SceKernelAioResult::EMPTY;
+    pipeline.native_io_error = 0;
+    pipeline.native_completion_ready = false;
+    pipeline.dual_claim = 1;
+}
+
+/// The finished read's error: a failed or short read, else 0.
+fn window_read_error(pipeline: &ReadPipelineContext) -> c_int {
+    let return_value = pipeline.native_result.return_value;
+    if pipeline.native_io_error != 0 {
+        pipeline.native_io_error
+    } else if return_value == pipeline.native_request.nbyte as i64 {
+        0
+    } else if return_value < 0 {
+        return_value as c_int
+    } else {
+        SCE_KERNEL_ERROR_EIO
+    }
+}
+
 /// Completes the window read: a short read is EIO, and the scratch becomes
 /// the window. The read ends at a chunk end, inside the volume, so it
 /// needs no volume-end completion.
 pub(crate) unsafe fn finish_pipeline_window_aio(pipeline: &mut ReadPipelineContext) -> c_int {
     unsafe {
-        let mut error = pipeline.native_io_error;
+        let mut error = window_read_error(pipeline);
         let range = pipeline.io_range;
-        let return_value = pipeline.native_result.return_value;
-        if error == 0 && return_value != pipeline.native_request.nbyte as i64 {
-            error = if return_value < 0 {
-                return_value as c_int
-            } else {
-                SCE_KERNEL_ERROR_EIO
-            };
-        }
         if pipeline.pack_fd >= 0 {
             // A stale-fd error becomes EAGAIN once: the job retries on a
             // reopened fd (leases.rs).
@@ -237,5 +254,58 @@ pub(crate) unsafe fn finish_pipeline_window_aio(pipeline: &mut ReadPipelineConte
         pipeline.io_window_data = pipeline.io_scratch;
         pipeline.io_range = PipelineIoRange::EMPTY;
         0
+    }
+}
+
+#[cfg(test)]
+mod dual_window_tests {
+    use super::*;
+
+    /// Arms a Dual window, completes it with `result` as a reader would and
+    /// applies the check the resumed worker makes in finish_pipeline_window_aio.
+    fn read(result: i64) -> c_int {
+        let layout = std::alloc::Layout::new::<PackState>();
+        unsafe {
+            let state = std::alloc::alloc_zeroed(layout).cast::<PackState>();
+            assert!(!state.is_null());
+            for lists in [&mut (*state).queue_head, &mut (*state).queue_tail,
+                          &mut (*state).retained_head, &mut (*state).retained_tail] {
+                *lists = [[INVALID_INDEX; PACK_WORK_CLASS_COUNT]; 3];
+            }
+            (*state).pipeline_capacity = 1;
+            let p = &mut (*state).pipelines[0];
+            p.active = true;
+            p.owner = 0;
+            p.pack_fd = -1;
+            p.io_range = PipelineIoRange::EMPTY;
+            p.io_range.length = 4096;
+            arm_dual_window(p, 4096);
+            p.dual_claim = 2;
+            p.native_accepted = true;
+            (*state).virtual_aio[0].pipeline_index = 0;
+            (*state).virtual_aio[0].phase = VirtualAioPhase::IoQueued;
+            assert!(super::super::fd_read::complete_dual_window_locked(state, 0, 0, 2, result));
+            let p = &mut (*state).pipelines[0];
+            assert!(p.native_completion_ready && p.dual_claim == 0);
+            let error = window_read_error(p);
+            std::alloc::dealloc(state.cast(), layout);
+            error
+        }
+    }
+
+    #[test]
+    fn successful_dual_window_is_accepted() {
+        assert_eq!(read(4096), 0);
+    }
+
+    #[test]
+    fn short_dual_window_is_eio() {
+        assert_eq!(read(4095), SCE_KERNEL_ERROR_EIO);
+    }
+
+    #[test]
+    fn failed_dual_window_keeps_its_error() {
+        let e = SCE_KERNEL_ERROR_EINVAL;
+        assert_eq!(read(e as i64), e);
     }
 }

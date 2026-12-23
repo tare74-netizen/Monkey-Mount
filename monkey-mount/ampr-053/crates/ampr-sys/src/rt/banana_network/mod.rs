@@ -2,10 +2,17 @@
 //! successful zero-filled data and only uses verified USB copies in Split. The ordinary AMPR
 //! binaries are not modified. Runs in AMPR's existing pack worker, outside PACK_M.
 mod conn;
+mod dual_config;
+mod free_adaptive;
+mod vectored;
+use vectored::fill_vectored;
+pub(crate) use dual_config::DualConfig;
+pub(crate) use free_adaptive::UsbAdaptive;
 use conn::Conn;
 use ampr_format::{banana_wire::{self,request}, Error,Result};
 use core::{ffi::c_int,sync::atomic::{AtomicU32,Ordering}};
 use super::{sync::{Mutex,Once,SyncCell,spin_pause_or_yield},sys};
+use super::pack::SceKernelIovec;
 const MAX_ROOT:usize=4000;
 struct Config { ip:[u8;4],port:u16,timeout:u8,flags:u8,workers:usize,root_len:usize,root:[u8;MAX_ROOT] }
 static INIT:Once=Once::new();
@@ -170,11 +177,11 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
     });
     unsafe{(&*PLAN.get()).as_ref()}
 }
-fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Result<()> {
+fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>,index:&super::pack::zstd::ZstdIndex)->Result<()> {
     let v=u32::from(volume);
     if root>=plan.roots||v>=plan.volumes{return Err(Error::OutOfRange)}
     let expected=index.volume_size(v)?;
-    if offset.checked_add(out.len()as u64).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
+    if offset.checked_add(len).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
     if s.fd<0||s.root!=root||s.volume!=volume{
         s.close();
         let base=32+root as u64*plan.stride;
@@ -201,14 +208,13 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
         let mut header=[0u8;64];read_exact_at(fd,&mut header,0)?;
         ampr_format::zstd::volume_header(&header,index,v)?;
     }
-    read_exact_at(s.fd,out,offset)?;
-    Ok(())
+    read(s.fd)
 }
 
 // Reuse existing pack workers and one descriptor per active USB read.
 // No PACK_M lock or shared pread queue. A failed partial read is overwritten
 // in full by the original reader before the window can become valid.
-fn usb_read(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>)->Result<()> {
     let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
     let plan=local_plan(index).ok_or(Error::Invalid)?;
     let key=1+u32::from(volume);
@@ -220,7 +226,7 @@ fn usb_read(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
                 if pass==0 && slot.key.load(Ordering::Relaxed)!=key {continue}
                 if let Some(_guard)=slot.lock.try_lock() {
                     let state=unsafe{&mut *slot.state.get()};
-                    let result=local_read(state,plan,0,volume,offset,out,index);
+                    let result=local_read(state,plan,0,volume,offset,len,read,index);
                     if result.is_err() {
                         state.close();
                         slot.key.store(0,Ordering::Relaxed);
@@ -233,6 +239,68 @@ fn usb_read(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
         }
         spin_pause_or_yield(&mut spins);
     }
+}
+
+fn usb_read_one(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+    let len=out.len()as u64;
+    usb_read(volume,offset,len,&mut |fd|read_exact_at(fd,out,offset))
+}
+
+/// Contiguous windows as one physical request, scattered straight into their
+/// own pipeline buffers: no staging buffer, no copy.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn read_usb_vectored_for_dual(volume:u16,offset:u64,iov:&mut[SceKernelIovec])->Result<()> {
+    type F=unsafe extern "C" fn(c_int,*const SceKernelIovec,c_int,i64)->isize;
+    let _io=USB_IO.lock();
+    let len=iov.iter().map(|v|v.iov_len as u64).sum();
+    usb_read(volume,offset,len,&mut |fd|{
+        let preadv=unsafe{sys::kernel_slot::<F>(sys::hook::preadv).or_else(||sys::resolve_kernel::<F>(c"preadv"))};
+        match preadv {
+            Some(f)=>fill_vectored(iov,offset,|v,at|loop{
+                let n=unsafe{f(fd,v.as_ptr(),v.len()as c_int,at as i64)};
+                if n>=0||sys::errno()!=4{return n}
+            }),
+            // No preadv export: same bytes, one pread per window.
+            None=>{
+                let mut at=offset;
+                for v in iov.iter() {
+                    let out=unsafe{core::slice::from_raw_parts_mut(v.iov_base.cast::<u8>(),v.iov_len)};
+                    read_exact_at(fd,out,at)?;at+=v.iov_len as u64;
+                }
+                Ok(())
+            }
+        }
+    })
+}
+
+static DUAL_CONFIG_INIT:Once=Once::new();
+static DUAL_CONFIG:SyncCell<Option<DualConfig>>=SyncCell::new(None);
+pub(crate) fn dual_config()->DualConfig {
+    DUAL_CONFIG_INIT.call_once(||{
+        let mut c=DualConfig::defaults();
+        let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.conf".as_ptr(),0,0)};
+        if fd>=0 {
+            let mut b=[0u8;256];
+            let n=unsafe{sys::real_physical_pread(fd,b.as_mut_ptr().cast(),b.len(),0)};
+            unsafe{sys::real_physical_close(fd);}
+            if n>0 && (n as usize)<b.len() { if let Some(p)=DualConfig::parse(&b[..n as usize]){c=p;} }
+        }
+        unsafe{*DUAL_CONFIG.get()=Some(c)}
+    });
+    unsafe{(*DUAL_CONFIG.get()).unwrap_or_else(DualConfig::defaults)}
+}
+
+/// Written once per mount so the manager can show what the runtime really
+/// uses. Independent of the meter; the file is created while staging.
+pub(crate) fn dual_report_active(c:&DualConfig,usb_readers:u32,lan_readers:u32) {
+    use core::fmt::Write;
+    let mut line=LogLine{buf:[b' ';192],len:0};
+    let u=&c.usb;
+    if write!(&mut line,"A1 {} {} {} {} {} {} {} {} {} {} {} {} END",
+        u8::from(c.free),usb_readers,lan_readers,u8::from(u.adaptive),u.initial_bytes,u.min_bytes,u.max_bytes,
+        u.grow_ns/1_000_000,u.shrink_ns/1_000_000,u.fill_percent,u.seek_gap_bytes>>20,u8::from(c.meter)).is_err(){return}
+    let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.active".as_ptr(),0x101,0)};
+    if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}
 }
 
 mod dual_route;
@@ -250,7 +318,7 @@ static PEAK:AtomicU64=AtomicU64::new(0);
 static LAST:AtomicU64=AtomicU64::new(0);
 static REPORT:Mutex=Mutex::new();
 
-fn sample(start:u64,local:bool,bytes:usize,ok:bool){
+pub(crate) fn sample(start:u64,local:bool,bytes:usize,ok:bool){
     use core::fmt::Write;
     let now=sys::monotonic_ns();
     let us=now.saturating_sub(start)/1000;
@@ -277,7 +345,7 @@ fn sample(start:u64,local:bool,bytes:usize,ok:bool){
 }
 pub(crate) fn read_usb_locked_for_dual(volume: u16, offset: u64, out: &mut [u8]) -> Result<()> {
     let _io = USB_IO.lock();
-    usb_read(volume, offset, out)
+    usb_read_one(volume, offset, out)
 }
 
 pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
@@ -286,7 +354,7 @@ pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let mut used_usb=false;
     if ticket.local || LAN_FAILED.load(Ordering::Acquire)!=0 {
         let _io=USB_IO.lock();
-        if usb_read(volume,offset,out).is_ok(){used_usb=true;}
+        if usb_read_one(volume,offset,out).is_ok(){used_usb=true;}
         else if LOCAL_FAILED.swap(1,Ordering::AcqRel)==0 {
             if let Ok(cfg)=config(){log(cfg,b"Dual USB unavailable, retrying full range over LAN\n");}
         }
@@ -295,7 +363,7 @@ pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let mut r=if used_usb{Ok(())}else{read_zstd(volume,offset,out)};
     if r.is_err() && LOCAL_FAILED.load(Ordering::Acquire)==0 {
         let _io=USB_IO.lock();
-        if usb_read(volume,offset,out).is_ok(){
+        if usb_read_one(volume,offset,out).is_ok(){
             LAN_FAILED.store(1,Ordering::Release);
             used_usb=true;r=Ok(());
         }else{LOCAL_FAILED.store(1,Ordering::Release);}

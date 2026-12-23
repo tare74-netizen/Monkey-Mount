@@ -31,3 +31,13 @@ pub(crate) mod tune;
 
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) mod banana_network;
+// banana_network needs libkernel; its pure parts are also tested on the host.
+#[cfg(test)]
+#[path = "banana_network/free_adaptive.rs"]
+mod free_adaptive;
+#[cfg(test)]
+#[path = "banana_network/dual_config.rs"]
+mod dual_config;
+#[cfg(test)]
+#[path = "banana_network/vectored.rs"]
+mod vectored;

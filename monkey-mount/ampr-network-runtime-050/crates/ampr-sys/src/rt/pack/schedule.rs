@@ -389,21 +389,27 @@ unsafe fn dual_claimable_locked(
     }
 }
 
+/// Submission order of claimable windows: readers take the oldest first,
+/// like the benchmark's shared cursor.
+pub(crate) static DUAL_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Caller must hold PACK_M.
+pub(crate) unsafe fn dual_head_locked(state: *mut PackState) -> Option<usize> {
+    unsafe {
+        (0..(*state).pipeline_capacity as usize)
+            .filter(|&i| dual_claimable_locked(state, i))
+            .min_by_key(|&i| (*state).pipelines[i].dual_seq)
+    }
+}
+
 /// Caller must hold PACK_M.
 pub(crate) unsafe fn claim_dual_lan_locked(
     state: *mut PackState,
 ) -> Option<u32> {
     unsafe {
-        let capacity = (*state).pipeline_capacity as usize;
-
-        for index in 0..capacity {
-            if dual_claimable_locked(state, index) {
-                (*state).pipelines[index].dual_claim = 2;
-                return Some(index as u32);
-            }
-        }
-
-        None
+        let index = dual_head_locked(state)?;
+        (*state).pipelines[index].dual_claim = 2;
+        Some(index as u32)
     }
 }
 
@@ -423,16 +429,7 @@ pub(crate) unsafe fn claim_dual_usb_locked(
     unsafe {
         let capacity = (*state).pipeline_capacity as usize;
 
-        let mut first = None;
-
-        for index in 0..capacity {
-            if dual_claimable_locked(state, index) {
-                first = Some(index);
-                break;
-            }
-        }
-
-        let Some(first) = first else {
+        let Some(first) = dual_head_locked(state) else {
             return 0;
         };
 
@@ -440,10 +437,7 @@ pub(crate) unsafe fn claim_dual_usb_locked(
         let pack_id = range.pack_id;
         let mut total = range.length as usize;
 
-        if total > limit {
-            return 0;
-        }
-
+        // The oldest window is always taken; `limit` only bounds merging.
         let Some(mut end) =
             range.offset.checked_add(range.length as u64)
         else {
