@@ -1201,23 +1201,30 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
     let meter = super::super::banana_network::dual_config().meter;
     let observed = super::super::banana_network::TELEMETRY.enabled.load(Ordering::Relaxed);
     let started = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
+    let mut source = super::super::banana_network::telemetry::SOURCE_LAN;
     let result = if scratch.is_null() || length == 0 {
         SCE_KERNEL_ERROR_EIO as i64
     } else {
         let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
-        match super::super::banana_network::read_zstd(pack_id, offset, dst) {
-            Ok(()) => length as i64,
-            Err(_) => SCE_KERNEL_ERROR_EIO as i64,
+        if super::super::banana_network::ssd::read(pack_id, offset, dst) {
+            source = super::super::banana_network::telemetry::SOURCE_SSD;
+            length as i64
+        } else {
+            match super::super::banana_network::read_zstd(pack_id, offset, dst) {
+                Ok(()) => length as i64,
+                Err(_) => SCE_KERNEL_ERROR_EIO as i64,
+            }
         }
     };
 
-    if meter {
+    // The meter counts LAN and USB only.
+    if meter && source == super::super::banana_network::telemetry::SOURCE_LAN {
         super::super::banana_network::sample(started, false, length, result >= 0);
     }
     if observed {
         super::super::banana_network::telemetry_record(
             pack_id, offset, length, started,
-            super::super::banana_network::telemetry::SOURCE_LAN, result >= 0,
+            source, result >= 0,
         );
     }
     unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };

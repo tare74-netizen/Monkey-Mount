@@ -9,12 +9,15 @@ pub struct DualConfig {
     pub meter: bool,
     /// Send read metadata to the Network Server. Off unless asked for.
     pub telemetry: bool,
+    /// Serve and build the SSD block map, within `ssd_mib`.
+    pub ssd: bool,
+    pub ssd_mib: u32,
     pub usb: FreeSettings,
 }
 
 impl DualConfig {
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: false, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: false, ssd: false, ssd_mib: 1024, usb: FreeSettings::default() }
     }
 
     /// `key=value` lines. Any unknown key or bad value rejects the whole file.
@@ -36,6 +39,8 @@ impl DualConfig {
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = flag()?,
+                "ssd" => c.ssd = flag()?,
+                "ssd_mib" => c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?,
                 "adaptive" => c.usb.adaptive = flag()?,
                 "initial" => c.usb.initial_bytes = u32::try_from(n).ok()?,
                 "min" => c.usb.min_bytes = u32::try_from(n).ok()?,

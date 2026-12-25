@@ -7,6 +7,9 @@ mod free_adaptive;
 mod vectored;
 pub(crate) mod telemetry;
 pub(crate) mod usb_gate;
+pub(crate) mod ssd_map;
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) mod ssd;
 use vectored::fill_vectored;
 pub(crate) use dual_config::DualConfig;
 pub(crate) use free_adaptive::UsbAdaptive;
@@ -382,6 +385,8 @@ pub(crate) fn shutdown(){
     unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}
 }
 
+#[allow(dead_code)]
+const PLAN_EVERY_NS:u64=60_000_000_000;
 pub(crate) static TELEMETRY:telemetry::Ring=telemetry::Ring::new();
 
 /// Reader threads. One relaxed load when telemetry is off; never waits.
@@ -405,7 +410,7 @@ pub(crate) fn usb_release(){
 /// The metadata sender thread's body: its own connection, its own buffers.
 /// Returns when `stop` does. `pause_ms` must sleep.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32)){
+pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn Fn()->bool,resume:&dyn Fn()){
     let (Ok(cfg),Some(index))=(config(),super::pack::zstd::zstd_index()) else{return};
     let root=&cfg.root[..cfg.root_len];
     let limit=telemetry::batch_limit(root.len());
@@ -416,7 +421,34 @@ pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32)){
     let mut body=[0u8;telemetry::BODY_MAX];
     let (mut conn,mut id,mut wait)=(None,0u32,0u32);
     TELEMETRY.enabled.store(true,Ordering::Release);
+    let mut next_plan=session.saturating_add(PLAN_EVERY_NS);
     while !stop(){
+        if wait==0&&dual_config().ssd&&sys::monotonic_ns()>=next_plan{
+            let take=||{
+                // Copy-time load is not demand: stop sampling and drop what is queued.
+                TELEMETRY.enabled.store(false,Ordering::Release);
+                while TELEMETRY.pop().is_some(){}
+                park()
+            };
+            let give_back=||{
+                usb_release();
+                resume();
+                while TELEMETRY.pop().is_some(){}
+                TELEMETRY.enabled.store(true,Ordering::Release);
+            };
+            let mut send=|state:u8,start:u32,blocks:u32,out:&mut[u8]|->Result<Option<usize>>{
+                let mut q=[0u8;MAX_ROOT+64];
+                let n=banana_wire::plan_request(&mut q,&archive,root,state,start,blocks).ok_or(Error::Invalid)?;
+                if conn.is_none(){conn=Some(Conn::open(cfg.ip,cfg.port,2)?);}
+                let c=conn.as_mut().ok_or(Error::Io)?;
+                c.reset()?;id=id.wrapping_add(1);
+                let r=banana_wire::fetch(c,id,banana_wire::OP_SSD_PLAN,&q[..n],out);
+                if r.is_err(){conn=None;}
+                r
+            };
+            let _=ssd::update(index,&ssd::Usb{take:&take,give_back:&give_back,stop},&mut send);
+            next_plan=sys::monotonic_ns().saturating_add(PLAN_EVERY_NS);
+        }
         // Back-off in short steps so shutdown is not held up.
         if wait>0{pause_ms(100);wait-=1;continue}
         let mut n=0;

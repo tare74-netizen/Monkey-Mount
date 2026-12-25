@@ -67,6 +67,58 @@ pub fn post<T: Transport>(io: &mut T, id: u32, body: &[u8]) -> Result<bool> {
     Ok(r[4..8] == [0; 4])
 }
 
+pub const OP_SSD_PLAN: u32 = 10;
+
+/// "SSD1" archive[16] state u8 start u32 map_blocks u32 root_len u16 root.
+pub fn plan_request(out: &mut [u8], archive: &[u8; 16], root: &[u8], state: u8, start: u32, blocks: u32) -> Option<usize> {
+    let n = 31 + root.len();
+    if n > MAX_PATH {
+        return None;
+    }
+    let out = out.get_mut(..n)?;
+    out[..4].copy_from_slice(b"SSD1");
+    out[4..20].copy_from_slice(archive);
+    out[20] = state;
+    out[21..25].copy_from_slice(&start.to_be_bytes());
+    out[25..29].copy_from_slice(&blocks.to_be_bytes());
+    out[29..31].copy_from_slice(&(root.len() as u16).to_be_bytes());
+    out[31..].copy_from_slice(root);
+    Some(n)
+}
+
+/// `post` with a reply body of at most `out.len()` bytes. `Ok(None)`: refused.
+pub fn fetch<T: Transport>(io: &mut T, id: u32, op: u32, body: &[u8], out: &mut [u8]) -> Result<Option<usize>> {
+    if body.is_empty() || body.len() > MAX_PATH {
+        return Err(Error::Invalid);
+    }
+    let mut q = [0u8; 28];
+    q[..4].copy_from_slice(b"BNP2");
+    q[4..8].copy_from_slice(&op.to_be_bytes());
+    q[8..12].copy_from_slice(&id.to_be_bytes());
+    q[20..24].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    io.write_all(&q)?;
+    io.write_all(body)?;
+    let mut r = [0u8; 24];
+    io.read_exact(&mut r)?;
+    let n = u32::from_be_bytes([r[20], r[21], r[22], r[23]]) as usize;
+    if &r[..4] != b"BNP2" || r[8..12] != id.to_be_bytes() || n > out.len() {
+        return Err(Error::Io);
+    }
+    io.read_exact(&mut out[..n])?;
+    Ok((r[4..8] == [0; 4]).then_some(n))
+}
+
+/// Plan reply rows: name_len u8, name, block u32. Stops at anything malformed.
+pub fn plan_entries(mut page: &[u8]) -> impl Iterator<Item = (&[u8], u32)> {
+    core::iter::from_fn(move || {
+        let (&n, rest) = page.split_first()?;
+        let name = rest.get(..usize::from(n))?;
+        let b = rest.get(usize::from(n)..usize::from(n) + 4)?;
+        page = &rest[usize::from(n) + 4..];
+        Some((name, u32::from_be_bytes([b[0], b[1], b[2], b[3]])))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

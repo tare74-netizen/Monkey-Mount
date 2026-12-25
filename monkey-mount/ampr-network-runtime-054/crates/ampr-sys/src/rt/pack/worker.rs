@@ -1250,19 +1250,16 @@ pub(crate) mod dual_readers {
     }
 
     /// Stops new USB claims. Poll `usb_parked` before using the volume.
-    #[allow(dead_code)] // SSD Map Builder
     pub(crate) fn pause_usb() {
         let _g = PACK_M.lock();
         USB_GATE.request();
         DUAL_CV.notify_all();
     }
 
-    #[allow(dead_code)] // SSD Map Builder
     pub(crate) fn usb_parked() -> bool {
         USB_GATE.parked()
     }
 
-    #[allow(dead_code)] // SSD Map Builder
     pub(crate) fn resume_usb() {
         let _g = PACK_M.lock();
         USB_GATE.resume();
@@ -1270,9 +1267,25 @@ pub(crate) mod dual_readers {
     }
 
     unsafe extern "C" fn telemetry(_: *mut c_void) -> *mut c_void {
-        telemetry_run(&|| WORKER_STOP_REQUESTED.load(Ordering::Acquire), &|ms| {
+        let stop = || WORKER_STOP_REQUESTED.load(Ordering::Acquire);
+        let sleep = |ms: u32| {
             unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
-        });
+        };
+        // Waits for the USB reader to finish its claimed windows.
+        let park = || {
+            pause_usb();
+            for _ in 0..300 {
+                if usb_parked() {
+                    return true;
+                }
+                if stop() {
+                    break;
+                }
+                sleep(100);
+            }
+            false
+        };
+        telemetry_run(&stop, &sleep, &park, &resume_usb);
         core::ptr::null_mut()
     }
 
@@ -1335,6 +1348,11 @@ pub(crate) mod dual_readers {
         }
         let ready = usb_count != 0 && lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
+        if ready && config.ssd {
+            if let Some(index) = crate::rt::pack::zstd::zstd_index() {
+                crate::rt::banana_network::ssd::init(index);
+            }
+        }
         // Optional: without a spare thread the readers simply run unobserved.
         if ready && config.telemetry && crate::rt::thread_hooks::reserve(false) {
             let mut thread: *mut c_void = core::ptr::null_mut();
