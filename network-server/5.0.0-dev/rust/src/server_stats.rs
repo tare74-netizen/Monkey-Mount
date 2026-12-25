@@ -5,8 +5,13 @@ use crate::reader::ReadStats;
 use crate::shared_reads::SharedStats;
 
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const EVENT_LOG_CAPACITY: usize = 128;
+const EVENT_LOG_MAX_CHARS: usize = 512;
 
 pub struct ServerStats {
     started: Instant,
@@ -14,6 +19,7 @@ pub struct ServerStats {
     successful_reads: AtomicU64,
     failures: AtomicU64,
     max_read_ns: AtomicU64,
+    events: Mutex<VecDeque<String>>,
 }
 
 impl Default for ServerStats {
@@ -30,7 +36,35 @@ impl ServerStats {
             successful_reads: AtomicU64::new(0),
             failures: AtomicU64::new(0),
             max_read_ns: AtomicU64::new(0),
+            events: Mutex::new(VecDeque::with_capacity(EVENT_LOG_CAPACITY)),
         }
+    }
+
+    pub fn record_event(&self, message: &str) {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let message: String = message
+            .chars()
+            .take(EVENT_LOG_MAX_CHARS)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+
+        let entry = format!("[{timestamp}] {message}");
+
+        let mut events = self.events.lock().unwrap();
+
+        if events.len() >= EVENT_LOG_CAPACITY {
+            events.pop_front();
+        }
+
+        events.push_back(entry);
+    }
+
+    pub fn event_log(&self) -> Vec<String> {
+        self.events.lock().unwrap().iter().cloned().collect()
     }
 
     pub fn record_read(&self, elapsed_ns: u64, success: bool) {
@@ -56,6 +90,8 @@ impl ServerStats {
         shared: SharedStats,
     ) -> Map<String, Value> {
         let mut m = Map::new();
+
+        m.insert("log".into(), json!(self.event_log()));
 
         m.insert(
             "network_server_version".into(),
@@ -232,6 +268,43 @@ mod tests {
 
         assert_eq!(m["successful_reads"], json!(8000));
         assert_eq!(m["network_bytes"], json!(2048000));
+    }
+
+    #[test]
+    fn event_log_is_bounded_and_ordered() {
+        let s = ServerStats::new();
+
+        assert!(s.event_log().is_empty());
+        assert_eq!(snapshot(&s)["log"], json!([]));
+
+        for i in 0..200 {
+            s.record_event(&format!("Event {i}"));
+        }
+
+        let events = s.event_log();
+
+        assert_eq!(events.len(), EVENT_LOG_CAPACITY);
+        assert!(events.first().unwrap().ends_with("Event 72"));
+        assert!(events.last().unwrap().ends_with("Event 199"));
+        assert_eq!(snapshot(&s)["log"], json!(events));
+    }
+
+    #[test]
+    fn event_log_sanitizes_and_limits_messages() {
+        let s = ServerStats::new();
+
+        s.record_event("First\nSecond\rThird");
+
+        let events = s.event_log();
+
+        assert!(events[0].ends_with("First Second Third"));
+
+        s.record_event(&"x".repeat(4096));
+
+        let events = s.event_log();
+        let message = events[1].split_once("] ").unwrap().1;
+
+        assert_eq!(message.chars().count(), EVENT_LOG_MAX_CHARS);
     }
 
     #[test]
