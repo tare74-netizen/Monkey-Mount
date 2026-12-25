@@ -98,10 +98,9 @@ impl ReadEngine {
 
         let result = self.shared.run(&key, speculative, || {
             // Recheck after acquiring the shared flight.
-            if !speculative {
-                if let Some(data) = self.cache.get(&key) {
-                    return Ok(data);
-                }
+            // Do not count the internal lookup twice.
+            if let Some(data) = self.cache.recheck(&key) {
+                return Ok(data);
             }
 
             let length = (row.size - offset).min(BLOCK) as usize;
@@ -399,6 +398,7 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(e.stats().disk_reads, 1);
         assert_eq!(e.cache().stats().hits, 1);
+        assert_eq!(e.cache().stats().misses, 1);
     }
 
     #[test]

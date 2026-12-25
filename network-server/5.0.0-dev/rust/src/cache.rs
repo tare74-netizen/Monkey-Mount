@@ -167,6 +167,14 @@ impl RamCache {
         Some(data)
     }
 
+    // Internal flight recheck without counting
+    // another demand hit or miss.
+    pub(crate) fn recheck(&self, key: &CacheKey) -> Option<Arc<[u8]>> {
+        let c = self.inner.lock().unwrap();
+
+        c.entries.get(key).map(|entry| Arc::clone(&entry.data))
+    }
+
     pub fn contains(&self, key: &CacheKey) -> bool {
         self.inner.lock().unwrap().entries.contains_key(key)
     }
@@ -294,6 +302,27 @@ mod tests {
         assert_eq!(s.hits, 1);
         assert_eq!(s.misses, 1);
         assert_eq!(s.used, B);
+    }
+
+    #[test]
+    fn internal_recheck_preserves_statistics() {
+        let c = RamCache::new(8 * B);
+
+        assert!(c.get(&key(0)).is_none());
+        assert!(c.recheck(&key(0)).is_none());
+
+        assert!(c.insert(key(0), block(), CacheClass::Demand,));
+
+        assert!(c.recheck(&key(0)).is_some());
+
+        let stats = c.stats();
+
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.hits, 0);
+
+        assert!(c.get(&key(0)).is_some());
+
+        assert_eq!(c.stats().hits, 1);
     }
 
     #[test]
