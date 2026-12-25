@@ -174,8 +174,37 @@ impl PrefetchWorker {
 
         let streak = state.observe(&row.revision, offset, length);
 
+        // Random reads do not need a cache budget lookup.
+        if streak == 0 {
+            return false;
+        }
+
+        let configured = self.configured.load(Ordering::Relaxed);
+
+        // Disabled prefetch must not lock the cache.
+        if configured == 0 {
+            return false;
+        }
+
+        // No speculative work beyond the final block.
+        let Some(end) = offset.checked_add(length) else {
+            return false;
+        };
+
+        if end >= row.size {
+            return false;
+        }
+
+        let Some(start) = end.div_ceil(BLOCK).checked_mul(BLOCK) else {
+            return false;
+        };
+
+        if start >= row.size {
+            return false;
+        }
+
         let blocks = prefetch_blocks(
-            self.configured.load(Ordering::Relaxed),
+            configured,
             self.engine.cache().stats().budget,
             self.adaptive.load(Ordering::Relaxed),
             streak,
@@ -344,6 +373,44 @@ mod tests {
         worker.observe(&mut state, t.row(), 0, BLOCK);
 
         assert!(!worker.observe(&mut state, t.row(), BLOCK, BLOCK));
+
+        worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn random_reads_do_not_queue_prefetch() {
+        let t = Fixture::new();
+
+        let engine = Arc::new(ReadEngine::new(Arc::new(RamCache::new(32 * BLOCK))));
+
+        let mut worker = PrefetchWorker::start(engine, 8, true).unwrap();
+
+        let mut state = SequentialState::default();
+
+        for offset in [0, 4 * BLOCK, BLOCK, 6 * BLOCK] {
+            assert!(!worker.observe(&mut state, t.row(), offset, BLOCK,));
+        }
+
+        assert_eq!(worker.stats().queue.queued, 0);
+
+        worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn eof_does_not_queue_prefetch() {
+        let t = Fixture::new();
+
+        let engine = Arc::new(ReadEngine::new(Arc::new(RamCache::new(32 * BLOCK))));
+
+        let mut worker = PrefetchWorker::start(engine, 8, true).unwrap();
+
+        let mut state = SequentialState::default();
+
+        assert!(!worker.observe(&mut state, t.row(), 6 * BLOCK, BLOCK,));
+
+        assert!(!worker.observe(&mut state, t.row(), 7 * BLOCK, BLOCK,));
+
+        assert_eq!(worker.stats().queue.queued, 0);
 
         worker.shutdown().unwrap();
     }
