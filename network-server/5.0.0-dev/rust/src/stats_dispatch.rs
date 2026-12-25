@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cache::CacheStats;
+use crate::client_registry::ClientRegistry;
 use crate::config::Config;
 use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
@@ -62,6 +63,7 @@ pub fn execute(
     engine: &ReadEngine,
     stats: &ServerStats,
     mirror: MirrorStats,
+    clients: &ClientRegistry,
 ) -> Option<Reply> {
     if request.op != OP_STATS {
         return None;
@@ -101,6 +103,11 @@ pub fn execute(
         "package_read_v1".into(),
         json!(crate::package_transfer::enabled()),
     );
+
+    let (active, peers) = clients.snapshot();
+
+    m.insert("connections".into(), json!(active));
+    m.insert("clients".into(), json!(peers));
 
     m.insert("learning".into(), json!({"mode": "off"}));
 
@@ -208,6 +215,7 @@ mod tests {
                 hints: 3,
                 restored: 7,
             },
+            &ClientRegistry::new(),
         )
         .unwrap();
 
@@ -215,6 +223,8 @@ mod tests {
 
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
 
+        assert_eq!(body["connections"], json!(0));
+        assert_eq!(body["clients"], json!({}));
         assert_eq!(body["files"], json!(0));
         assert_eq!(body["games"], json!(0));
         assert_eq!(body["mirror_read_v1"], json!(true));

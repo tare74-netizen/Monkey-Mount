@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::client_registry::ClientRegistry;
 use crate::config::Config;
 use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
@@ -33,6 +34,7 @@ pub struct ServerDispatcher {
     stats: ServerStats,
     mirror: MirrorDispatcher,
     prefetch: PrefetchWorker,
+    clients: Arc<ClientRegistry>,
 }
 
 impl ServerDispatcher {
@@ -48,8 +50,13 @@ impl ServerDispatcher {
             engine,
             stats: ServerStats::new(),
             mirror: MirrorDispatcher::new(),
+            clients: ClientRegistry::new(),
             prefetch,
         })
+    }
+
+    pub fn clients(&self) -> &Arc<ClientRegistry> {
+        &self.clients
     }
 
     pub fn config(&self) -> &Config {
@@ -137,6 +144,7 @@ impl ServerDispatcher {
                 &self.engine,
                 &self.stats,
                 self.mirror.stats(),
+                &self.clients,
             ),
 
             Operation::Packages | Operation::PackageRead => {

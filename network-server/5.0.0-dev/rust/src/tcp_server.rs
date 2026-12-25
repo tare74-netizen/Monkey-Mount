@@ -36,11 +36,13 @@ impl TcpServer {
 
         let connections = LegacyConnections::new(dispatcher.config().connections);
 
+        let clients = Arc::clone(dispatcher.clients());
+
         Ok(Self {
             listener,
             dispatcher,
             connections,
-            clients: ClientRegistry::new(),
+            clients,
             stopping: Arc::new(AtomicBool::new(false)),
         })
     }

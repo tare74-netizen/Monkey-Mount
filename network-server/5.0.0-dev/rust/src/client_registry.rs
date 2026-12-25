@@ -57,6 +57,19 @@ impl ClientRegistry {
         self.state.lock().unwrap().clients.len()
     }
 
+    pub fn snapshot(&self) -> (usize, BTreeMap<String, usize>) {
+        let state = self.state.lock().unwrap();
+        let mut peers = BTreeMap::new();
+
+        for stream in state.clients.values() {
+            if let Ok(address) = stream.peer_addr() {
+                *peers.entry(address.ip().to_string()).or_insert(0) += 1;
+            }
+        }
+
+        (state.clients.len(), peers)
+    }
+
     pub fn shutdown_all(&self) {
         let mut state = self.state.lock().unwrap();
 
@@ -171,7 +184,17 @@ mod tests {
 
         assert_eq!(registry.active(), 2);
 
+        let (active, peers) = registry.snapshot();
+
+        assert_eq!(active, 2);
+        assert_eq!(peers.get("127.0.0.1"), Some(&2));
+
         drop(a);
+
+        let (active, peers) = registry.snapshot();
+
+        assert_eq!(active, 1);
+        assert_eq!(peers.get("127.0.0.1"), Some(&1));
 
         assert_eq!(registry.active(), 1);
 
