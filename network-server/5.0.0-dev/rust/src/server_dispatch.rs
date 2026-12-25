@@ -4,6 +4,8 @@ use crate::config::Config;
 use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
 use crate::mirror_dispatch::{LearningMode, MirrorDispatcher};
+use crate::prefetch::SequentialState;
+use crate::prefetch_worker::PrefetchWorker;
 use crate::protocol::*;
 use crate::read_context::ReadContext;
 use crate::reader::ReadEngine;
@@ -13,17 +15,32 @@ use crate::stats_dispatch;
 use std::io;
 use std::sync::Arc;
 
+#[derive(Default)]
+pub struct ConnectionContext {
+    sequential: SequentialState,
+}
+
+impl ConnectionContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 pub struct ServerDispatcher {
     config: Config,
     data: DataDispatcher,
     engine: Arc<ReadEngine>,
     stats: ServerStats,
     mirror: MirrorDispatcher,
+    prefetch: PrefetchWorker,
 }
 
 impl ServerDispatcher {
     pub fn new(config: Config, engine: Arc<ReadEngine>) -> io::Result<Self> {
         let data = DataDispatcher::new(config.clone(), Arc::clone(&engine))?;
+
+        let prefetch =
+            PrefetchWorker::start(Arc::clone(&engine), config.prefetch_mib, config.adaptive)?;
 
         Ok(Self {
             config,
@@ -31,6 +48,7 @@ impl ServerDispatcher {
             engine,
             stats: ServerStats::new(),
             mirror: MirrorDispatcher::new(),
+            prefetch,
         })
     }
 
@@ -54,7 +72,11 @@ impl ServerDispatcher {
         &self.mirror
     }
 
-    fn read_request(&self, request: &Request) -> Reply {
+    pub fn prefetch(&self) -> &PrefetchWorker {
+        &self.prefetch
+    }
+
+    fn read_request(&self, request: &Request, connection: &mut ConnectionContext) -> Reply {
         let context = match ReadContext::resolve(&self.data, request) {
             Ok(context) => context,
             Err(reply) => return reply,
@@ -64,6 +86,15 @@ impl ServerDispatcher {
 
         self.stats
             .record_read(outcome.elapsed_ns, outcome.reply.status == STATUS_OK);
+
+        if outcome.reply.status == STATUS_OK && !outcome.reply.body.is_empty() {
+            self.prefetch.observe(
+                &mut connection.sequential,
+                context.row(),
+                request.offset,
+                outcome.reply.body.len() as u64,
+            );
+        }
 
         if request.op == OP_MIRROR_READ {
             return self
@@ -76,6 +107,14 @@ impl ServerDispatcher {
     }
 
     pub fn execute(&self, request: &Request) -> Reply {
+        self.execute_connection(request, &mut ConnectionContext::new())
+    }
+
+    pub fn execute_connection(
+        &self,
+        request: &Request,
+        connection: &mut ConnectionContext,
+    ) -> Reply {
         let operation = match classify(request) {
             Ok(operation) => operation,
             Err(status) => {
@@ -87,7 +126,7 @@ impl ServerDispatcher {
         let reply = match operation {
             Operation::Catalogue | Operation::Stat => self.data.execute(request),
 
-            Operation::Read | Operation::MirrorRead => Some(self.read_request(request)),
+            Operation::Read | Operation::MirrorRead => Some(self.read_request(request, connection)),
 
             Operation::Stats => stats_dispatch::execute(
                 request,
@@ -253,6 +292,38 @@ mod tests {
         assert_eq!(snapshot["failures"], 3);
         assert_eq!(snapshot["successful_reads"], 0);
         assert_eq!(snapshot["network_bytes"], 0);
+    }
+
+    #[test]
+    fn independent_connection_contexts() {
+        let mut a = ConnectionContext::new();
+        let mut b = ConnectionContext::new();
+
+        assert_eq!(a.sequential.observe("revision", 0, 4096), 0);
+
+        assert_eq!(a.sequential.observe("revision", 4096, 4096), 1);
+
+        assert_eq!(b.sequential.observe("revision", 4096, 4096), 0);
+
+        assert_eq!(a.sequential.observe("revision", 8192, 4096), 2);
+    }
+
+    #[test]
+    fn connection_dispatch_keeps_existing_operations() {
+        let s = server();
+        let mut connection = ConnectionContext::new();
+
+        let r = s.execute_connection(&request(OP_CATALOG, vec![], 0), &mut connection);
+
+        assert_eq!(r.status, STATUS_OK);
+
+        let r = s.execute_connection(
+            &request(OP_READ, b"missing.pak".to_vec(), 4096),
+            &mut connection,
+        );
+
+        assert_eq!(r.status, STATUS_NOT_FOUND);
+        assert_eq!(s.prefetch().stats().jobs, 0);
     }
 
     #[test]
