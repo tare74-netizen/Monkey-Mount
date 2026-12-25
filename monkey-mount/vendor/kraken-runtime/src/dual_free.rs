@@ -6,7 +6,7 @@ use std::{fs, io, path::Path};
 const PATH: &str = "/data/MonkeyNetwork/dual-free.conf";
 const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 11] = [
+const KEYS: [(&str, u64, u64, u64); 12] = [
     ("free", 1, 0, 1),
     ("lanes", 4, 1, 4),
     ("adaptive", 1, 0, 1),
@@ -18,6 +18,8 @@ const KEYS: [(&str, u64, u64, u64); 11] = [
     ("fill", 75, 1, 100),
     ("gap_mib", 32, 0, 4096),
     ("meter", 0, 0, 1),
+    // Read metadata to Network Server 5.
+    ("telemetry", 0, 0, 1),
 ];
 
 /// Every key, validated; a missing key takes its default.
@@ -43,7 +45,12 @@ pub(crate) fn render(v: &Value) -> Result<String, String> {
     if get("grow_ms") >= get("shrink_ms") {
         return Err("Grow limit must be below shrink limit".into());
     }
-    Ok(KEYS.iter().map(|(k, ..)| format!("{k}={}\n", get(k))).collect())
+    // Older runtimes reject unknown keys, so an unused one is left out.
+    Ok(KEYS
+        .iter()
+        .filter(|(k, ..)| *k != "telemetry" || get(k) != 0)
+        .map(|(k, ..)| format!("{k}={}\n", get(k)))
+        .collect())
 }
 
 fn values(text: &str) -> Value {
