@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::cache::CacheStats;
+use crate::reader::ReadStats;
+use crate::shared_reads::SharedStats;
+
+use serde_json::{Map, Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+pub struct ServerStats {
+    started: Instant,
+    network_bytes: AtomicU64,
+    successful_reads: AtomicU64,
+    failures: AtomicU64,
+    max_read_ns: AtomicU64,
+}
+
+impl Default for ServerStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServerStats {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            network_bytes: AtomicU64::new(0),
+            successful_reads: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+            max_read_ns: AtomicU64::new(0),
+        }
+    }
+
+    pub fn record_read(&self, elapsed_ns: u64, success: bool) {
+        self.max_read_ns.fetch_max(elapsed_ns, Ordering::Relaxed);
+
+        if success {
+            self.successful_reads.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn record_failure(&self) {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_sent(&self, bytes: u64) {
+        self.network_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(
+        &self,
+        read: ReadStats,
+        cache: CacheStats,
+        shared: SharedStats,
+    ) -> Map<String, Value> {
+        let mut m = Map::new();
+
+        m.insert(
+            "network_server_version".into(),
+            json!(env!("CARGO_PKG_VERSION")),
+        );
+
+        m.insert("requests".into(), json!(read.requests));
+        m.insert("disk_bytes".into(), json!(read.disk_bytes));
+
+        m.insert(
+            "read_ns".into(),
+            json!(read.latency_us.saturating_mul(1000)),
+        );
+
+        m.insert(
+            "network_bytes".into(),
+            json!(self.network_bytes.load(Ordering::Relaxed)),
+        );
+
+        m.insert(
+            "successful_reads".into(),
+            json!(self.successful_reads.load(Ordering::Relaxed)),
+        );
+
+        m.insert(
+            "failures".into(),
+            json!(self.failures.load(Ordering::Relaxed)),
+        );
+
+        m.insert(
+            "max_read_ns".into(),
+            json!(self.max_read_ns.load(Ordering::Relaxed)),
+        );
+
+        m.insert("shared_read_joins".into(), json!(shared.joined));
+
+        m.insert("shared_speculative_skips".into(), json!(shared.skipped));
+
+        m.insert("shared_speculative_retries".into(), json!(shared.retries));
+
+        m.insert(
+            "uptime_seconds".into(),
+            json!(self.started.elapsed().as_secs()),
+        );
+
+        // Additional Rust diagnostics. Existing BNP2
+        // fields retain their original meaning.
+
+        m.insert("rust_disk_reads".into(), json!(read.disk_reads));
+        m.insert("rust_active_reads".into(), json!(read.active));
+        m.insert("rust_read_errors".into(), json!(read.errors));
+        m.insert("rust_read_bytes".into(), json!(read.sent_bytes));
+
+        m.insert("rust_cache_budget".into(), json!(cache.budget));
+        m.insert("rust_cache_used".into(), json!(cache.used));
+        m.insert("rust_cache_entries".into(), json!(cache.entries));
+        m.insert("rust_cache_hits".into(), json!(cache.hits));
+        m.insert("rust_cache_misses".into(), json!(cache.misses));
+        m.insert("rust_cache_evictions".into(), json!(cache.evictions));
+        m.insert("rust_cache_promotions".into(), json!(cache.promotions));
+
+        m.insert("rust_cache_demand_bytes".into(), json!(cache.demand_bytes));
+
+        m.insert(
+            "rust_cache_speculative_bytes".into(),
+            json!(cache.speculative_bytes),
+        );
+
+        m.insert("rust_shared_read_leaders".into(), json!(shared.leaders));
+
+        m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(s: &ServerStats) -> Map<String, Value> {
+        s.snapshot(
+            ReadStats {
+                requests: 4,
+                errors: 1,
+                sent_bytes: 4096,
+                disk_bytes: 8192,
+                disk_reads: 2,
+                latency_us: 1200,
+                active: 0,
+            },
+            CacheStats {
+                budget: 1048576,
+                used: 8192,
+                demand_bytes: 8192,
+                speculative_bytes: 0,
+                entries: 2,
+                hits: 3,
+                misses: 2,
+                promotions: 0,
+                evictions: 0,
+            },
+            SharedStats {
+                leaders: 2,
+                joined: 3,
+                skipped: 1,
+                retries: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn legacy_field_names_and_units() {
+        let s = ServerStats::new();
+        let m = snapshot(&s);
+
+        assert_eq!(m["requests"], json!(4));
+        assert_eq!(m["disk_bytes"], json!(8192));
+        assert_eq!(m["read_ns"], json!(1200000));
+        assert_eq!(m["shared_read_joins"], json!(3));
+        assert_eq!(m["shared_speculative_skips"], json!(1));
+    }
+
+    #[test]
+    fn network_bytes_are_separate() {
+        let s = ServerStats::new();
+
+        assert_eq!(snapshot(&s)["network_bytes"], json!(0));
+
+        s.record_sent(1024);
+        s.record_sent(2048);
+
+        assert_eq!(snapshot(&s)["network_bytes"], json!(3072));
+    }
+
+    #[test]
+    fn peak_latency_and_failures() {
+        let s = ServerStats::new();
+
+        s.record_read(1000, true);
+        s.record_read(8000, true);
+        s.record_read(2000, false);
+        s.record_failure();
+
+        let m = snapshot(&s);
+
+        assert_eq!(m["max_read_ns"], json!(8000));
+        assert_eq!(m["successful_reads"], json!(2));
+        assert_eq!(m["failures"], json!(1));
+    }
+
+    #[test]
+    fn concurrent_counters() {
+        let s = ServerStats::new();
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let s = &s;
+
+                scope.spawn(move || {
+                    for _ in 0..1000 {
+                        s.record_sent(256);
+                        s.record_read(1000, true);
+                    }
+                });
+            }
+        });
+
+        let m = snapshot(&s);
+
+        assert_eq!(m["successful_reads"], json!(8000));
+        assert_eq!(m["network_bytes"], json!(2048000));
+    }
+
+    #[test]
+    fn unsupported_features_not_advertised() {
+        let s = ServerStats::new();
+        let m = snapshot(&s);
+
+        assert!(!m.contains_key("mirror_read_v1"));
+        assert!(!m.contains_key("package_read_v1"));
+        assert!(!m.contains_key("go_heap_bytes"));
+        assert!(!m.contains_key("go_sys_bytes"));
+    }
+}
