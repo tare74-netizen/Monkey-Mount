@@ -12,6 +12,9 @@ use monkey_network_server::tcp_server::TcpServer;
 use monkey_network_server::telemetry_queue::channel;
 use monkey_network_server::telemetry_worker::TelemetryWorker;
 
+use monkey_network_server::RELEASE_VERSION;
+use monkey_network_server::management_http::ManagementHttp;
+use monkey_network_server::management_state;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -95,7 +98,7 @@ impl Drop for ControlService {
 }
 
 fn help() {
-    println!("Monkey Network Server {}", env!("CARGO_PKG_VERSION"));
+    println!("Monkey Network Server {}", RELEASE_VERSION);
 
     println!("Rust Network Server");
     println!();
@@ -110,6 +113,7 @@ fn run() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
 
     let mut config_path = PathBuf::from("monkey-server.json");
+    let mut no_ui = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -119,10 +123,12 @@ fn run() -> io::Result<()> {
                 })?);
             }
 
-            "--no-ui" => {}
+            "--no-ui" => {
+                no_ui = true;
+            }
 
             "--version" => {
-                println!("Monkey Network Server {} (Rust)", env!("CARGO_PKG_VERSION"));
+                println!("Monkey Network Server {} (Rust)", RELEASE_VERSION);
 
                 return Ok(());
             }
@@ -175,10 +181,40 @@ fn run() -> io::Result<()> {
         }
     };
 
+    let mut management = if no_ui {
+        None
+    } else {
+        let d = Arc::clone(&dispatcher);
+        let pending = config.clone();
+        let telemetry = control
+            .as_ref()
+            .map(|service| Arc::clone(&service.telemetry));
+
+        match ManagementHttp::start(move || {
+            let live = match telemetry.as_ref() {
+                Some(engine) => {
+                    let state = engine
+                        .lock()
+                        .map_err(|_| io::Error::other("Live telemetry state poisoned"))?;
+                    Some(state.stats().clone())
+                }
+                None => None,
+            };
+
+            management_state::snapshot(&d, &pending, live.as_ref())
+        }) {
+            Ok(service) => Some(service),
+            Err(error) => {
+                eprintln!("Management unavailable: {error}; DATA continues");
+                None
+            }
+        }
+    };
+
     let catalogue = dispatcher.data().snapshot();
 
     println!("========================================");
-    println!("Monkey Network Server {}", env!("CARGO_PKG_VERSION"));
+    println!("Monkey Network Server {}", RELEASE_VERSION);
     println!("Engine: Rust");
     println!("Protocol: BNP2");
     println!("Listen: {}", server.local_addr()?);
@@ -192,7 +228,14 @@ fn run() -> io::Result<()> {
     println!("Prefetch: {} MiB", config.prefetch_mib);
     println!("Adaptive: {}", config.adaptive);
     println!("Memory Guard: {}", config.memory_guard);
-    println!("Learning: OFF");
+    println!(
+        "Learning: {:?}",
+        if control.is_some() {
+            config.telemetry_mode
+        } else {
+            monkey_network_server::config::TelemetryMode::Off
+        }
+    );
     match control.as_ref() {
         Some(service) => {
             println!(
@@ -217,7 +260,14 @@ fn run() -> io::Result<()> {
         }
     }
     println!("SSD Assist: NOT CONNECTED");
-    println!("GUI: NOT CONNECTED");
+    match management.as_ref() {
+        Some(service) => {
+            println!("Management: http://{}/api/state", service.local_addr());
+        }
+        None if no_ui => println!("Management: DISABLED"),
+        None => println!("Management: UNAVAILABLE"),
+    }
+    println!("GUI: PENDING");
     println!("========================================");
     println!("Server ready.");
 
@@ -226,6 +276,12 @@ fn run() -> io::Result<()> {
     let result = server.run();
 
     server.stop();
+
+    if let Some(mut service) = management.take() {
+        if let Err(error) = service.stop() {
+            eprintln!("Management shutdown: {error}");
+        }
+    }
 
     if let Some(mut service) = control.take() {
         service.stop();

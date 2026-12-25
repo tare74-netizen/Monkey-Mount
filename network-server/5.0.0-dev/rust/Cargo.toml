@@ -1,6 +1,6 @@
 [package]
 name = "monkey-network-server"
-version = "5.0.0-dev"
+version = "4.4.0-dev-rc49free"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

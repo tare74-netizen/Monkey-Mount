@@ -63,7 +63,7 @@ pub fn snapshot(
     let running = dispatcher.config();
 
     Ok(json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::RELEASE_VERSION,
         "engine": "rust",
         "running": running,
         "settings": pending,
