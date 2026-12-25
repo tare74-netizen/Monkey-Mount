@@ -3,6 +3,7 @@
 use crate::cache::{BLOCK_BYTES, CacheClass, CacheKey, RamCache};
 use crate::catalogue::{Row, open_row, verify_row};
 use crate::platform::read_at;
+use crate::shared_reads::{SharedReads, SharedStats};
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
@@ -45,6 +46,7 @@ impl Drop for Active<'_> {
 pub struct ReadEngine {
     cache: Arc<RamCache>,
     counters: Counters,
+    shared: SharedReads,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -56,11 +58,16 @@ impl ReadEngine {
         Self {
             cache,
             counters: Counters::default(),
+            shared: SharedReads::new(),
         }
     }
 
     pub fn cache(&self) -> &Arc<RamCache> {
         &self.cache
+    }
+
+    pub fn shared_stats(&self) -> SharedStats {
+        self.shared.stats()
     }
 
     fn load_block(
@@ -69,7 +76,7 @@ impl ReadEngine {
         file: &File,
         offset: u64,
         class: CacheClass,
-    ) -> io::Result<Arc<[u8]>> {
+    ) -> io::Result<Option<Arc<[u8]>>> {
         if offset >= row.size || offset % BLOCK != 0 {
             return Err(invalid("Invalid block offset"));
         }
@@ -79,30 +86,53 @@ impl ReadEngine {
             offset,
         };
 
-        if class == CacheClass::Demand {
-            if let Some(data) = self.cache.get(&key) {
-                return Ok(data);
+        let speculative = class == CacheClass::Speculative;
+
+        if speculative {
+            if self.cache.contains(&key) {
+                return Ok(None);
+            }
+        } else if let Some(data) = self.cache.get(&key) {
+            return Ok(Some(data));
+        }
+
+        let result = self.shared.run(&key, speculative, || {
+            // Recheck after acquiring the shared flight.
+            if !speculative {
+                if let Some(data) = self.cache.get(&key) {
+                    return Ok(data);
+                }
+            }
+
+            let length = (row.size - offset).min(BLOCK) as usize;
+
+            let mut data = vec![0u8; length];
+
+            read_at(file, &mut data, offset)?;
+
+            self.counters.disk_reads.fetch_add(1, Ordering::Relaxed);
+
+            self.counters
+                .disk_bytes
+                .fetch_add(length as u64, Ordering::Relaxed);
+
+            verify_row(row, file)?;
+
+            let data: Arc<[u8]> = data.into();
+
+            self.cache.insert(key.clone(), Arc::clone(&data), class);
+
+            Ok(data)
+        })?;
+
+        // Demand joining speculative work promotes its data.
+        if !speculative {
+            if let Some(data) = &result {
+                self.cache.insert(key, Arc::clone(data), CacheClass::Demand);
             }
         }
 
-        let length = (row.size - offset).min(BLOCK) as usize;
-        let mut data = vec![0u8; length];
-
-        read_at(file, &mut data, offset)?;
-
-        self.counters.disk_reads.fetch_add(1, Ordering::Relaxed);
-
-        self.counters
-            .disk_bytes
-            .fetch_add(length as u64, Ordering::Relaxed);
-
-        verify_row(row, file)?;
-
-        let data: Arc<[u8]> = data.into();
-
-        self.cache.insert(key, Arc::clone(&data), class);
-
-        Ok(data)
+        Ok(result)
     }
 
     fn read_inner(&self, row: &Row, offset: u64, length: usize) -> io::Result<Vec<u8>> {
@@ -128,7 +158,9 @@ impl ReadEngine {
         while output.len() < length {
             let block_offset = position / BLOCK * BLOCK;
 
-            let data = self.load_block(row, &file, block_offset, CacheClass::Demand)?;
+            let data = self
+                .load_block(row, &file, block_offset, CacheClass::Demand)?
+                .ok_or_else(|| io::Error::other("Demand read returned no data"))?;
 
             let start = (position - block_offset) as usize;
 
@@ -432,5 +464,73 @@ mod tests {
         assert_eq!(e.stats().requests, 8);
         assert_eq!(e.stats().errors, 0);
         assert_eq!(e.stats().active, 0);
+    }
+}
+
+#[cfg(test)]
+mod shared_integration_tests {
+    use super::*;
+    use crate::catalogue::Catalogue;
+    use crate::config::{Config, Root};
+    use std::fs;
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_demand_uses_one_disk_block() {
+        let root =
+            std::env::temp_dir().join(format!("monkey-shared-integration-{}", std::process::id()));
+
+        fs::create_dir(&root).unwrap();
+
+        struct Cleanup(std::path::PathBuf);
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let _cleanup = Cleanup(root.clone());
+
+        fs::create_dir(root.join("sce_sys")).unwrap();
+        fs::write(root.join("eboot.bin"), b"fixture").unwrap();
+        fs::write(root.join("ampr_zstd.index"), b"index").unwrap();
+        fs::write(root.join("sce_sys/param.json"), b"{}").unwrap();
+
+        let data = vec![42u8; BLOCK_BYTES];
+
+        fs::write(root.join("data.pak"), &data).unwrap();
+
+        let config = Config {
+            roots: vec![Root {
+                path: root.to_string_lossy().into_owned(),
+                alias: String::new(),
+            }],
+            ..Config::default()
+        };
+
+        let catalogue = Catalogue::scan(&config).unwrap();
+        let row = catalogue.lookup("data.pak").unwrap();
+
+        let engine = ReadEngine::new(Arc::new(RamCache::new(8 * BLOCK)));
+
+        let barrier = Barrier::new(8);
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+
+                    let result = engine.read(row, 0, BLOCK_BYTES).unwrap();
+
+                    assert_eq!(result, data);
+                });
+            }
+        });
+
+        assert_eq!(engine.stats().requests, 8);
+        assert_eq!(engine.stats().disk_reads, 1);
+        assert_eq!(engine.stats().errors, 0);
+        assert_eq!(engine.stats().active, 0);
     }
 }
