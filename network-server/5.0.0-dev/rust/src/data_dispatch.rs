@@ -7,7 +7,7 @@ use crate::protocol::*;
 use crate::reader::ReadEngine;
 
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug)]
 pub struct Reply {
@@ -49,6 +49,7 @@ impl Reply {
 pub struct DataDispatcher {
     config: Config,
     catalogue: RwLock<Arc<Catalogue>>,
+    scan_lock: Mutex<()>,
     engine: Arc<ReadEngine>,
 }
 
@@ -59,6 +60,7 @@ impl DataDispatcher {
         Ok(Self {
             config,
             catalogue: RwLock::new(Arc::new(catalogue)),
+            scan_lock: Mutex::new(()),
             engine,
         })
     }
@@ -68,7 +70,13 @@ impl DataDispatcher {
     }
 
     pub fn refresh(&self) -> io::Result<Vec<u8>> {
-        // Scan outside the catalogue lock.
+        // Serialize refresh operations without blocking readers.
+        let _scan = self
+            .scan_lock
+            .lock()
+            .map_err(|_| io::Error::other("Catalogue scan lock poisoned"))?;
+
+        // Scan outside the catalogue publication lock.
         let next = Arc::new(Catalogue::scan(&self.config)?);
 
         let body = next.json().to_vec();
@@ -295,6 +303,54 @@ mod tests {
 
             assert!(r.is_none());
         }
+    }
+
+    #[test]
+    fn readers_do_not_require_scan_lock() {
+        let t = Fixture::new();
+
+        let _scan = t.dispatcher.scan_lock.lock().unwrap();
+
+        let snapshot = t.dispatcher.snapshot();
+
+        assert!(snapshot.lookup("data.pak").is_some());
+
+        let r = t.request(OP_READ, "data.pak", 2, 4);
+
+        assert_eq!(r.status, STATUS_OK);
+        assert_eq!(r.body, b"2345");
+    }
+
+    #[test]
+    fn previous_snapshot_survives_refresh() {
+        let t = Fixture::new();
+
+        let old = t.dispatcher.snapshot();
+
+        fs::write(t.root.join("new.pak"), b"new").unwrap();
+
+        t.dispatcher.refresh().unwrap();
+
+        let new = t.dispatcher.snapshot();
+
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert!(old.lookup("new.pak").is_none());
+        assert!(new.lookup("new.pak").is_some());
+    }
+
+    #[test]
+    fn failed_refresh_preserves_snapshot() {
+        let t = Fixture::new();
+
+        let old = t.dispatcher.snapshot();
+
+        fs::remove_dir_all(&t.root).unwrap();
+
+        assert!(t.dispatcher.refresh().is_err());
+
+        let current = t.dispatcher.snapshot();
+
+        assert!(Arc::ptr_eq(&old, &current));
     }
 
     #[test]
