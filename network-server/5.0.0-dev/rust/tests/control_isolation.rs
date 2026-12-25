@@ -324,3 +324,195 @@ fn control_port_cannot_execute_data_reads() {
 
     control.stop().unwrap();
 }
+
+const BENCH_READS: u32 = 4096;
+const BENCH_WARMUP: u32 = 128;
+
+fn percentile(samples: &[f64], p: f64) -> f64 {
+    let index = ((samples.len() - 1) as f64 * p).ceil() as usize;
+
+    samples[index]
+}
+
+fn measure_data(label: &str, stream: &mut TcpStream, data: &[u8]) {
+    for id in 0..BENCH_WARMUP {
+        verify_read(stream, data, id);
+    }
+
+    let mut samples = Vec::with_capacity(BENCH_READS as usize);
+
+    let started = Instant::now();
+
+    for id in 0..BENCH_READS {
+        let request_started = Instant::now();
+
+        verify_read(stream, data, id);
+
+        samples.push(request_started.elapsed().as_secs_f64() * 1_000_000.0);
+    }
+
+    let elapsed = started.elapsed().as_secs_f64();
+
+    let bytes = u64::from(BENCH_READS) * BLOCK as u64;
+
+    let mbps = bytes as f64 / elapsed / 1_000_000.0;
+
+    let average = samples.iter().sum::<f64>() / samples.len() as f64;
+
+    samples.sort_by(|a, b| a.total_cmp(b));
+
+    println!(
+        "BENCH {} bytes={} seconds={:.6} MB/s={:.2} \
+         avg_us={:.2} p50_us={:.2} p95_us={:.2} \
+         p99_us={:.2} max_us={:.2}",
+        label,
+        bytes,
+        elapsed,
+        mbps,
+        average,
+        percentile(&samples, 0.50),
+        percentile(&samples, 0.95),
+        percentile(&samples, 0.99),
+        samples[samples.len() - 1],
+    );
+}
+
+#[test]
+#[ignore = "Explicit performance benchmark"]
+fn benchmark_data_control_isolation() {
+    use monkey_network_server::telemetry_worker::TelemetryWorker;
+    use std::sync::atomic::AtomicBool;
+
+    let fixture = Fixture::new();
+    let data = DataRuntime::start(fixture.config());
+    let mut reader = data.connect();
+
+    println!("=== DATA CONTROL BENCHMARK ===");
+    println!("Block bytes: {}", BLOCK);
+    println!("Reads per measurement: {}", BENCH_READS);
+    println!("Warmup reads: {}", BENCH_WARMUP);
+    println!("Transport: localhost TCP");
+    println!("Data source: warmed 4 MiB fixture");
+
+    measure_data("A1_CONTROL_OFF", &mut reader, &fixture.data);
+
+    let (tx, rx) = channel(1024);
+    let counters = tx.clone();
+
+    let mut worker = TelemetryWorker::start(rx, |_| Ok(())).unwrap();
+
+    let mut control = ControlRuntime::start(
+        ControlServer::bind("127.0.0.1:0", 2).unwrap(),
+        fixture.config(),
+        ControlDispatcher::new(tx),
+    )
+    .unwrap();
+
+    let address = control.local_addr().unwrap();
+
+    let idle_client = connect(address);
+
+    wait_until(|| control.active_clients() == 1);
+
+    measure_data("B1_CONTROL_IDLE", &mut reader, &fixture.data);
+
+    drop(idle_client);
+
+    wait_until(|| control.active_clients() == 0);
+
+    let stopping = AtomicBool::new(false);
+    let sent = AtomicU64::new(0);
+
+    thread::scope(|scope| {
+        let mut senders = Vec::new();
+
+        for lane in 0..2u32 {
+            let stopping = &stopping;
+            let sent = &sent;
+
+            senders.push(scope.spawn(move || {
+                let mut client = connect(address);
+                let payload = vec![lane as u8; 4096];
+                let mut id = 0u32;
+
+                while !stopping.load(Ordering::Acquire) {
+                    let (status, body) = request(&mut client, OP_TELEMETRY, id, 0, 0, &payload);
+
+                    assert!(status == STATUS_OK || status == STATUS_OVERFLOW);
+
+                    assert!(body.is_empty());
+
+                    sent.fetch_add(1, Ordering::Relaxed);
+
+                    id = id.wrapping_add(1);
+                }
+            }));
+        }
+
+        // Always stop senders if a measurement panics.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until(|| control.active_clients() == 2 && sent.load(Ordering::Relaxed) >= 100);
+
+            measure_data("C1_CONTROL_BUSY", &mut reader, &fixture.data);
+
+            measure_data("C2_CONTROL_BUSY", &mut reader, &fixture.data);
+        }));
+
+        stopping.store(true, Ordering::Release);
+
+        for sender in senders {
+            sender.join().unwrap();
+        }
+
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    });
+
+    let stats = counters.stats();
+
+    assert_eq!(
+        sent.load(Ordering::Relaxed),
+        stats.accepted + stats.dropped_full,
+    );
+
+    assert_eq!(stats.dropped_invalid, 0);
+    assert_eq!(stats.dropped_closed, 0);
+
+    println!(
+        "TELEMETRY sent={} accepted={} dropped_full={}",
+        sent.load(Ordering::Relaxed),
+        stats.accepted,
+        stats.dropped_full,
+    );
+
+    wait_until(|| worker.stats().processed == stats.accepted);
+
+    println!(
+        "WORKER processed={} processed_bytes={} failed={}",
+        worker.stats().processed,
+        worker.stats().processed_bytes,
+        worker.stats().failed,
+    );
+
+    assert_eq!(worker.stats().failed, 0);
+
+    let idle_client = connect(address);
+
+    wait_until(|| control.active_clients() == 1);
+
+    measure_data("B2_CONTROL_IDLE", &mut reader, &fixture.data);
+
+    drop(idle_client);
+
+    control.stop().unwrap();
+    drop(control);
+
+    worker.stop().unwrap();
+
+    measure_data("A2_CONTROL_OFF", &mut reader, &fixture.data);
+
+    assert_eq!(data.server.connection_stats().active, 1);
+
+    println!("=== DATA CONTROL BENCHMARK COMPLETE ===");
+}
