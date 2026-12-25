@@ -57,3 +57,5 @@ pub mod tcp_server;
 pub mod memory_guard;
 
 pub mod client_registry;
+
+pub mod control_dispatch;
