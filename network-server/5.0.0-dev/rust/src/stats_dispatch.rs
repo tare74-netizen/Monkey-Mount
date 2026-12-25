@@ -88,11 +88,14 @@ pub fn execute(
     m.insert("games".into(), json!(catalogue.game_count()));
 
     // Advertise only implemented capabilities.
-    m.insert("mirror_read_v1".into(), json!(false));
+    m.insert("mirror_read_v1".into(), json!(true));
     m.insert("mirror_plan_v1".into(), json!(false));
     m.insert("mirror_active".into(), json!(false));
-    m.insert("package_catalogue_v1".into(), json!(false));
-    m.insert("package_read_v1".into(), json!(false));
+    m.insert("package_catalogue_v1".into(), json!(true));
+    m.insert(
+        "package_read_v1".into(),
+        json!(crate::package_transfer::enabled()),
+    );
 
     m.insert("learning".into(), json!({"mode": "off"}));
 
@@ -197,7 +200,14 @@ mod tests {
 
         assert_eq!(body["files"], json!(0));
         assert_eq!(body["games"], json!(0));
-        assert_eq!(body["mirror_read_v1"], json!(false));
+        assert_eq!(body["mirror_read_v1"], json!(true));
+        assert_eq!(body["mirror_plan_v1"], json!(false));
+        assert_eq!(body["mirror_active"], json!(false));
+        assert_eq!(body["package_catalogue_v1"], json!(true));
+        assert_eq!(
+            body["package_read_v1"],
+            json!(crate::package_transfer::enabled())
+        );
         assert_eq!(body["learning"]["mode"], json!("off"));
 
         let mut wire = Vec::new();
