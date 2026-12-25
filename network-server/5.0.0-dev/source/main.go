@@ -847,7 +847,12 @@ func (s *Server) handle(c net.Conn, ip string) {
 		var e error
 		var hint bool
 		var mirrorLength uint32
+		if op == telemetryOp {
+			path = "" // Binary metadata, not a path: keep it out of logs.
+		}
 		switch {
+		case op == telemetryOp && np > 0 && n == 0 && off == 0:
+			e = s.telemetry(p)
 		case op == 1 && np == 0 && n == 0:
 			b, e = s.refresh()
 		case op == 8 && np == 64 && n > 0:

@@ -34,6 +34,14 @@ type LearnRecord struct {
  Votes uint32
  Transitions uint32
  Mirror []mirrorSpan `json:"mirror,omitempty"`
+ // Console-side observations (telemetry). Latencies are microseconds.
+ USBReads uint32 `json:"usb_reads,omitempty"`
+ SSDReads uint32 `json:"ssd_reads,omitempty"`
+ LANReads uint32 `json:"lan_reads,omitempty"`
+ USBLatency uint32 `json:"usb_latency_us,omitempty"`
+ SSDLatency uint32 `json:"ssd_latency_us,omitempty"`
+ LANLatency uint32 `json:"lan_latency_us,omitempty"`
+ SlowReads uint32 `json:"slow_reads,omitempty"`
 }
 type LearnEvent struct {
  row Row
@@ -66,6 +74,8 @@ type Learner struct {
  profiles map[string]*learnProfile
  observed, dropped, scheduled, matched, expired, errors, saves, skips, fallbacks atomic.Uint64
  active atomic.Int64
+ tele chan teleBatch
+ teleStats teleStats
 }
 func learningMode(value string) string {
  mode:=strings.ToLower(strings.TrimSpace(value))
@@ -83,7 +93,7 @@ func newLearner(s *Server) *Learner {
   dir = filepath.Join(base, "MonkeyNetworkServer", "learning")
  }
  if err := os.MkdirAll(dir,0700); err != nil { s.event("BAL disabled: registry directory unavailable"); return nil }
- l := &Learner{server:s, mode:mode,dir:dir,plans:make(chan planQuery,1),queue:make(chan LearnEvent,256),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
+ l := &Learner{server:s, mode:mode,dir:dir,plans:make(chan planQuery,1),queue:make(chan LearnEvent,256),tele:make(chan teleBatch,64),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
  go l.run()
  return l
 }
@@ -91,7 +101,7 @@ func (l *Learner) observe(e LearnEvent) {
  select { case l.queue <- e: default: l.dropped.Add(1) }
 }
 func (l *Learner) stats() map[string]any {
- return map[string]any{"mode":l.mode,"observations":l.observed.Load(),"dropped":l.dropped.Load(),"scheduled":l.scheduled.Load(),"prediction_matches":l.matched.Load(),"prediction_expired":l.expired.Load(),"registry_errors":l.errors.Load(),"registry_saves":l.saves.Load(),"skipped":l.skips.Load(),"fallbacks":l.fallbacks.Load(),"active_profiles":l.active.Load(),"max_registry_bytes":learnMaxFile}
+ return map[string]any{"telemetry":l.teleStats.snapshot(),"mode":l.mode,"observations":l.observed.Load(),"dropped":l.dropped.Load(),"scheduled":l.scheduled.Load(),"prediction_matches":l.matched.Load(),"prediction_expired":l.expired.Load(),"registry_errors":l.errors.Load(),"registry_saves":l.saves.Load(),"skipped":l.skips.Load(),"fallbacks":l.fallbacks.Load(),"active_profiles":l.active.Load(),"max_registry_bytes":learnMaxFile}
 }
 // A packed library folder is the identity boundary. Revision keys prevent use
 // of stale block locations. No console lifecycle events are required.
@@ -246,6 +256,7 @@ func (l *Learner) run(){
   return
  case q:=<-l.plans:q.reply<-l.plan(q.index)
  case e:=<-l.queue:l.process(e)
+  case b:=<-l.tele:l.processTelemetry(b)
  case t:=<-tick.C:
   for id,p:=range l.profiles{l.expire(p,t);l.save(id,p);if t.Sub(p.last)>10*time.Minute{delete(l.profiles,id)}}
   l.active.Store(int64(len(l.profiles)))
