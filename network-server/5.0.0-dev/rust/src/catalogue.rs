@@ -31,6 +31,7 @@ pub struct Catalogue {
     encoded: Vec<u8>,
     games: usize,
     packages: PackageCatalogue,
+    package_dispatcher: crate::package_dispatch::PackageDispatcher,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -272,6 +273,12 @@ impl Catalogue {
             rows,
             encoded,
             games,
+            package_dispatcher: {
+                let (encoded, transfers) =
+                    packages.build_transfers(crate::package_transfer::enabled())?;
+
+                crate::package_dispatch::PackageDispatcher::new(encoded, transfers)?
+            },
             packages,
         })
     }
@@ -298,6 +305,10 @@ impl Catalogue {
 
     pub fn packages(&self) -> &PackageCatalogue {
         &self.packages
+    }
+
+    pub fn package_dispatcher(&self) -> &crate::package_dispatch::PackageDispatcher {
+        &self.package_dispatcher
     }
 }
 
@@ -429,6 +440,36 @@ mod tests {
         });
 
         assert!(Catalogue::scan(&config).is_err());
+    }
+
+    #[test]
+    fn package_dispatcher_matches_snapshot() {
+        let t = Fixture::new();
+
+        fs::write(t.0.join("standalone.pkg"), b"fixture").unwrap();
+
+        let cat = Catalogue::scan(&t.config("")).unwrap();
+
+        let request = crate::protocol::Request {
+            op: crate::protocol::OP_PACKAGES,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload: Vec::new(),
+        };
+
+        let reply = cat.package_dispatcher().execute(&request).unwrap();
+
+        assert_eq!(reply.status, crate::protocol::STATUS_OK);
+
+        let value: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+
+        assert_eq!(value["items"][0]["path"], "standalone.pkg");
+
+        assert_eq!(
+            value["items"].as_array().unwrap().len(),
+            cat.packages().items.len()
+        );
     }
 
     #[test]
