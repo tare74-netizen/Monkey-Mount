@@ -81,3 +81,5 @@ pub mod learning_timing;
 pub mod live_telemetry;
 
 pub mod management_state;
+
+pub mod management_http;
