@@ -152,15 +152,42 @@ impl RuntimeControls {
 pub struct ManagementSettings {
     path: PathBuf,
     pending: Mutex<Config>,
+    runtime: Option<Arc<RuntimeControls>>,
 }
 
 impl ManagementSettings {
+    pub fn with_runtime(
+        path: PathBuf,
+        config: Config,
+        runtime: Arc<RuntimeControls>,
+    ) -> io::Result<Self> {
+        let mut settings = Self::new(path, config)?;
+
+        settings.runtime = Some(runtime);
+
+        Ok(settings)
+    }
+
+    pub fn running_snapshot(&self, startup: &Config) -> io::Result<Config> {
+        match &self.runtime {
+            Some(runtime) => runtime.snapshot(),
+            None => Ok(startup.clone()),
+        }
+    }
+
+    pub fn control_available(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.control_available())
+    }
+
     pub fn new(path: PathBuf, config: Config) -> io::Result<Self> {
         config.validate()?;
 
         Ok(Self {
             path,
             pending: Mutex::new(config),
+            runtime: None,
         })
     }
 
@@ -182,6 +209,11 @@ impl ManagementSettings {
             .map_err(|_| io::Error::other("Management settings state poisoned"))?;
 
         if *pending == candidate && self.path.is_file() {
+            // Permit retry of a previously persisted configuration.
+            if let Some(runtime) = &self.runtime {
+                runtime.apply(&candidate)?;
+            }
+
             return Ok(false);
         }
 
@@ -190,11 +222,16 @@ impl ManagementSettings {
 
         *pending = candidate;
 
+        // Never apply settings that failed persistence.
+        if let Some(runtime) = &self.runtime {
+            runtime.apply(&pending)?;
+        }
+
         Ok(true)
     }
 
     pub fn restart_required(&self, running: &Config) -> io::Result<bool> {
-        Ok(self.snapshot()? != *running)
+        Ok(self.snapshot()? != self.running_snapshot(running)?)
     }
 }
 

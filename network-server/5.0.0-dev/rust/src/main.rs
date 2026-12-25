@@ -14,7 +14,7 @@ use monkey_network_server::telemetry_worker::TelemetryWorker;
 
 use monkey_network_server::RELEASE_VERSION;
 use monkey_network_server::management_http::ManagementHttp;
-use monkey_network_server::management_settings::ManagementSettings;
+use monkey_network_server::management_settings::{ManagementSettings, RuntimeControls};
 use monkey_network_server::management_state;
 use std::io;
 use std::path::PathBuf;
@@ -72,6 +72,7 @@ impl ControlService {
         }))
     }
 
+    #[cfg(test)]
     fn live_stats(&self) -> std::io::Result<monkey_network_server::live_telemetry::LiveStats> {
         let state = self
             .telemetry
@@ -186,9 +187,19 @@ fn run() -> io::Result<()> {
         None
     } else {
         let d = Arc::clone(&dispatcher);
-        let settings = Arc::new(ManagementSettings::new(
+        let runtime = Arc::new(RuntimeControls::new(
+            Arc::clone(&dispatcher),
+            server.connection_control(),
+            control
+                .as_ref()
+                .map(|service| service.runtime.connection_control()),
+            _memory_guard.management_control(),
+        ));
+
+        let settings = Arc::new(ManagementSettings::with_runtime(
             config_path.clone(),
             config.clone(),
+            runtime,
         )?);
         let pending = Arc::clone(&settings);
         let telemetry = control
@@ -209,7 +220,14 @@ fn run() -> io::Result<()> {
                 };
 
                 let saved = pending.snapshot()?;
-                management_state::snapshot(&d, &saved, live.as_ref())
+                let running = pending.running_snapshot(d.config())?;
+
+                let mut state =
+                    management_state::snapshot_with_running(&d, &running, &saved, live.as_ref())?;
+
+                state["control_available"] = serde_json::json!(pending.control_available());
+
+                Ok(state)
             },
             settings,
         ) {

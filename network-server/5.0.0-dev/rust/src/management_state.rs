@@ -46,6 +46,15 @@ pub fn snapshot(
     pending: &Config,
     live: Option<&LiveStats>,
 ) -> io::Result<Value> {
+    snapshot_with_running(dispatcher, dispatcher.config(), pending, live)
+}
+
+pub fn snapshot_with_running(
+    dispatcher: &ServerDispatcher,
+    running: &Config,
+    pending: &Config,
+    live: Option<&LiveStats>,
+) -> io::Result<Value> {
     let reply = dispatcher.execute(&Request {
         op: OP_STATS,
         id: 0,
@@ -59,8 +68,6 @@ pub fn snapshot(
     }
 
     let stats: Value = serde_json::from_slice(&reply.body).map_err(io::Error::other)?;
-
-    let running = dispatcher.config();
 
     Ok(json!({
         "version": crate::RELEASE_VERSION,
