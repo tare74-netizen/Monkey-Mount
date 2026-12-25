@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::client_registry::ClientRegistry;
 use crate::legacy_connections::{LegacyConnections, LegacyStats};
 use crate::server_dispatch::ServerDispatcher;
 use crate::tcp_handler;
@@ -15,6 +16,7 @@ pub struct TcpServer {
     listener: TcpListener,
     dispatcher: Arc<ServerDispatcher>,
     connections: Arc<LegacyConnections>,
+    clients: Arc<ClientRegistry>,
     stopping: Arc<AtomicBool>,
 }
 
@@ -38,6 +40,7 @@ impl TcpServer {
             listener,
             dispatcher,
             connections,
+            clients: ClientRegistry::new(),
             stopping: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -56,6 +59,7 @@ impl TcpServer {
 
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.clients.shutdown_all();
     }
 
     fn allowed(&self, address: SocketAddr) -> bool {
@@ -79,11 +83,20 @@ impl TcpServer {
 
         stream.set_nonblocking(false)?;
 
+        let client = match self.clients.register(&stream) {
+            Ok(client) => client,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+
         let dispatcher = Arc::clone(&self.dispatcher);
 
         thread::Builder::new()
             .name("monkey-bnp2-client".into())
             .spawn(move || {
+                let _client = client;
                 let _permit = permit;
 
                 let _ = tcp_handler::handle(stream, &dispatcher);
@@ -96,7 +109,9 @@ impl TcpServer {
         while !self.stopping.load(Ordering::Acquire) {
             match self.listener.accept() {
                 Ok((stream, address)) => {
-                    self.admit(stream, address)?;
+                    if let Err(error) = self.admit(stream, address) {
+                        eprintln!("BNP2 client admission: {error}");
+                    }
                 }
 
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -111,7 +126,19 @@ impl TcpServer {
             }
         }
 
+        self.clients.shutdown_all();
+
+        while self.clients.active() != 0 {
+            thread::sleep(Duration::from_millis(5));
+        }
+
         Ok(())
+    }
+}
+
+impl Drop for TcpServer {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -252,6 +279,77 @@ mod tests {
 
         server.stop();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_disconnects_active_clients() {
+        let server = Arc::new(server(4));
+        let address = server.local_addr().unwrap();
+
+        let worker = {
+            let server = Arc::clone(&server);
+            thread::spawn(move || {
+                server.run().unwrap();
+            })
+        };
+
+        let mut first = TcpStream::connect(address).unwrap();
+        let mut second = TcpStream::connect(address).unwrap();
+
+        first
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        second
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        wait_until(|| server.clients.active() == 2);
+
+        server.stop();
+
+        for client in [&mut first, &mut second] {
+            let mut byte = [0u8; 1];
+
+            match client.read(&mut byte) {
+                Ok(0) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) => {}
+                result => panic!("Unexpected shutdown result: {result:?}"),
+            }
+        }
+
+        worker.join().unwrap();
+
+        assert_eq!(server.clients.active(), 0);
+        assert_eq!(server.connection_stats().active, 0);
+    }
+
+    #[test]
+    fn shutdown_using_stop_flag() {
+        let server = Arc::new(server(4));
+        let address = server.local_addr().unwrap();
+
+        let worker = {
+            let server = Arc::clone(&server);
+            thread::spawn(move || {
+                server.run().unwrap();
+            })
+        };
+
+        let _client = TcpStream::connect(address).unwrap();
+
+        wait_until(|| server.clients.active() == 1);
+
+        server.stop_flag().store(true, Ordering::Release);
+
+        worker.join().unwrap();
+
+        assert_eq!(server.clients.active(), 0);
+        assert_eq!(server.connection_stats().active, 0);
     }
 
     #[test]
