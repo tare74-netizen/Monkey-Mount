@@ -55,7 +55,7 @@ fn unsafe_entry(st: &fs::Metadata) -> bool {
     false
 }
 
-fn package_extension(name: &str) -> bool {
+pub(crate) fn package_extension(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|s| s.to_str())
@@ -63,7 +63,7 @@ fn package_extension(name: &str) -> bool {
 }
 
 impl PackageCatalogue {
-    fn consider(&mut self, export: &Root, rel: &str, aliases: &BTreeSet<String>) {
+    pub(crate) fn consider(&mut self, export: &Root, rel: &str, aliases: &BTreeSet<String>) {
         if self.items.len() + self.skipped >= MAX_PACKAGES {
             self.truncated = true;
             return;

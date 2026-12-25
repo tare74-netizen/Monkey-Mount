@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::config::{Config, Root, skip_name, valid_part, valid_rel};
+use crate::package_catalogue::{PackageCatalogue, package_extension};
 use crate::platform::{check_root, identity, safe_open};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ pub struct Catalogue {
     rows: BTreeMap<String, Row>,
     encoded: Vec<u8>,
     games: usize,
+    packages: PackageCatalogue,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -163,33 +165,59 @@ fn collect_game(export: &Root, rel: &str, rows: &mut BTreeMap<String, Row>) -> i
     Ok(())
 }
 
-fn scan_root(export: &Root, max_depth: u32, rows: &mut BTreeMap<String, Row>) -> io::Result<usize> {
+fn scan_root(
+    export: &Root,
+    max_depth: u32,
+    rows: &mut BTreeMap<String, Row>,
+    packages: &mut PackageCatalogue,
+    aliases: &BTreeSet<String>,
+) -> io::Result<usize> {
     let root = Path::new(&export.path);
 
     check_root(root)?;
 
-    let mut games = 0usize;
-    let mut pending = vec![(String::new(), 0u32)];
+    fn walk(
+        export: &Root,
+        dir: &str,
+        depth: u32,
+        max_depth: u32,
+        rows: &mut BTreeMap<String, Row>,
+        packages: &mut PackageCatalogue,
+        aliases: &BTreeSet<String>,
+    ) -> io::Result<usize> {
+        let root = Path::new(&export.path);
 
-    while let Some((dir, depth)) = pending.pop() {
-        if recognized(root, &dir) {
-            collect_game(export, &dir, rows)?;
-            games += 1;
-            continue;
+        if recognized(root, dir) {
+            collect_game(export, dir, rows)?;
+            return Ok(1);
         }
 
-        if depth >= max_depth {
-            continue;
-        }
+        let mut games = 0usize;
 
-        for (name, st) in entries(root, &dir)? {
+        for (name, st) in entries(root, dir)? {
+            let child = join_rel(dir, &name);
+
             if st.is_dir() {
-                pending.push((join_rel(&dir, &name), depth + 1));
+                if depth < max_depth {
+                    games += walk(
+                        export,
+                        &child,
+                        depth + 1,
+                        max_depth,
+                        rows,
+                        packages,
+                        aliases,
+                    )?;
+                }
+            } else if st.is_file() && package_extension(&name) {
+                packages.consider(export, &child, aliases);
             }
         }
+
+        Ok(games)
     }
 
-    Ok(games)
+    walk(export, "", 0, max_depth, rows, packages, aliases)
 }
 
 impl Catalogue {
@@ -199,8 +227,37 @@ impl Catalogue {
         let mut rows = BTreeMap::new();
         let mut games = 0usize;
 
+        let aliases: BTreeSet<String> = config
+            .roots
+            .iter()
+            .filter(|r| !r.alias.is_empty())
+            .map(|r| r.alias.to_lowercase())
+            .collect();
+
+        let mut packages = PackageCatalogue::default();
+
         for export in &config.roots {
-            games += scan_root(export, config.depth, &mut rows)?;
+            games += scan_root(export, config.depth, &mut rows, &mut packages, &aliases)?;
+        }
+
+        for path in rows.keys() {
+            if config.roots.iter().any(|r| r.alias.is_empty()) {
+                // Check the actual owning export below.
+                let row = &rows[path];
+
+                let unprefixed = config
+                    .roots
+                    .iter()
+                    .any(|r| r.alias.is_empty() && Path::new(&r.path) == row.root);
+
+                if unprefixed {
+                    let first = row.rel.split('/').next().unwrap_or_default().to_lowercase();
+
+                    if aliases.contains(&first) {
+                        return Err(invalid("Alias collides with unprefixed library path"));
+                    }
+                }
+            }
         }
 
         let ordered: Vec<&Row> = rows.values().collect();
@@ -215,6 +272,7 @@ impl Catalogue {
             rows,
             encoded,
             games,
+            packages,
         })
     }
 
@@ -236,6 +294,10 @@ impl Catalogue {
 
     pub fn game_count(&self) -> usize {
         self.games
+    }
+
+    pub fn packages(&self) -> &PackageCatalogue {
+        &self.packages
     }
 }
 
@@ -308,6 +370,65 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn unified_catalogue_separates_packages() {
+        let t = Fixture::new();
+
+        t.game("Example");
+
+        fs::write(t.0.join("Example/internal.pkg"), b"internal").unwrap();
+
+        fs::write(t.0.join("standalone.pkg"), b"standalone").unwrap();
+
+        let cat = Catalogue::scan(&t.config("")).unwrap();
+
+        assert_eq!(cat.game_count(), 1);
+        assert_eq!(cat.packages().items.len(), 1);
+
+        assert_eq!(cat.packages().items[0].path, "standalone.pkg");
+
+        assert!(cat.lookup("Example/internal.pkg").is_some());
+
+        assert!(cat.lookup("standalone.pkg").is_none());
+    }
+
+    #[test]
+    fn packages_at_depth_boundary() {
+        let t = Fixture::new();
+
+        fs::create_dir_all(t.0.join("A/B")).unwrap();
+
+        fs::write(t.0.join("A/visible.pkg"), b"visible").unwrap();
+
+        fs::write(t.0.join("A/B/hidden.pkg"), b"hidden").unwrap();
+
+        let mut config = t.config("");
+        config.depth = 1;
+
+        let cat = Catalogue::scan(&config).unwrap();
+
+        assert_eq!(cat.packages().items.len(), 1);
+
+        assert_eq!(cat.packages().items[0].path, "A/visible.pkg");
+    }
+
+    #[test]
+    fn unprefixed_alias_collision() {
+        let t = Fixture::new();
+        let other = Fixture::new();
+
+        t.game("USB");
+
+        let mut config = t.config("");
+
+        config.roots.push(Root {
+            path: other.0.to_string_lossy().into_owned(),
+            alias: "usb".into(),
+        });
+
+        assert!(Catalogue::scan(&config).is_err());
     }
 
     #[test]
