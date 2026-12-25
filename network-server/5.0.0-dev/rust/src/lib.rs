@@ -19,3 +19,5 @@ pub mod prefetch_worker;
 pub mod connections;
 
 pub mod legacy_connections;
+
+pub mod dispatch;
