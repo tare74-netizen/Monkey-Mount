@@ -169,10 +169,12 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
         flags | 0x40
     } else {
-        // Single reads the same file, only for SSD assist and telemetry.
+        // Single uses the shared settings for SSD assist, telemetry and I/O monitoring.
         let saved=crate::dual_free::saved_text();
         let conf=app0.join("banana-dual.conf");
-        if saved.contains("telemetry=")||saved.contains("ssd=1") {
+        if saved.contains("telemetry=")
+            || saved.contains("ssd=1")
+            || saved.lines().any(|line| line == "meter=1") {
             atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
             atomic_bytes(&conf,saved.as_bytes(),0o644)?;
         } else if let Err(e)=std::fs::remove_file(&conf) {
@@ -325,7 +327,7 @@ pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
     // What the running reader reported; empty until its first Dual read.
     let a=dir.join("banana-dual.active");
     let active=if fs::symlink_metadata(&a).is_ok_and(|m|m.is_file()&&m.len()==192){fs::read_to_string(a)?.trim().to_owned()}else{String::new()};
-    if v["read_mode"]!="split" || !p.exists(){return Ok(json!({"sample":"","active":""}))}
+    if !p.exists(){return Ok(json!({"sample":"","active":""}))}
     let m=fs::symlink_metadata(&p)?;
     if !m.is_file() || m.len()!=192{return Err(error("invalid meter"))}
     let mut buf=[0u8;192];

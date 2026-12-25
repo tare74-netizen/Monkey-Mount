@@ -26,7 +26,7 @@ const KEYS: [(&str, u64, u64, u64); 14] = [
 ];
 
 /// Every key, validated; a missing key takes its default.
-pub(crate) fn render(v: &Value) -> Result<String, String> {
+pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String> {
     let mut all = Map::new();
     for (key, default, low, high) in KEYS {
         let n = match &v[key] {
@@ -51,13 +51,26 @@ pub(crate) fn render(v: &Value) -> Result<String, String> {
     // Older runtimes reject unknown keys, so an unused one is left out.
     Ok(KEYS
         .iter()
-        .filter(|(k, ..)| match *k {
+        .filter(|(k, ..)| persistent || match *k {
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
             _ => true,
         })
         .map(|(k, ..)| format!("{k}={}\n", get(k)))
         .collect())
+}
+
+fn render(v: &Value) -> Result<String, String> {
+    render_mode(v, false)
+}
+
+fn persistent_text() -> String {
+    fs::read_to_string(PATH)
+        .ok()
+        .and_then(|t| render_mode(&values(&t), true).ok())
+        .unwrap_or_else(|| {
+            render_mode(&json!({}), true).unwrap_or_default()
+        })
 }
 
 fn values(text: &str) -> Value {
@@ -78,12 +91,26 @@ pub(crate) fn saved_text() -> String {
 }
 
 pub(crate) fn get() -> io::Result<Value> {
-    Ok(values(&saved_text()))
+    Ok(values(&persistent_text()))
 }
 
 pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
-    let v: Value = serde_json::from_slice(body).map_err(io::Error::other)?;
-    let text = render(&v).map_err(io::Error::other)?;
+    let incoming: Value =
+        serde_json::from_slice(body).map_err(io::Error::other)?;
+
+    let fields = incoming.as_object().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput,
+                       "Settings must be an object")
+    })?;
+
+    let mut merged = values(&persistent_text());
+
+    for (key, value) in fields {
+        merged[key.as_str()] = value.clone();
+    }
+
+    let text =
+        render_mode(&merged, true).map_err(io::Error::other)?;
     if let Some(parent) = Path::new(PATH).parent() {
         fs::create_dir_all(parent)?;
     }
@@ -91,4 +118,42 @@ pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
     fs::write(&tmp, &text)?;
     fs::rename(&tmp, PATH)?;
     get()
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_ssd_preserves_capacity() {
+        let v = json!({
+            "ssd": 0,
+            "ssd_mib": 8192,
+            "telemetry": 0
+        });
+
+        let stored = render_mode(&v, true).unwrap();
+        assert!(stored.contains("ssd=0\n"));
+        assert!(stored.contains("ssd_mib=8192\n"));
+        assert!(stored.contains("telemetry=0\n"));
+
+        let staged = render(&values(&stored)).unwrap();
+        assert!(!staged.contains("ssd_mib="));
+        assert!(!staged.contains("ssd="));
+        assert!(!staged.contains("telemetry="));
+    }
+
+    #[test]
+    fn enabled_settings_reach_runtime() {
+        let v = json!({
+            "ssd": 1,
+            "ssd_mib": 8192,
+            "telemetry": 2
+        });
+
+        let staged = render(&v).unwrap();
+        assert!(staged.contains("ssd=1\n"));
+        assert!(staged.contains("ssd_mib=8192\n"));
+        assert!(staged.contains("telemetry=2\n"));
+    }
 }
