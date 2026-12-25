@@ -17,9 +17,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use monkey_network_server::live_telemetry::LiveTelemetry;
+
 struct ControlService {
     runtime: ControlRuntime,
     worker: TelemetryWorker,
+    telemetry: std::sync::Arc<std::sync::Mutex<LiveTelemetry>>,
 }
 
 impl ControlService {
@@ -39,15 +42,39 @@ impl ControlService {
 
         let (sender, receiver) = channel(config.telemetry_queue_capacity);
 
-        // Transport-only mode.
-        // Learning analysis is not implemented yet.
-        // Consume payloads without retaining them.
-        let worker = TelemetryWorker::start(receiver, |_| Ok(()))?;
+        // Analyze telemetry on the isolated CONTROL worker.
+        // DATA handlers do not access this analysis state.
+        let telemetry = std::sync::Arc::new(std::sync::Mutex::new(LiveTelemetry::new(
+            config.telemetry_mode,
+        )));
+
+        let engine = std::sync::Arc::clone(&telemetry);
+
+        let worker = TelemetryWorker::start(receiver, move |payload| {
+            let mut state = engine
+                .lock()
+                .map_err(|_| std::io::Error::other("Live telemetry state poisoned"))?;
+
+            state.process(payload)
+        })?;
 
         let runtime =
             ControlRuntime::start(listener, config.clone(), ControlDispatcher::new(sender))?;
 
-        Ok(Some(Self { runtime, worker }))
+        Ok(Some(Self {
+            runtime,
+            worker,
+            telemetry,
+        }))
+    }
+
+    fn live_stats(&self) -> std::io::Result<monkey_network_server::live_telemetry::LiveStats> {
+        let state = self
+            .telemetry
+            .lock()
+            .map_err(|_| std::io::Error::other("Live telemetry state poisoned"))?;
+
+        Ok(state.stats().clone())
     }
 
     fn stop(&mut self) {
@@ -178,7 +205,7 @@ fn run() -> io::Result<()> {
             );
             println!("CONTROL connections: {}", config.control_connections);
             println!("Telemetry queue: {}", config.telemetry_queue_capacity);
-            println!("Telemetry: TRANSPORT ONLY");
+            println!("Telemetry: LIVE MONITOR");
         }
         None if config.control_enabled => {
             println!("CONTROL: UNAVAILABLE");
@@ -306,15 +333,38 @@ mod control_service_tests {
             .set_write_timeout(Some(Duration::from_secs(5)))
             .unwrap();
 
+        let mut payload = Vec::new();
+
+        payload.extend_from_slice(b"MTL1");
+        payload.extend_from_slice(&[42u8; 16]);
+        payload.extend_from_slice(&1u64.to_be_bytes());
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        payload.extend_from_slice(&4u16.to_be_bytes());
+        payload.extend_from_slice(&1u16.to_be_bytes());
+        payload.extend_from_slice(b"root");
+
+        payload.push(1);
+        payload.extend_from_slice(&1u16.to_be_bytes());
+        payload.push(8);
+        payload.extend_from_slice(b"data.pak");
+
+        payload.extend_from_slice(&1000u64.to_be_bytes());
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        payload.extend_from_slice(&262144u32.to_be_bytes());
+        payload.extend_from_slice(&200u32.to_be_bytes());
+        payload.extend_from_slice(&1u16.to_be_bytes());
+        payload.push(2);
+        payload.push(1);
+
         let mut frame = Vec::new();
 
         frame.extend_from_slice(MAGIC);
         frame.extend_from_slice(&OP_TELEMETRY.to_be_bytes());
         frame.extend_from_slice(&42u32.to_be_bytes());
         frame.extend_from_slice(&0u64.to_be_bytes());
-        frame.extend_from_slice(&3u32.to_be_bytes());
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         frame.extend_from_slice(&0u32.to_be_bytes());
-        frame.extend_from_slice(&[1, 2, 3]);
+        frame.extend_from_slice(&payload);
 
         client.write_all(&frame).unwrap();
 
@@ -338,7 +388,20 @@ mod control_service_tests {
             thread::sleep(Duration::from_millis(5));
         }
 
-        assert_eq!(service.worker.stats().processed_bytes, 3);
+        assert_eq!(service.worker.stats().processed_bytes, payload.len() as u64);
+
+        assert_eq!(service.worker.stats().failed, 0);
+
+        let live = service.live_stats().unwrap();
+
+        assert_eq!(live.batches, 1);
+        assert_eq!(live.mtl1_batches, 1);
+        assert_eq!(live.invalid_batches, 0);
+        assert_eq!(live.usb.reads, 1);
+        assert_eq!(live.usb.bytes, 262144);
+        assert_eq!(live.usb.average_latency_us(), Some(200));
+        assert_eq!(live.lan.bytes, 0);
+        assert_eq!(live.ssd.bytes, 0);
 
         service.stop();
 
