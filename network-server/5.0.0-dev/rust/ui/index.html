@@ -953,7 +953,180 @@ $('eventExport').addEventListener('click',()=>{
 
 renderEventLog();
 
+
+// KABOOM 10G3: shared monitor sampling.
+const MONITOR_WINDOW_MS = 60000;
+const MONITOR_MAX_SAMPLES = 120;
+
+class MonitorHistory {
+ constructor(){
+  this.samples = [];
+  this.previous = null;
+ }
+
+ static valid(n){
+  return Number.isFinite(n) && n >= 0;
+ }
+
+ static delta(a,b){
+  return this.valid(a) && this.valid(b) && a >= b
+   ? a-b : null;
+ }
+
+ static ratio(a,b){
+  return this.valid(a) && this.valid(b) && b > 0
+   ? a/b : null;
+ }
+
+ trim(now){
+  this.samples = this.samples
+   .filter(s=>s.time >= now-MONITOR_WINDOW_MS)
+   .slice(-MONITOR_MAX_SAMPLES);
+ }
+
+ disconnect(now){
+  this.previous = null;
+  if(this.samples.at(-1)?.online !== false){
+   this.samples.push({time:now,online:false});
+  }
+  this.trim(now);
+ }
+
+ ingest(state,now){
+  const s = state.stats || {};
+  const t = state.telemetry || {};
+  const D = MonitorHistory.delta.bind(MonitorHistory);
+  const V = MonitorHistory.valid.bind(MonitorHistory);
+  const Q = MonitorHistory.ratio.bind(MonitorHistory);
+  const N = n=>V(n)?n:null;
+
+  let p = this.previous;
+
+  if(p && (
+   now <= p.time ||
+   now-p.time > MONITOR_WINDOW_MS ||
+   D(s.uptime_seconds,p.stats.uptime_seconds) === null ||
+   D(s.network_bytes,p.stats.network_bytes) === null ||
+   D(s.requests,p.stats.requests) === null
+  )){
+   this.samples = [];
+   p = null;
+  }
+
+  const dt = p ? (now-p.time)/1000 : null;
+
+  const rate = (a,b)=>p
+   ? Q(D(a,b),dt) : null;
+
+  const server = {
+   networkBps:rate(s.network_bytes,p?.stats.network_bytes),
+   diskBps:rate(s.disk_bytes,p?.stats.disk_bytes),
+   prefetchBps:rate(
+    s.prefetch_disk_bytes,p?.stats.prefetch_disk_bytes
+   ),
+   latencyUs:p ? Q(
+    D(s.read_ns,p.stats.read_ns),
+    D(s.requests,p.stats.requests)
+   )/1000 : null,
+   connections:N(s.connections),
+   activeReads:N(s.rust_active_reads),
+   cacheBytes:N(s.cache_bytes),
+   cacheBudget:N(s.budget_bytes),
+   cacheHitRatio:V(s.hits)&&V(s.misses)
+    ? Q(s.hits,s.hits+s.misses) : null,
+   memoryAvailable:s.memory_known
+    ? N(s.memory_available) : null,
+   memoryTotal:s.memory_known
+    ? N(s.memory_total) : null,
+   failures:N(s.failures),
+   networkBytes:N(s.network_bytes),
+   diskBytes:N(s.disk_bytes)
+  };
+
+  // Null latency must never become numeric zero.
+  if(p && Q(
+   D(s.read_ns,p.stats.read_ns),
+   D(s.requests,p.stats.requests)
+  ) === null){
+   server.latencyUs = null;
+  }
+
+  const batchDelta = p && t.available &&
+   p.telemetry.available
+   ? D(t.batches,p.telemetry.batches) : null;
+
+  const fresh = batchDelta !== null && batchDelta > 0;
+
+  const sources = {};
+
+  for(const name of ['lan','usb','ssd']){
+   const a = t[name] || {};
+   const b = p?.telemetry[name] || {};
+
+   const reads = fresh ? D(a.reads,b.reads) : null;
+   const bytes = fresh ? D(a.bytes,b.bytes) : null;
+   const latency = fresh
+    ? D(a.latency_sum_us,b.latency_sum_us) : null;
+
+   sources[name] = {
+    receivedBps:Q(bytes,dt),
+    intervalLatencyUs:Q(latency,reads),
+    bytes:t.available ? N(a.bytes) : null,
+    reads:t.available ? N(a.reads) : null,
+    errors:t.available ? N(a.errors) : null,
+    peakLatencyUs:t.available && a.reads>0
+     ? N(a.latency_peak_us) : null,
+    averageLatencyUs:t.available
+     ? N(a.average_latency_us) : null
+   };
+  }
+
+  const rates = Object.values(sources)
+   .map(x=>x.receivedBps);
+
+  const sample = {
+   time:now,
+   online:true,
+   server,
+   sources,
+   client:{
+    available:t.available===true,
+    fresh,
+    totalReceivedBps:rates.every(V)
+     ? rates.reduce((a,b)=>a+b,0) : null,
+    droppedEvents:t.available
+     ? N(t.dropped_events) : null,
+    invalidBatches:t.available
+     ? N(t.invalid_batches) : null
+   }
+  };
+
+  this.previous = {
+   time:now,
+   stats:JSON.parse(JSON.stringify(s)),
+   telemetry:JSON.parse(JSON.stringify(t))
+  };
+
+  this.samples.push(sample);
+  this.trim(now);
+
+  return sample;
+ }
+
+ latest(){
+  return this.samples.at(-1) || null;
+ }
+
+ history(){
+  return this.samples.slice();
+ }
+}
+
+const monitorHistory = new MonitorHistory();
+// END KABOOM 10G3
+
 function render(d){
+ monitorHistory.ingest(d,performance.now());
  const s = d.stats;
  const c = d.running;
  const t = d.telemetry;
@@ -1477,6 +1650,7 @@ async function poll(){
 
  }catch(error){
   previous = null;
+  monitorHistory.disconnect(performance.now());
   eventOnline = false;
   renderEventLog();
   libraryOnline = false;
