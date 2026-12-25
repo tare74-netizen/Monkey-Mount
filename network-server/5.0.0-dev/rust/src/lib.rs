@@ -75,3 +75,5 @@ pub mod telemetry_decode;
 pub mod learning_session;
 
 pub mod learning_blocks;
+
+pub mod learning_timing;
