@@ -349,4 +349,141 @@ mod tests {
 
         assert_eq!(f.library.status().completed, 1);
     }
+
+    #[test]
+    fn replacement_publishes_new_root() {
+        let f = Fixture::new();
+        let other = Fixture::new();
+
+        fs::write(other.root.join("replacement.pak"), b"new").unwrap();
+
+        let data = f.dispatcher.data();
+        let old = data.snapshot();
+
+        let mut candidate = data.active_library_config().unwrap();
+
+        candidate.roots = vec![Root {
+            path: other.root.to_string_lossy().into_owned(),
+            alias: String::new(),
+        }];
+
+        data.replace_library(candidate.roots.clone(), candidate.depth)
+            .unwrap();
+
+        let current = data.snapshot();
+
+        assert!(!Arc::ptr_eq(&old, &current));
+        assert!(current.lookup("replacement.pak").is_some());
+        assert!(old.lookup("replacement.pak").is_none());
+        assert!(old.lookup("data.pak").is_some());
+
+        assert_eq!(data.active_library_config().unwrap(), candidate);
+    }
+
+    #[test]
+    fn replacement_failure_preserves_active_library() {
+        let f = Fixture::new();
+
+        let data = f.dispatcher.data();
+        let old = data.snapshot();
+        let config = data.active_library_config().unwrap();
+
+        let missing = vec![Root {
+            path: f
+                .root
+                .join("missing-directory")
+                .to_string_lossy()
+                .into_owned(),
+            alias: String::new(),
+        }];
+
+        assert!(data.replace_library(missing, config.depth).is_err());
+
+        assert!(Arc::ptr_eq(&old, &data.snapshot()));
+        assert_eq!(data.active_library_config().unwrap(), config);
+
+        f.read();
+    }
+
+    #[test]
+    fn invalid_replacement_preserves_active_library() {
+        let f = Fixture::new();
+
+        let data = f.dispatcher.data();
+        let old = data.snapshot();
+        let config = data.active_library_config().unwrap();
+
+        assert!(data.replace_library(config.roots.clone(), 0).is_err());
+
+        assert!(Arc::ptr_eq(&old, &data.snapshot()));
+        assert_eq!(data.active_library_config().unwrap(), config);
+
+        f.read();
+    }
+
+    #[test]
+    fn refresh_uses_replacement_configuration() {
+        let f = Fixture::new();
+        let other = Fixture::new();
+
+        let data = f.dispatcher.data();
+        let config = data.active_library_config().unwrap();
+
+        data.replace_library(
+            vec![Root {
+                path: other.root.to_string_lossy().into_owned(),
+                alias: String::new(),
+            }],
+            config.depth,
+        )
+        .unwrap();
+
+        fs::write(other.root.join("after-replacement.pak"), b"new").unwrap();
+
+        fs::write(f.root.join("old-root-only.pak"), b"old").unwrap();
+
+        data.refresh().unwrap();
+
+        let current = data.snapshot();
+
+        assert!(current.lookup("after-replacement.pak").is_some());
+        assert!(current.lookup("old-root-only.pak").is_none());
+    }
+
+    #[test]
+    fn replacement_reads_new_file_contents() {
+        let f = Fixture::new();
+        let other = Fixture::new();
+
+        f.read();
+
+        let expected = vec![91; 262144];
+
+        fs::write(other.root.join("data.pak"), &expected).unwrap();
+
+        let data = f.dispatcher.data();
+        let config = data.active_library_config().unwrap();
+
+        data.replace_library(
+            vec![Root {
+                path: other.root.to_string_lossy().into_owned(),
+                alias: String::new(),
+            }],
+            config.depth,
+        )
+        .unwrap();
+
+        let reply = f.dispatcher.execute(&Request {
+            op: OP_READ,
+            id: 2,
+            offset: 0,
+            length: 262144,
+            payload: b"data.pak".to_vec(),
+        });
+
+        assert_eq!(reply.status, STATUS_OK);
+        assert_eq!(reply.body, expected);
+
+        assert_eq!(fs::read(f.root.join("data.pak")).unwrap(), vec![42; 262144]);
+    }
 }
