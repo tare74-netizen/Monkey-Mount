@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::catalogue::Row;
 use crate::config::{Config, Root, skip_name, valid_part, valid_rel};
 use crate::package_metadata::inspect;
-use crate::platform::{check_root, safe_open};
+use crate::package_transfer::{TransferRegistry, enabled};
+use crate::platform::{check_root, identity, safe_open};
 use crate::protocol::MAX_PAYLOAD;
 
 use serde::Serialize;
@@ -21,6 +23,12 @@ pub struct PackageInfo {
 
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title_id: String,
+
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub transfer: String,
+
+    #[serde(skip)]
+    pub(crate) row: Option<Row>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -104,11 +112,30 @@ impl PackageCatalogue {
         let size = st.len();
         let metadata = inspect(&file, size);
 
+        let row = if enabled() && !metadata.title_id.is_empty() {
+            identity(&file, &st).ok().map(|revision| Row {
+                path: path.clone(),
+                size,
+                suffix: Path::new(rel)
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .map(|v| format!(".{}", v.to_lowercase()))
+                    .unwrap_or_default(),
+                revision,
+                root: Path::new(&export.path).to_path_buf(),
+                rel: rel.to_owned(),
+            })
+        } else {
+            None
+        };
+
         self.items.push(PackageInfo {
             path,
             size,
             header: metadata.header,
             title_id: metadata.title_id,
+            transfer: String::new(),
+            row,
         });
     }
 
@@ -174,6 +201,36 @@ impl PackageCatalogue {
         }
 
         Ok(result)
+    }
+
+    pub fn build_transfers(&mut self, allow: bool) -> io::Result<(Vec<u8>, TransferRegistry)> {
+        let mut registry = TransferRegistry::new();
+
+        for item in &mut self.items {
+            item.transfer.clear();
+
+            if let Some(row) = item.row.clone() {
+                if let Some(token) = registry.admit(row, &item.title_id, allow) {
+                    item.transfer = token;
+                }
+            }
+        }
+
+        // Encoding may truncate the package list.
+        let encoded = self.encode()?;
+
+        // Rebuild from the final published list only.
+        let mut published = TransferRegistry::new();
+
+        for item in &self.items {
+            if !item.transfer.is_empty() {
+                if let Some(row) = item.row.clone() {
+                    published.admit(row, &item.title_id, allow);
+                }
+            }
+        }
+
+        Ok((encoded, published))
     }
 
     pub fn encode(&mut self) -> io::Result<Vec<u8>> {
@@ -342,6 +399,73 @@ mod tests {
     }
 
     #[test]
+    fn transfer_registry_matches_published_catalogue() {
+        let mut cat = PackageCatalogue::default();
+
+        for i in 0..MAX_PACKAGES {
+            let path = format!("{i}/{}.pkg", "x".repeat(2000));
+
+            cat.items.push(PackageInfo {
+                path: path.clone(),
+                size: 100,
+                header: "CNT".into(),
+                title_id: "PPSA12345".into(),
+                transfer: String::new(),
+                row: Some(Row {
+                    path: path.clone(),
+                    size: 100,
+                    suffix: ".pkg".into(),
+                    revision: format!("revision-{i}"),
+                    root: PathBuf::from("/library"),
+                    rel: path,
+                }),
+            });
+        }
+
+        let (encoded, registry) = cat.build_transfers(true).unwrap();
+
+        assert!(encoded.len() <= MAX_PAYLOAD);
+        assert!(cat.truncated);
+        assert_eq!(registry.len(), cat.items.len());
+
+        for item in &cat.items {
+            assert_eq!(item.transfer.len(), 64);
+            assert!(registry.lookup(&item.transfer).is_some());
+        }
+    }
+
+    #[test]
+    fn disabled_transfers_omitted() {
+        let mut cat = PackageCatalogue::default();
+
+        cat.items.push(PackageInfo {
+            path: "fixture.pkg".into(),
+            size: 100,
+            header: "CNT".into(),
+            title_id: "PPSA12345".into(),
+            transfer: String::new(),
+            row: Some(Row {
+                path: "fixture.pkg".into(),
+                size: 100,
+                suffix: ".pkg".into(),
+                revision: "r1".into(),
+                root: PathBuf::from("/library"),
+                rel: "fixture.pkg".into(),
+            }),
+        });
+
+        let (encoded, registry) = cat.build_transfers(false).unwrap();
+
+        assert!(registry.is_empty());
+
+        let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+
+        assert!(value["items"][0].get("transfer").is_none());
+
+        assert!(value["items"][0].get("row").is_none());
+    }
+
+    #[test]
     fn bounded_json_size() {
         let mut cat = PackageCatalogue::default();
 
@@ -351,6 +475,8 @@ mod tests {
                 size: 100,
                 header: "CNT".into(),
                 title_id: "PPSA12345".into(),
+                transfer: String::new(),
+                row: None,
             });
         }
 
