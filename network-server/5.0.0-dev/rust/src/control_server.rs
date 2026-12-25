@@ -15,6 +15,24 @@ pub struct ControlServer {
     connections: Arc<LegacyConnections>,
 }
 
+// A management handle owns only the existing admission controller.
+// It does not own the listener or keep the CONTROL port open.
+#[derive(Clone)]
+pub struct ControlLimit {
+    connections: Arc<LegacyConnections>,
+}
+
+impl ControlLimit {
+    pub fn configure(&self, limit: u32) {
+        self.connections
+            .configure(limit.clamp(1, MAX_CONTROL_CONNECTIONS));
+    }
+
+    pub fn stats(&self) -> LegacyStats {
+        self.connections.stats()
+    }
+}
+
 pub struct ControlConnection {
     pub stream: TcpStream,
     pub address: SocketAddr,
@@ -42,6 +60,12 @@ impl ControlServer {
 
     pub fn stats(&self) -> LegacyStats {
         self.connections.stats()
+    }
+
+    pub fn connection_control(&self) -> ControlLimit {
+        ControlLimit {
+            connections: Arc::clone(&self.connections),
+        }
     }
 
     pub fn configure(&self, limit: u32) {
@@ -237,5 +261,95 @@ mod tests {
 
         assert_eq!(s.stats().active, 0);
         assert_eq!(s.stats().accepted, 0);
+    }
+}
+
+#[cfg(test)]
+mod management_limit_tests {
+    use super::*;
+
+    #[test]
+    fn management_handle_updates_existing_limit() {
+        let server = ControlServer::bind("127.0.0.1:0", 2).unwrap();
+
+        let management = server.connection_control();
+
+        management.configure(6);
+
+        assert_eq!(server.stats().limit, 6);
+        assert_eq!(management.stats().limit, 6);
+    }
+
+    #[test]
+    fn management_handle_preserves_control_limits() {
+        let server = ControlServer::bind("127.0.0.1:0", 2).unwrap();
+
+        let management = server.connection_control();
+
+        management.configure(32);
+        assert_eq!(server.stats().limit, 8);
+
+        management.configure(0);
+        assert_eq!(server.stats().limit, 1);
+    }
+
+    #[test]
+    fn control_and_data_limits_are_independent() {
+        let data = LegacyConnections::new(4);
+
+        let server = ControlServer::bind("127.0.0.1:0", 2).unwrap();
+
+        let management = server.connection_control();
+
+        management.configure(8);
+        assert_eq!(data.stats().limit, 4);
+
+        data.configure(16);
+        assert_eq!(management.stats().limit, 8);
+    }
+
+    #[test]
+    fn management_handle_does_not_keep_listener_alive() {
+        let server = ControlServer::bind("127.0.0.1:0", 2).unwrap();
+
+        let address = server.local_addr().unwrap();
+        let management = server.connection_control();
+
+        drop(server);
+
+        let rebound = TcpListener::bind(address).unwrap();
+
+        assert_eq!(rebound.local_addr().unwrap(), address);
+        assert_eq!(management.stats().limit, 2);
+    }
+
+    #[test]
+    fn lowering_control_limit_preserves_active_permits() {
+        let server = ControlServer::bind("127.0.0.1:0", 2).unwrap();
+
+        let management = server.connection_control();
+
+        let a = server.connections.accept().unwrap();
+        let b = server.connections.accept().unwrap();
+
+        management.configure(1);
+
+        assert_eq!(management.stats().active, 2);
+        assert!(server.connections.accept().is_none());
+
+        drop(a);
+
+        assert_eq!(management.stats().active, 1);
+        assert!(server.connections.accept().is_none());
+
+        drop(b);
+
+        let c = server.connections.accept().unwrap();
+
+        assert_eq!(management.stats().active, 1);
+
+        drop(c);
+
+        assert_eq!(management.stats().active, 0);
     }
 }

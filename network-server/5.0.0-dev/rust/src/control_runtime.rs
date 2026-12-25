@@ -4,7 +4,7 @@ use crate::client_registry::ClientRegistry;
 use crate::config::Config;
 use crate::control_dispatch::ControlDispatcher;
 use crate::control_handler;
-use crate::control_server::{ControlConnection, ControlServer};
+use crate::control_server::{ControlConnection, ControlLimit, ControlServer};
 use crate::legacy_connections::LegacyStats;
 
 use std::io;
@@ -75,6 +75,10 @@ impl ControlRuntime {
 
     pub fn configure_limit(&self, limit: u32) {
         self.server.configure(limit);
+    }
+
+    pub fn connection_control(&self) -> ControlLimit {
+        self.server.connection_control()
     }
 
     pub fn request_stop(&self) {
