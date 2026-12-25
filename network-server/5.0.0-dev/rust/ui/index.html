@@ -210,6 +210,49 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  }
 }
 
+
+/* KABOOM 10G5 */
+.sm-grid{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+ gap:12px;
+ margin-bottom:16px;
+}
+.sm-card{
+ background:#100e1d;
+ border:1px solid var(--line);
+ border-radius:10px;
+ padding:16px;
+ min-width:0;
+}
+.sm-value{
+ font-size:clamp(22px,3vw,34px);
+ font-weight:650;
+ font-variant-numeric:tabular-nums;
+ margin:10px 0;
+ overflow-wrap:anywhere;
+}
+.sm-network{color:#62d4ea}
+.sm-disk{color:#79e5a9}
+.sm-prefetch{color:#b88aff}
+.sm-latency{color:#ffd65f}
+.sm-chart{
+ display:block;
+ width:100%;
+ background:#100e1d;
+ border-radius:8px;
+}
+.sm-legend{
+ display:flex;
+ gap:16px;
+ flex-wrap:wrap;
+ margin:12px 0;
+}
+.sm-unavailable{
+ color:var(--muted);
+ font-size:13px;
+}
+
 </style>
 </head>
 <body>
@@ -230,6 +273,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 <nav aria-label="Management">
  <button class="active" data-page="overview">Overview</button>
  <button data-page="ioMonitor">I/O Monitor</button>
+ <button data-page="serverMonitor">Server Monitor</button>
  <button data-page="library">Library</button>
  <button data-page="settings">Settings</button>
  <button data-page="learning">Learning</button>
@@ -406,6 +450,129 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span>Not available in current telemetry</span></div>
   <div class="line"><span>History samples</span>
    <span id="ioSamples">—</span></div>
+ </div>
+</section>
+
+
+<section class="page" id="serverMonitor" hidden>
+ <h2>Server Monitor</h2>
+
+ <p id="smStatus" class="muted" role="status">
+  Waiting for server measurements
+ </p>
+
+ <div class="sm-grid">
+  <div class="sm-card">
+   <small>DATA network throughput</small>
+   <div class="sm-value sm-network" id="smNetwork">—</div>
+   <small>Server payload bytes sent</small>
+  </div>
+  <div class="sm-card">
+   <small>Disk read throughput</small>
+   <div class="sm-value sm-disk" id="smDisk">—</div>
+   <small>Reported server disk reads</small>
+  </div>
+  <div class="sm-card">
+   <small>Prefetch disk throughput</small>
+   <div class="sm-value sm-prefetch" id="smPrefetch">—</div>
+   <small>Reported prefetch disk bytes</small>
+  </div>
+  <div class="sm-card">
+   <small>Average interval read latency</small>
+   <div class="sm-value sm-latency" id="smLatency">—</div>
+   <small>Server request latency</small>
+  </div>
+ </div>
+
+ <div class="panel">
+  <h2>Throughput · Last 60 seconds</h2>
+  <div id="smThroughputGraph"></div>
+  <div class="sm-legend">
+   <span class="sm-network">● DATA network</span>
+   <span class="sm-disk">● Disk</span>
+   <span class="sm-prefetch">● Prefetch</span>
+  </div>
+  <small>
+   Independent reported counters.
+   Disk and prefetch are not added together.
+   DATA throughput is not physical NIC utilization.
+  </small>
+ </div>
+
+ <div class="panel">
+  <h2>Read latency · Last 60 seconds</h2>
+  <div id="smLatencyGraph"></div>
+  <small>
+   Average latency per sampling interval.
+   No requests means no latency sample.
+  </small>
+ </div>
+
+ <div class="sm-grid">
+  <div class="sm-card">
+   <small>Active connections</small>
+   <div class="sm-value" id="smConnections">—</div>
+  </div>
+  <div class="sm-card">
+   <small>Active reads</small>
+   <div class="sm-value" id="smActiveReads">—</div>
+  </div>
+  <div class="sm-card">
+   <small>Cache hit ratio</small>
+   <div class="sm-value" id="smHitRatio">—</div>
+   <small>Cumulative since server startup</small>
+  </div>
+  <div class="sm-card">
+   <small>Read failures</small>
+   <div class="sm-value" id="smFailures">—</div>
+   <small>Cumulative</small>
+  </div>
+ </div>
+
+ <div class="panel">
+  <h2>System RAM</h2>
+  <progress id="smRamBar" max="100" value="0" hidden></progress>
+  <div class="line"><span>Total RAM</span>
+   <span id="smRamTotal">—</span></div>
+  <div class="line"><span>Available RAM</span>
+   <span id="smRamAvailable">—</span></div>
+  <div class="line"><span>Non-available RAM</span>
+   <span id="smRamUsed">—</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>RAM Cache</h2>
+  <progress id="smCacheBar" max="100" value="0" hidden></progress>
+  <div class="line"><span>Cache used</span>
+   <span id="smCacheUsed">—</span></div>
+  <div class="line"><span>Cache budget</span>
+   <span id="smCacheBudget">—</span></div>
+  <div class="line"><span>Budget utilization</span>
+   <span id="smCachePercent">—</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>Host utilization</h2>
+  <div class="line"><span>CPU utilization</span>
+   <span class="sm-unavailable">Not measured</span></div>
+  <div class="line"><span>Physical disk busy</span>
+   <span class="sm-unavailable">Not measured</span></div>
+  <div class="line"><span>Physical NIC utilization</span>
+   <span class="sm-unavailable">Not measured</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>Measurement totals</h2>
+  <div class="line"><span>DATA bytes sent</span>
+   <span id="smNetworkTotal">—</span></div>
+  <div class="line"><span>Disk bytes read</span>
+   <span id="smDiskTotal">—</span></div>
+  <div class="line"><span>History samples</span>
+   <span id="smSamples">—</span></div>
+  <small>
+   Shared monitor history.
+   No additional polling or DATA requests.
+  </small>
  </div>
 </section>
 
@@ -942,6 +1109,7 @@ document.querySelectorAll('nav button').forEach(button => {
    page.hidden = page.id !== button.dataset.page;
   });
   if(button.dataset.page === "ioMonitor") renderIoMonitor();
+  if(button.dataset.page === "serverMonitor") renderServerMonitor();
  });
 });
 
@@ -1462,6 +1630,213 @@ function renderIoMonitor(){
 }
 // END KABOOM 10G4B
 
+// KABOOM 10G5: server monitor presentation.
+const SM_THROUGHPUT=[
+ ['networkBps','#62d4ea',1000000],
+ ['diskBps','#79e5a9',1000000],
+ ['prefetchBps','#b88aff',1000000]
+];
+
+const SM_LATENCY=[
+ ['latencyUs','#ffd65f',1000]
+];
+
+function smValue(sample,key){
+ if(sample?.online!==true)return null;
+
+ const n=sample.server?.[key];
+
+ return valid(n)?n:null;
+}
+
+function smFormat(n,divisor,unit,digits=1){
+ return valid(n)
+  ?(n/divisor).toFixed(digits)+' '+unit
+  :'—';
+}
+
+function smPercent(value,total){
+ return valid(value)&&valid(total)&&total>0
+  ?100*(value/total):null;
+}
+
+function smMemoryUsed(total,available){
+ return valid(total)&&valid(available)&&available<=total
+  ?total-available:null;
+}
+
+function smSegments(history,key,divisor,end,max){
+ const segments=[];
+ let current=[];
+
+ for(const sample of history){
+  const n=smValue(sample,key);
+
+  if(n===null||!valid(sample.time)||
+     sample.time<end-MONITOR_WINDOW_MS||
+     sample.time>end){
+   if(current.length)segments.push(current);
+   current=[];
+   continue;
+  }
+
+  const x=55+460*
+   (1-(end-sample.time)/MONITOR_WINDOW_MS);
+
+  const y=145-125*Math.min(1,n/divisor/max);
+
+  current.push(x.toFixed(2)+','+y.toFixed(2));
+ }
+
+ if(current.length)segments.push(current);
+
+ return segments;
+}
+
+function smGraph(history,series,unit,minimum){
+ const end=history.at(-1)?.time??0;
+
+ let peak=minimum;
+
+ for(const sample of history){
+  for(const [key,,divisor] of series){
+   const n=smValue(sample,key);
+
+   if(n!==null)peak=Math.max(peak,n/divisor);
+  }
+ }
+
+ const step=Math.pow(10,Math.floor(Math.log10(peak)));
+
+ const max=Math.ceil(peak/step)*step;
+
+ let svg='<svg class="sm-chart" viewBox="0 0 530 180" '+
+  'role="img" aria-label="60 second '+unit+' history">';
+
+ svg+='<text x="55" y="12" fill="#99a7b9" font-size="10">'+
+  unit+'</text>';
+
+ for(let i=0;i<=4;i++){
+  const y=20+i*125/4;
+
+  svg+='<line x1="55" y1="'+y+'" x2="515" y2="'+y+
+   '" stroke="#39314f"/>'+
+   '<text x="49" y="'+(y+3)+
+   '" fill="#99a7b9" font-size="9" text-anchor="end">'+
+   Number((max*(1-i/4)).toPrecision(3))+'</text>';
+ }
+
+ for(let i=0;i<=6;i++){
+  const x=55+i*460/6;
+
+  svg+='<line x1="'+x+'" y1="20" x2="'+x+
+   '" y2="145" stroke="#39314f"/>'+
+   '<text x="'+x+'" y="163" text-anchor="middle" '+
+   'fill="#99a7b9" font-size="9">'+
+   (i===6?'Now':(-60+i*10)+'s')+'</text>';
+ }
+
+ for(const [key,color,divisor] of series){
+  for(const segment of smSegments(
+   history,key,divisor,end,max
+  )){
+   if(segment.length===1){
+    const [x,y]=segment[0].split(',');
+
+    svg+='<circle cx="'+x+'" cy="'+y+
+     '" r="2" fill="'+color+'"/>';
+   }else{
+    svg+='<polyline points="'+segment.join(' ')+
+     '" fill="none" stroke="'+color+
+     '" stroke-width="2"/>';
+   }
+  }
+ }
+
+ return svg+'</svg>';
+}
+
+function smProgress(id,percent){
+ const element=$(id);
+
+ element.hidden=!valid(percent);
+
+ element.value=valid(percent)
+  ?Math.min(100,percent):0;
+}
+
+function renderServerMonitor(){
+ if($('serverMonitor').hidden)return;
+
+ const sample=monitorHistory.latest();
+ const history=monitorHistory.history();
+
+ const get=key=>smValue(sample,key);
+
+ show('smStatus',sample?.online===true
+  ?'Live server measurements'
+  :'Server offline / waiting for measurements');
+
+ for(const [id,key] of [
+  ['smNetwork','networkBps'],
+  ['smDisk','diskBps'],
+  ['smPrefetch','prefetchBps']
+ ]){
+  show(id,smFormat(get(key),1000000,'MB/s'));
+ }
+
+ show('smLatency',
+  smFormat(get('latencyUs'),1000,'ms',3));
+
+ show('smConnections',get('connections'));
+ show('smActiveReads',get('activeReads'));
+ show('smFailures',get('failures'));
+
+ const hit=get('cacheHitRatio');
+
+ show('smHitRatio',
+  valid(hit)&&hit<=1
+   ?(hit*100).toFixed(1)+' %':'—');
+
+ const total=get('memoryTotal');
+ const available=get('memoryAvailable');
+ const used=smMemoryUsed(total,available);
+
+ show('smRamTotal',smFormat(total,1073741824,'GiB'));
+ show('smRamAvailable',
+  smFormat(available,1073741824,'GiB'));
+ show('smRamUsed',smFormat(used,1073741824,'GiB'));
+
+ smProgress('smRamBar',smPercent(used,total));
+
+ const cache=get('cacheBytes');
+ const budget=get('cacheBudget');
+ const percent=smPercent(cache,budget);
+
+ show('smCacheUsed',smFormat(cache,1048576,'MiB'));
+ show('smCacheBudget',smFormat(budget,1048576,'MiB'));
+ show('smCachePercent',smFormat(percent,1,'%'));
+
+ smProgress('smCacheBar',percent);
+
+ show('smNetworkTotal',
+  smFormat(get('networkBytes'),1073741824,'GiB'));
+
+ show('smDiskTotal',
+  smFormat(get('diskBytes'),1073741824,'GiB'));
+
+ show('smSamples',
+  history.length+' / '+MONITOR_MAX_SAMPLES);
+
+ $('smThroughputGraph').innerHTML=
+  smGraph(history,SM_THROUGHPUT,'MB/s',10);
+
+ $('smLatencyGraph').innerHTML=
+  smGraph(history,SM_LATENCY,'ms',1);
+}
+// END KABOOM 10G5
+
+
 document.querySelectorAll('[data-io-mode]').forEach(button=>{
  button.addEventListener('click',()=>{
   const mode=Number(button.dataset.ioMode);
@@ -1481,6 +1856,7 @@ document.querySelectorAll('[data-io-mode]').forEach(button=>{
 function render(d){
  monitorHistory.ingest(d,performance.now());
  renderIoMonitor();
+ renderServerMonitor();
  const s = d.stats;
  const c = d.running;
  const t = d.telemetry;
@@ -2006,6 +2382,7 @@ async function poll(){
   previous = null;
   monitorHistory.disconnect(performance.now());
   renderIoMonitor();
+  renderServerMonitor();
   eventOnline = false;
   renderEventLog();
   libraryOnline = false;
