@@ -163,3 +163,13 @@ See the [complete benchmark 0.5 report](docs/BENCHMARK-05.md) for all 120 summar
 ## Project Credits
 
 [Project Credits](CREDITS.md)
+
+## Monkey Network Server – Source code
+
+| Version | Status | Source |
+|---|---|---|
+| 1.3.0-dev | Development | [Source code and documentation](network-server/1.3.0-dev/) |
+| 5.0.0-dev | Experimental development | [Source code and documentation](network-server/5.0.0-dev/) |
+
+Both versions include their source code, tests, documentation and license.
+Network 5 is an experimental development version.

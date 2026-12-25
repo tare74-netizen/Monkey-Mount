@@ -1,0 +1,17 @@
+[Unit]
+Description=Monkey Network Server (BNP2)
+Wants=network-online.target
+After=network-online.target
+# Add RequiresMountsFor= for your game library if needed.
+[Service]
+Type=simple
+# Replace these paths and username before installing.
+User=YOUR_USER
+WorkingDirectory=/opt/monkey-network
+ExecStart=/opt/monkey-network/monkey-network-server --config /opt/monkey-network/monkey-server.json --no-ui
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
