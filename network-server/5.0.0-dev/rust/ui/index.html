@@ -126,6 +126,33 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 .root-row:last-child{border:0}
 .error{color:#ff9292}
 .success{color:var(--green)}
+
+.settings-grid{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+ gap:12px;
+}
+.setting-field{
+ display:flex;flex-direction:column;
+ gap:7px;padding:12px;
+ border:1px solid var(--line);
+ border-radius:7px;
+}
+.setting-field input:not([type=checkbox]),
+.setting-field select,
+.setting-field textarea{
+ width:100%;box-sizing:border-box;
+ background:var(--bg);color:var(--text);
+ border:1px solid var(--line);
+ border-radius:5px;padding:10px;font:inherit;
+}
+.setting-field input[type=checkbox]{
+ width:20px;height:20px;
+ accent-color:var(--accent);
+}
+.setting-field textarea{resize:vertical;min-height:80px}
+.setting-field small{overflow-wrap:anywhere}
+.setting-field.changed{border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -342,12 +369,59 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  </div>
 </section>
 
+
 <section class="page" id="settings" hidden>
- <h2>Settings</h2>
+ <h2>Server Settings</h2>
+
  <div class="panel">
-  <p class="muted">Current running configuration</p>
+  <h2>Runtime settings</h2>
+  <p class="muted">
+   Applied after Save without restarting DATA.
+  </p>
+  <div class="settings-grid" id="liveSettings"></div>
+ </div>
+
+ <div class="panel">
+  <h2>Library settings</h2>
+  <p class="muted">
+   Save first, then use Scan on the Library page.
+  </p>
+  <div class="settings-grid" id="scanSettings"></div>
+ </div>
+
+ <div class="panel">
+  <h2>Network and CONTROL settings</h2>
+  <p class="muted">
+   Listener and learning changes require restart.
+   CONTROL uses port 18775.
+  </p>
+  <div class="settings-grid" id="restartSettings"></div>
+ </div>
+
+ <div class="panel">
+  <div class="toolbar">
+   <button class="action primary" id="saveSettings">
+    Save Settings
+   </button>
+   <button class="action" id="reloadSettings">
+    Reload
+   </button>
+  </div>
+
+  <p id="settingsDirty" class="muted"></p>
+  <p id="settingsPending"></p>
+  <p id="settingsMessage" role="status"></p>
+
+  <small>
+   Saving does not restart the server.
+   Reducing connection limits does not disconnect
+   existing clients.
+  </small>
+ </div>
+
+ <div class="panel">
+  <h2>Current running configuration</h2>
   <pre id="runningConfig">—</pre>
-  <p class="muted">Settings editor pending.</p>
  </div>
 </section>
 
@@ -466,7 +540,16 @@ async function managementApi(path,post=false,body=null){
  const response = await fetch(path,options);
 
  if(!response.ok){
-  throw new Error('HTTP '+response.status);
+  let detail = '';
+
+  try{
+   const error = await response.json();
+   if(typeof error.error === 'string'){
+    detail = ': '+error.error;
+   }
+  }catch(_){}
+
+  throw new Error('HTTP '+response.status+detail);
  }
 
  return response.json();
@@ -818,6 +901,404 @@ function render(d){
   : '—');
 }
 
+
+const settingDefinitions = [
+ ['connections','DATA connections','number',1,32,'live'],
+ ['cache_mib','RAM Cache (MiB)','number',0,65536,'live'],
+ ['prefetch_mib','Prefetch (MiB)','number',0,64,'live'],
+ ['adaptive','Adaptive prefetch','boolean',0,0,'live'],
+ ['memory_guard','Memory Guard','boolean',0,0,'live'],
+ ['reserve_mib','Memory reserve (MiB)','number',128,32768,'live'],
+ ['control_connections','CONTROL connections','number',1,8,'live'],
+
+ ['depth','Scan depth','number',1,10,'scan'],
+
+ ['bind','Bind IPv4','text',0,0,'restart'],
+ ['port','DATA port','number',1,65535,'restart'],
+ ['allowed','Allowed IPv4 addresses','addresses',0,0,'restart'],
+ ['control_enabled','CONTROL enabled','boolean',0,0,'restart'],
+ ['telemetry_queue_capacity','Telemetry queue capacity','number',1,4096,'restart'],
+ ['telemetry_mode','Learning mode','mode',0,0,'restart']
+];
+
+const settingFields = new Map();
+
+let settingsBaseline = null;
+let settingsRunning = null;
+let settingsSaved = null;
+let settingsBusy = false;
+let settingsOnline = false;
+let settingsControlAvailable = false;
+
+const equalSetting = (a,b) =>
+ JSON.stringify(a) === JSON.stringify(b);
+
+function settingText(value){
+ if(Array.isArray(value)) return value.join(', ');
+ if(typeof value === 'boolean') return value ? 'ON' : 'OFF';
+ return String(value ?? '—');
+}
+
+function settingValue(key){
+ const field = settingFields.get(key);
+ const input = field.input;
+
+ switch(field.type){
+  case 'boolean':
+   return input.checked;
+
+  case 'number':
+   return input.value.trim() === ''
+    ? null : Number(input.value);
+
+  case 'addresses':
+   return input.value.split(/[\s,;]+/)
+    .map(value => value.trim()).filter(Boolean);
+
+  default:
+   return input.value.trim();
+ }
+}
+
+function settingsDirty(){
+ return settingsBaseline !== null &&
+  settingDefinitions.some(([key]) =>
+   !equalSetting(settingValue(key),settingsBaseline[key])
+  );
+}
+
+function settingsMessage(message,error=false){
+ show('settingsMessage',message);
+ $('settingsMessage').className =
+  error ? 'error' : 'success';
+}
+
+function updateSettingsButtons(){
+ const ready = settingsOnline &&
+  !settingsBusy && !libraryBusy &&
+  settingsBaseline !== null;
+
+ for(const field of settingFields.values()){
+  field.input.disabled = !ready;
+ }
+
+ $('saveSettings').disabled = !ready || !settingsDirty();
+ $('reloadSettings').disabled = !ready;
+
+ show('settingsDirty',settingsDirty()
+  ? 'Unsaved settings changes'
+  : 'No unsaved settings changes');
+}
+
+function settingActivation(key,group){
+ if(key === 'control_connections' &&
+    !settingsControlAvailable){
+  return 'Restart / CONTROL unavailable';
+ }
+
+ if(group === 'live') return 'Live after Save';
+ if(group === 'scan') return 'Scan after Save';
+
+ return 'Restart required after Save';
+}
+
+function buildSettings(){
+ for(const [key,label,type,min,max,group]
+     of settingDefinitions){
+
+  const wrapper = document.createElement('label');
+  wrapper.className = 'setting-field';
+
+  const title = document.createElement('strong');
+  title.textContent = label;
+
+  let input;
+
+  if(type === 'mode'){
+   input = document.createElement('select');
+
+   for(const [value,name] of [
+    ['off','OFF'],
+    ['learn','LEARN'],
+    ['deep_learn','DEEP LEARN']
+   ]){
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = name;
+    input.append(option);
+   }
+
+  }else if(type === 'addresses'){
+   input = document.createElement('textarea');
+   input.placeholder = 'One IPv4 address per line';
+
+  }else{
+   input = document.createElement('input');
+   input.type = type === 'boolean' ? 'checkbox' : type;
+
+   if(type === 'number'){
+    input.min = String(min);
+    input.max = String(max);
+    input.step = '1';
+   }
+  }
+
+  input.id = 'setting_' + key;
+  input.disabled = true;
+
+  const running = document.createElement('small');
+  running.className = 'muted';
+
+  const activation = document.createElement('small');
+  activation.className = 'muted';
+
+  wrapper.append(title,input,running,activation);
+
+  $(group === 'live' ? 'liveSettings'
+   : group === 'scan' ? 'scanSettings'
+   : 'restartSettings').append(wrapper);
+
+  settingFields.set(key,{
+   input,wrapper,running,activation,type,group
+  });
+
+  input.addEventListener('input',()=>{
+   updateSettingsButtons();
+   renderSettingsStatus();
+  });
+
+  input.addEventListener('change',()=>{
+   updateSettingsButtons();
+   renderSettingsStatus();
+  });
+ }
+}
+
+function acceptSettings(config){
+ settingsBaseline = clone(config);
+
+ for(const [key,field] of settingFields){
+  const value = config[key];
+
+  if(field.type === 'boolean'){
+   field.input.checked = value === true;
+  }else if(field.type === 'addresses'){
+   field.input.value = value.join('\n');
+  }else{
+   field.input.value = String(value);
+  }
+ }
+
+ updateSettingsButtons();
+ renderSettingsStatus();
+}
+
+function renderSettingsStatus(){
+ if(!settingsRunning || !settingsSaved) return;
+
+ const scanPending =
+  !equalSetting(settingsRunning.roots,settingsSaved.roots) ||
+  settingsRunning.depth !== settingsSaved.depth;
+
+ const restartPending = [];
+ const livePending = [];
+
+ for(const [key,field] of settingFields){
+  const active = settingsRunning[key];
+  const saved = settingsSaved[key];
+
+  field.running.textContent =
+   'Running: ' + settingText(active) +
+   ' | Saved: ' + settingText(saved);
+
+  field.activation.textContent =
+   settingActivation(key,field.group);
+
+  const changed = !equalSetting(active,saved) ||
+   (settingsBaseline !== null &&
+    !equalSetting(settingValue(key),settingsBaseline[key]));
+
+  field.wrapper.className = changed
+   ? 'setting-field changed'
+   : 'setting-field';
+
+  if(equalSetting(active,saved)) continue;
+
+  if(field.group === 'restart' ||
+     (key === 'control_connections' &&
+      !settingsControlAvailable)){
+   restartPending.push(key);
+  }else if(field.group === 'live'){
+   livePending.push(key);
+  }
+ }
+
+ const messages = [];
+
+ if(scanPending) messages.push('Library Scan required');
+
+ if(restartPending.length){
+  messages.push(
+   'Restart required: '+restartPending.join(', ')
+  );
+ }
+
+ if(livePending.length){
+  messages.push(
+   'Live settings not yet applied: '+livePending.join(', ')
+  );
+ }
+
+ if(settingsSaved.control_enabled &&
+    !settingsControlAvailable){
+  messages.push('CONTROL listener unavailable');
+ }
+
+ show('settingsPending',messages.length
+  ? messages.join(' | ')
+  : 'Saved settings match running configuration');
+}
+
+function validateSettings(config){
+ for(const [key,label,type,min,max]
+     of settingDefinitions){
+
+  if(type === 'number'){
+   const value = config[key];
+
+   if(!Number.isInteger(value) ||
+      value < min || value > max){
+    throw new Error(
+     label+' must be an integer from '+min+' to '+max
+    );
+   }
+  }
+ }
+
+ if(config.port === 18774){
+  throw new Error('DATA conflicts with Management port 18774');
+ }
+
+ if(config.control_enabled && config.port === 18775){
+  throw new Error('DATA conflicts with CONTROL port 18775');
+ }
+
+ if(!config.bind){
+  throw new Error('Bind IPv4 is required');
+ }
+
+ if(config.allowed.length < 1 ||
+    config.allowed.length > 32){
+  throw new Error('Enter 1–32 allowed IPv4 addresses');
+ }
+
+ if(!['off','learn','deep_learn'].includes(
+  config.telemetry_mode
+ )){
+  throw new Error('Invalid learning mode');
+ }
+
+ // Rust Config::validate remains authoritative
+ // for IPv4 addresses and all configuration rules.
+}
+
+async function settingsAction(action){
+ if(settingsBusy || libraryBusy || !settingsOnline) return;
+
+ settingsBusy = true;
+ updateSettingsButtons();
+
+ // Block other management writes in this dashboard.
+ libraryBusy = true;
+ updateLibraryButtons();
+
+ try{
+  await action();
+ }catch(error){
+  settingsMessage(error.message,true);
+ }finally{
+  settingsBusy = false;
+  libraryBusy = false;
+  updateLibraryButtons();
+  updateSettingsButtons();
+ }
+}
+
+$('saveSettings').addEventListener('click',() =>
+ settingsAction(async()=>{
+  if(!settingsDirty()) return;
+
+  const candidate = await managementApi('/api/settings');
+
+  // Merge edited fields into the latest saved configuration.
+  // Never overwrite roots or unrelated fields.
+  for(const [key] of settingDefinitions){
+   const value = settingValue(key);
+
+   if(equalSetting(value,settingsBaseline[key])) continue;
+
+   if(!equalSetting(candidate[key],settingsBaseline[key])){
+    throw new Error(
+     key+' changed elsewhere. Reload before saving.'
+    );
+   }
+
+   candidate[key] = value;
+  }
+
+  validateSettings(candidate);
+
+  const result = await managementApi(
+   '/api/settings',true,candidate
+  );
+
+  if(!result.saved){
+   throw new Error('Settings were not saved');
+  }
+
+  settingsSaved = clone(candidate);
+  acceptSettings(candidate);
+
+  settingsMessage(
+   'Settings saved. Running values refresh automatically.'
+  );
+ })
+);
+
+$('reloadSettings').addEventListener('click',() =>
+ settingsAction(async()=>{
+  if(settingsDirty() &&
+     !confirm('Discard unsaved settings changes?')){
+   return;
+  }
+
+  const config = await managementApi('/api/settings');
+
+  settingsSaved = clone(config);
+  acceptSettings(config);
+
+  settingsMessage('Saved settings reloaded.');
+ })
+);
+
+function refreshSettings(state){
+ settingsOnline = true;
+ settingsRunning = clone(state.running);
+ settingsSaved = clone(state.settings);
+ settingsControlAvailable = state.control_available === true;
+
+ if(!settingsBusy && !libraryBusy &&
+    (settingsBaseline === null || !settingsDirty())){
+  acceptSettings(state.settings);
+ }
+
+ renderSettingsStatus();
+ updateSettingsButtons();
+}
+
+buildSettings();
+updateSettingsButtons();
+
 async function poll(){
  try{
   const response = await fetch('/api/state',{
@@ -832,6 +1313,7 @@ async function poll(){
   const state = await response.json();
 
   render(state);
+  refreshSettings(state);
 
   try{
    await refreshLibrary(state);
@@ -842,7 +1324,9 @@ async function poll(){
  }catch(error){
   previous = null;
   libraryOnline = false;
+  settingsOnline = false;
   updateLibraryButtons();
+  updateSettingsButtons();
   show('status','Offline / unavailable');
   $('status').classList.remove('online');
   document.querySelectorAll(
