@@ -335,7 +335,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  <button data-page="storageSources">Storage &amp; Sources</button>
  <button data-page="library">Library</button>
  <button data-page="settings">Settings</button>
- <button data-page="learning">Learning</button>
+ <button data-page="learning">Intelligence</button>
  <button data-page="events">Event Log</button>
 </nav>
 
@@ -928,13 +928,101 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 </section>
 
 <section class="page" id="learning" hidden>
- <h2>Learning</h2>
+ <h2>Intelligence</h2>
+
+ <div class="cards">
+  <div class="card">
+   <small>Running learning mode</small>
+   <div class="value" id="learningMode">—</div>
+  </div>
+  <div class="card">
+   <small>Saved learning mode</small>
+   <div class="value" id="intSavedMode">—</div>
+  </div>
+  <div class="card">
+   <small>CONTROL service</small>
+   <div class="value" id="intControl">—</div>
+  </div>
+ </div>
+
  <div class="panel">
-  <div class="line"><span>Running learning mode</span>
-   <span id="learningMode">—</span></div>
+  <h3>Learning Engine</h3>
+  <div class="sm-grid">
+   <div class="sm-card">
+    <h3>OFF</h3>
+    <p class="muted">
+     No learning. Monitoring remains independent.
+    </p>
+   </div>
+   <div class="sm-card">
+    <h3 class="sm-network">LEARN</h3>
+    <p class="muted">
+     Collects block access history.
+    </p>
+   </div>
+   <div class="sm-card">
+    <h3 class="sm-prefetch">DEEP LEARN</h3>
+    <p class="muted">
+     Collects block history and read timing.
+    </p>
+   </div>
+  </div>
+  <div class="line">
+   <span>Learning configuration</span>
+   <span id="intConfigState">—</span>
+  </div>
   <p class="muted">
-   Learning controls and SSD Assist are not yet available.
+   Learning mode is configured in Settings.
+   Changes require a server restart.
   </p>
+ </div>
+
+ <div class="panel">
+  <h3>Learning Telemetry</h3>
+  <div class="line">
+   <span>Telemetry status</span>
+   <span id="intTelemetry">—</span>
+  </div>
+  <div class="line">
+   <span>Received batches</span>
+   <span id="intBatches">—</span>
+  </div>
+  <div class="line">
+   <span>MTL1 batches</span>
+   <span id="intMtl1">—</span>
+  </div>
+  <div class="line">
+   <span>MTL2 batches</span>
+   <span id="intMtl2">—</span>
+  </div>
+  <div class="line">
+   <span>Dropped events</span>
+   <span id="intDropped">—</span>
+  </div>
+  <div class="line">
+   <span>Invalid events</span>
+   <span id="intInvalid">—</span>
+  </div>
+  <div class="line">
+   <span>Counter resets</span>
+   <span id="intResets">—</span>
+  </div>
+ </div>
+
+ <div class="panel">
+  <h3>SSD Assist</h3>
+  <div class="line">
+   <span>CONTROL plan service</span>
+   <span>Not implemented</span>
+  </div>
+  <div class="line">
+   <span>Learned block count</span>
+   <span>Not reported</span>
+  </div>
+  <div class="line">
+   <span>Plan execution</span>
+   <span>Not available</span>
+  </div>
  </div>
 </section>
 
@@ -2238,6 +2326,63 @@ function renderStorageSources(){
 }
 // END KABOOM 10G6
 
+// KABOOM 10H1
+function intelligenceMode(mode){
+ return ({
+  off:'OFF',
+  learn:'LEARN',
+  deep_learn:'DEEP LEARN'
+ })[mode] || '—';
+}
+
+function renderIntelligence(d){
+ const c=d.running || {};
+ const saved=d.settings || {};
+ const t=d.telemetry || {};
+ const available=d.control_available===true;
+
+ show('learningMode',available
+  ? intelligenceMode(c.telemetry_mode)
+  : 'Unavailable');
+
+ show('intSavedMode',
+  intelligenceMode(saved.telemetry_mode));
+
+ show('intControl',available
+  ? 'Online' : 'Unavailable');
+
+ show('intConfigState',
+  typeof c.telemetry_mode!=='string' ||
+  typeof saved.telemetry_mode!=='string'
+   ? 'Unavailable'
+   : c.telemetry_mode===saved.telemetry_mode
+    ? 'No pending mode change'
+    : 'Restart required');
+
+ show('intTelemetry',t.available!==true
+  ? 'Unavailable'
+  : t.batches>0
+   ? 'Receiving telemetry'
+   : 'Waiting for telemetry');
+
+ const counters={
+  intBatches:'batches',
+  intMtl1:'mtl1_batches',
+  intMtl2:'mtl2_batches',
+  intDropped:'dropped_events',
+  intInvalid:'invalid_events',
+  intResets:'counter_resets'
+ };
+
+ for(const [id,key] of Object.entries(counters)){
+  show(id,t.available===true &&
+   Number.isFinite(t[key]) && t[key]>=0
+    ? t[key] : '—');
+ }
+}
+// END KABOOM 10H1
+
+
 
 
 document.querySelectorAll('[data-io-mode]').forEach(button=>{
@@ -2355,9 +2500,7 @@ function render(d){
  show('activeRoots',JSON.stringify(c.roots,null,2));
  show('runningConfig',JSON.stringify(c,null,2));
 
- show('learningMode',d.control_available
-  ? c.telemetry_mode
-  : 'off');
+ renderIntelligence(d);
 
  refreshEvents(s.log);
 }
