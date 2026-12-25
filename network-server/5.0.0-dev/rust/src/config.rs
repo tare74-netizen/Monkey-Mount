@@ -114,6 +114,66 @@ impl Config {
         Ok(c)
     }
 
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+        self.validate()?;
+
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+
+        std::fs::create_dir_all(parent)?;
+
+        for _ in 0..128 {
+            let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+
+            let temp = parent.join(format!(".monkey-config-{}-{}.tmp", std::process::id(), id));
+
+            let mut options = std::fs::OpenOptions::new();
+
+            options.write(true).create_new(true);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+
+            let mut file = match options.open(&temp) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+
+            let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+
+            drop(file);
+
+            let result = written.and_then(|_| crate::platform::replace_file(&temp, path));
+
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+
+            return result;
+        }
+
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Unable to allocate configuration temporary file",
+        ))
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         let bind = self
             .bind
@@ -432,5 +492,142 @@ mod telemetry_mode_tests {
     #[test]
     fn unknown_mode_rejected() {
         assert!(serde_json::from_str::<Config>(r#"{"telemetry_mode":"unknown"}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+
+                let path = std::env::temp_dir().join(format!(
+                    "monkey-config-test-{}-{}",
+                    std::process::id(),
+                    id
+                ));
+
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+
+        fn config(&self) -> PathBuf {
+            self.0.join("monkey-server.json")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn saves_and_loads_configuration() {
+        let t = Fixture::new();
+        let c = Config::default();
+
+        c.save(&t.config()).unwrap();
+
+        assert_eq!(Config::load(&t.config()).unwrap(), c);
+    }
+
+    #[test]
+    fn replaces_existing_configuration() {
+        let t = Fixture::new();
+        let mut c = Config::default();
+
+        c.save(&t.config()).unwrap();
+
+        c.cache_mib = 1024;
+        c.connections = 8;
+        c.control_enabled = true;
+        c.telemetry_mode = TelemetryMode::DeepLearn;
+
+        c.save(&t.config()).unwrap();
+
+        assert_eq!(Config::load(&t.config()).unwrap(), c);
+        assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn invalid_settings_preserve_existing_file() {
+        let t = Fixture::new();
+        let mut c = Config::default();
+
+        c.save(&t.config()).unwrap();
+
+        let original = std::fs::read(t.config()).unwrap();
+
+        c.connections = 33;
+
+        assert!(c.save(&t.config()).is_err());
+        assert_eq!(std::fs::read(t.config()).unwrap(), original);
+    }
+
+    #[test]
+    fn invalid_settings_do_not_create_file() {
+        let t = Fixture::new();
+
+        let c = Config {
+            connections: 0,
+            ..Config::default()
+        };
+
+        assert!(c.save(&t.config()).is_err());
+        assert!(!t.config().exists());
+    }
+
+    #[test]
+    fn creates_missing_parent_directories() {
+        let t = Fixture::new();
+        let path = t.0.join("nested/settings/server.json");
+
+        let c = Config::default();
+
+        c.save(&path).unwrap();
+
+        assert_eq!(Config::load(&path).unwrap(), c);
+    }
+
+    #[test]
+    fn failed_replacement_removes_temporary_file() {
+        let t = Fixture::new();
+
+        std::fs::create_dir(t.config()).unwrap();
+
+        assert!(Config::default().save(&t.config()).is_err());
+        assert!(t.config().is_dir());
+        assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saved_configuration_is_readable_json() {
+        let t = Fixture::new();
+
+        Config::default().save(&t.config()).unwrap();
+
+        let bytes = std::fs::read(t.config()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(value["port"], 18773);
+        assert_eq!(value["control_enabled"], false);
+        assert_eq!(value["telemetry_mode"], "off");
+        assert_eq!(bytes.last(), Some(&b'\n'));
     }
 }
