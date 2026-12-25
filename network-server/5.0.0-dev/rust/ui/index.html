@@ -253,6 +253,64 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  font-size:13px;
 }
 
+
+/* KABOOM 10G6 */
+.ss-grid{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+ gap:14px;
+ margin-bottom:16px;
+}
+.ss-source{
+ background:#100e1d;
+ border:1px solid var(--line);
+ border-radius:10px;
+ padding:16px;
+ min-width:0;
+}
+.ss-source h3{
+ margin:0;
+ font-size:19px;
+}
+.ss-rate{
+ font-size:clamp(24px,3vw,36px);
+ font-weight:650;
+ font-variant-numeric:tabular-nums;
+ margin:14px 0 6px;
+}
+.ss-lan{color:#62d4ea}
+.ss-usb{color:#79e5a9}
+.ss-ssd{color:#b88aff}
+.ss-state{
+ color:var(--muted);
+ font-size:12px;
+ margin-bottom:12px;
+}
+.ss-state.active{
+ color:var(--green);
+}
+.ss-chart{
+ display:block;
+ width:100%;
+ background:#100e1d;
+ border-radius:8px;
+}
+.ss-legend{
+ display:flex;
+ gap:18px;
+ flex-wrap:wrap;
+ margin:12px 0;
+}
+.ss-summary{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+ gap:12px;
+ margin-bottom:16px;
+}
+.ss-summary .card{
+ min-width:0;
+}
+
 </style>
 </head>
 <body>
@@ -274,6 +332,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  <button class="active" data-page="overview">Overview</button>
  <button data-page="ioMonitor">I/O Monitor</button>
  <button data-page="serverMonitor">Server Monitor</button>
+ <button data-page="storageSources">Storage &amp; Sources</button>
  <button data-page="library">Library</button>
  <button data-page="settings">Settings</button>
  <button data-page="learning">Learning</button>
@@ -572,6 +631,167 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   <small>
    Shared monitor history.
    No additional polling or DATA requests.
+  </small>
+ </div>
+</section>
+
+
+<section class="page" id="storageSources" hidden>
+ <h2>Storage &amp; Sources</h2>
+
+ <p class="muted" id="ssStatus" role="status">
+  Waiting for PS5 telemetry
+ </p>
+
+ <div class="ss-summary">
+  <div class="card">
+   <small>Total received throughput</small>
+   <div class="value" id="ssTotal">—</div>
+  </div>
+  <div class="card">
+   <small>Sources reporting positive throughput</small>
+   <div class="value" id="ssActive">—</div>
+  </div>
+  <div class="card">
+   <small>Dropped events</small>
+   <div class="value" id="ssDropped">—</div>
+  </div>
+  <div class="card">
+   <small>Invalid batches</small>
+   <div class="value" id="ssInvalid">—</div>
+  </div>
+ </div>
+
+ <div class="ss-grid">
+
+  <article class="ss-source">
+   <h3 class="ss-lan">LAN</h3>
+   <small>Network source</small>
+
+   <div class="ss-rate ss-lan" id="ss-lan-rate">—</div>
+   <div class="ss-state" id="ss-lan-state">Waiting</div>
+
+   <div class="line"><span>Interval latency</span>
+    <span id="ss-lan-interval">—</span></div>
+
+   <div class="line"><span>Average latency</span>
+    <span id="ss-lan-average">—</span></div>
+
+   <div class="line"><span>Peak latency</span>
+    <span id="ss-lan-peak">—</span></div>
+
+   <div class="line"><span>Total received</span>
+    <span id="ss-lan-bytes">—</span></div>
+
+   <div class="line"><span>Read requests</span>
+    <span id="ss-lan-reads">—</span></div>
+
+   <div class="line"><span>Reported errors</span>
+    <span id="ss-lan-errors">—</span></div>
+  </article>
+
+  <article class="ss-source">
+   <h3 class="ss-usb">USB</h3>
+   <small>Local USB source</small>
+
+   <div class="ss-rate ss-usb" id="ss-usb-rate">—</div>
+   <div class="ss-state" id="ss-usb-state">Waiting</div>
+
+   <div class="line"><span>Interval latency</span>
+    <span id="ss-usb-interval">—</span></div>
+
+   <div class="line"><span>Average latency</span>
+    <span id="ss-usb-average">—</span></div>
+
+   <div class="line"><span>Peak latency</span>
+    <span id="ss-usb-peak">—</span></div>
+
+   <div class="line"><span>Total received</span>
+    <span id="ss-usb-bytes">—</span></div>
+
+   <div class="line"><span>Read requests</span>
+    <span id="ss-usb-reads">—</span></div>
+
+   <div class="line"><span>Reported errors</span>
+    <span id="ss-usb-errors">—</span></div>
+  </article>
+
+  <article class="ss-source">
+   <h3 class="ss-ssd">SSD</h3>
+   <small>Local SSD source</small>
+
+   <div class="ss-rate ss-ssd" id="ss-ssd-rate">—</div>
+   <div class="ss-state" id="ss-ssd-state">Waiting</div>
+
+   <div class="line"><span>Interval latency</span>
+    <span id="ss-ssd-interval">—</span></div>
+
+   <div class="line"><span>Average latency</span>
+    <span id="ss-ssd-average">—</span></div>
+
+   <div class="line"><span>Peak latency</span>
+    <span id="ss-ssd-peak">—</span></div>
+
+   <div class="line"><span>Total received</span>
+    <span id="ss-ssd-bytes">—</span></div>
+
+   <div class="line"><span>Read requests</span>
+    <span id="ss-ssd-reads">—</span></div>
+
+   <div class="line"><span>Reported errors</span>
+    <span id="ss-ssd-errors">—</span></div>
+  </article>
+
+ </div>
+
+ <div class="panel">
+  <h2>Source throughput · Last 60 seconds</h2>
+  <div id="ssThroughputGraph"></div>
+  <div class="ss-legend">
+   <span class="ss-lan">● LAN</span>
+   <span class="ss-usb">● USB</span>
+   <span class="ss-ssd">● SSD</span>
+  </div>
+  <small>
+   PS5 reported received bytes per sampling interval.
+   Missing telemetry is not treated as zero throughput.
+  </small>
+ </div>
+
+ <div class="panel">
+  <h2>Source latency · Last 60 seconds</h2>
+  <div id="ssLatencyGraph"></div>
+  <div class="ss-legend">
+   <span class="ss-lan">● LAN</span>
+   <span class="ss-usb">● USB</span>
+   <span class="ss-ssd">● SSD</span>
+  </div>
+  <small>
+   Average latency of reported reads in each interval.
+   No reads means no latency sample.
+  </small>
+ </div>
+
+ <div class="panel">
+  <h2>Measurement information</h2>
+
+  <div class="line"><span>History samples</span>
+   <span id="ssSamples">—</span></div>
+
+  <div class="line"><span>Physical drive capacity</span>
+   <span>Not reported</span></div>
+
+  <div class="line"><span>Physical drive model</span>
+   <span>Not reported</span></div>
+
+  <div class="line"><span>Physical drive utilization</span>
+   <span>Not reported</span></div>
+
+  <small>
+   Source activity is derived from reported throughput,
+   not physical attachment or device discovery.
+   Cumulative counters may include previous sessions.
+   No additional PS5 polling is performed.
   </small>
  </div>
 </section>
@@ -1110,6 +1330,7 @@ document.querySelectorAll('nav button').forEach(button => {
   });
   if(button.dataset.page === "ioMonitor") renderIoMonitor();
   if(button.dataset.page === "serverMonitor") renderServerMonitor();
+  if(button.dataset.page === "storageSources") renderStorageSources();
  });
 });
 
@@ -1836,6 +2057,188 @@ function renderServerMonitor(){
 }
 // END KABOOM 10G5
 
+// KABOOM 10G6: storage source presentation.
+const SS_KEYS=['lan','usb','ssd'];
+
+const SS_COLORS={
+ lan:'#62d4ea',
+ usb:'#79e5a9',
+ ssd:'#b88aff'
+};
+
+function ssAvailable(sample){
+ return sample?.online===true &&
+  sample.client?.available===true;
+}
+
+function ssFresh(sample){
+ return ssAvailable(sample) &&
+  sample.client?.fresh===true;
+}
+
+function ssValue(sample,key,field){
+ if(!ssAvailable(sample))return null;
+
+ if(
+  (field==='receivedBps'||
+   field==='intervalLatencyUs') &&
+  !ssFresh(sample)
+ ){
+  return null;
+ }
+
+ const value=sample.sources?.[key]?.[field];
+
+ return valid(value)?value:null;
+}
+
+function ssTotal(sample){
+ if(!ssFresh(sample))return null;
+
+ const rates=SS_KEYS.map(
+  key=>ssValue(sample,key,'receivedBps')
+ );
+
+ return rates.every(valid)
+  ?rates.reduce((a,b)=>a+b,0)
+  :null;
+}
+
+function ssActive(sample){
+ if(!ssFresh(sample))return null;
+
+ const rates=SS_KEYS.map(
+  key=>ssValue(sample,key,'receivedBps')
+ );
+
+ if(!rates.some(valid))return null;
+
+ return rates.filter(n=>valid(n)&&n>0).length;
+}
+
+function ssState(sample,key){
+ if(!ssAvailable(sample))return 'Unavailable';
+
+ if(!ssFresh(sample))return 'No new telemetry';
+
+ const rate=ssValue(sample,key,'receivedBps');
+
+ if(rate===null)return 'No interval sample';
+
+ return rate>0
+  ?'Receiving data'
+  :'No bytes reported in interval';
+}
+
+function ssGraph(history,field,divisor,unit,minimum){
+ // Reuse the Server Monitor graph renderer.
+ // The mapped samples are temporary presentation data.
+ // No second persistent history is created.
+ const mapped=history.map(sample=>{
+  const server={};
+
+  for(const key of SS_KEYS){
+   server[key]=ssValue(sample,key,field);
+  }
+
+  return {
+   time:sample.time,
+   online:sample.online,
+   server
+  };
+ });
+
+ const series=SS_KEYS.map(
+  key=>[key,SS_COLORS[key],divisor]
+ );
+
+ return smGraph(mapped,series,unit,minimum);
+}
+
+function renderStorageSources(){
+ if($('storageSources').hidden)return;
+
+ const sample=monitorHistory.latest();
+ const history=monitorHistory.history();
+
+ const available=ssAvailable(sample);
+ const fresh=ssFresh(sample);
+
+ show('ssStatus',!sample?.online
+  ?'Server offline / waiting for measurements'
+  :!available
+   ?'Waiting for PS5 telemetry'
+   :!fresh
+    ?'No new PS5 telemetry in this interval'
+    :'Live PS5 source measurements');
+
+ show('ssTotal',smFormat(ssTotal(sample),1000000,'MB/s'));
+
+ const active=ssActive(sample);
+
+ show('ssActive',active===null
+  ?null:active+' / 3');
+
+ show('ssDropped',available
+  ?sample.client.droppedEvents:null);
+
+ show('ssInvalid',available
+  ?sample.client.invalidBatches:null);
+
+ for(const key of SS_KEYS){
+  const prefix='ss-'+key+'-';
+  const get=field=>ssValue(sample,key,field);
+
+  const rate=get('receivedBps');
+
+  show(prefix+'rate',smFormat(rate,1000000,'MB/s'));
+
+  show(prefix+'state',ssState(sample,key));
+
+  $(prefix+'state').classList.toggle(
+   'active',valid(rate)&&rate>0
+  );
+
+  show(prefix+'interval',
+   smFormat(get('intervalLatencyUs'),1000,'ms',3));
+
+  const reads=get('reads');
+
+  show(prefix+'average',
+   smFormat(
+    valid(reads)&&reads>0
+     ?get('averageLatencyUs'):null,
+    1000,'ms',3
+   ));
+
+  show(prefix+'peak',
+   smFormat(
+    valid(reads)&&reads>0
+     ?get('peakLatencyUs'):null,
+    1000,'ms',3
+   ));
+
+  show(prefix+'bytes',
+   smFormat(get('bytes'),1048576,'MiB'));
+
+  show(prefix+'reads',reads);
+  show(prefix+'errors',get('errors'));
+ }
+
+ show('ssSamples',
+  history.length+' / '+MONITOR_MAX_SAMPLES);
+
+ $('ssThroughputGraph').innerHTML=ssGraph(
+  history,'receivedBps',1000000,'MB/s',10
+ );
+
+ $('ssLatencyGraph').innerHTML=ssGraph(
+  history,'intervalLatencyUs',1000,'ms',1
+ );
+}
+// END KABOOM 10G6
+
+
 
 document.querySelectorAll('[data-io-mode]').forEach(button=>{
  button.addEventListener('click',()=>{
@@ -1857,6 +2260,7 @@ function render(d){
  monitorHistory.ingest(d,performance.now());
  renderIoMonitor();
  renderServerMonitor();
+ renderStorageSources();
  const s = d.stats;
  const c = d.running;
  const t = d.telemetry;
@@ -2383,6 +2787,7 @@ async function poll(){
   monitorHistory.disconnect(performance.now());
   renderIoMonitor();
   renderServerMonitor();
+  renderStorageSources();
   eventOnline = false;
   renderEventLog();
   libraryOnline = false;
