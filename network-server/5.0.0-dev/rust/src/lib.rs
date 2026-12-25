@@ -85,3 +85,5 @@ pub mod management_state;
 pub mod management_http;
 
 pub const RELEASE_VERSION: &str = "v4.4-dev-rc49free";
+
+pub mod management_settings;
