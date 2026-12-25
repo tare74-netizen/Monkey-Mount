@@ -15,3 +15,5 @@ pub mod shared_reads;
 pub mod prefetch;
 
 pub mod prefetch_worker;
+
+pub mod connections;
