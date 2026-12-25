@@ -31,6 +31,8 @@ struct Counters {
     sent_bytes: AtomicU64,
     disk_bytes: AtomicU64,
     disk_reads: AtomicU64,
+    prefetch_disk_bytes: AtomicU64,
+    prefetch_disk_blocks: AtomicU64,
     latency_us: AtomicU64,
     active: AtomicU64,
 }
@@ -108,6 +110,16 @@ impl ReadEngine {
             let mut data = vec![0u8; length];
 
             read_at(file, &mut data, offset)?;
+
+            if speculative {
+                self.counters
+                    .prefetch_disk_bytes
+                    .fetch_add(length as u64, Ordering::Relaxed);
+
+                self.counters
+                    .prefetch_disk_blocks
+                    .fetch_add(1, Ordering::Relaxed);
+            }
 
             self.counters.disk_reads.fetch_add(1, Ordering::Relaxed);
 
@@ -240,6 +252,13 @@ impl ReadEngine {
         Ok(self.cache.contains(&key))
     }
 
+    pub fn prefetch_disk_stats(&self) -> (u64, u64) {
+        (
+            self.counters.prefetch_disk_bytes.load(Ordering::Relaxed),
+            self.counters.prefetch_disk_blocks.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn stats(&self) -> ReadStats {
         let c = &self.counters;
 
@@ -325,6 +344,32 @@ mod tests {
 
     fn engine() -> ReadEngine {
         ReadEngine::new(Arc::new(RamCache::new(16 * BLOCK)))
+    }
+
+    #[test]
+    fn prefetch_disk_accounting() {
+        let t = Fixture::new();
+        let e = engine();
+
+        assert_eq!(e.prefetch_disk_stats(), (0, 0));
+
+        e.read(t.row(), 0, 100).unwrap();
+
+        assert_eq!(e.prefetch_disk_stats(), (0, 0));
+
+        assert!(e.prefetch_block(t.row(), BLOCK).unwrap());
+
+        assert_eq!(e.prefetch_disk_stats(), (BLOCK, 1));
+
+        assert!(!e.prefetch_block(t.row(), BLOCK).unwrap());
+
+        assert_eq!(e.prefetch_disk_stats(), (BLOCK, 1));
+
+        e.read(t.row(), BLOCK, 100).unwrap();
+
+        assert_eq!(e.prefetch_disk_stats(), (BLOCK, 1));
+
+        assert_eq!(e.stats().disk_bytes, 2 * BLOCK);
     }
 
     #[test]

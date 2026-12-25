@@ -85,6 +85,12 @@ pub fn execute(
 
     m.extend(stats.snapshot(engine.stats(), cache, engine.shared_stats()));
 
+    let (prefetch_bytes, prefetch_blocks) = engine.prefetch_disk_stats();
+
+    m.insert("prefetch_disk_bytes".into(), json!(prefetch_bytes));
+
+    m.insert("rust_prefetch_disk_blocks".into(), json!(prefetch_blocks));
+
     let catalogue = dispatcher.snapshot();
 
     m.insert("files".into(), json!(catalogue.file_count()));
@@ -225,6 +231,8 @@ mod tests {
 
         assert_eq!(body["connections"], json!(0));
         assert_eq!(body["clients"], json!({}));
+        assert_eq!(body["prefetch_disk_bytes"], json!(0));
+        assert_eq!(body["rust_prefetch_disk_blocks"], json!(0));
         assert_eq!(body["files"], json!(0));
         assert_eq!(body["games"], json!(0));
         assert_eq!(body["mirror_read_v1"], json!(true));
