@@ -12,6 +12,25 @@ pub struct Root {
     pub alias: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetryMode {
+    #[default]
+    Off,
+    Learn,
+    DeepLearn,
+}
+
+impl TelemetryMode {
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn deep(self) -> bool {
+        self == Self::DeepLearn
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
@@ -29,6 +48,7 @@ pub struct Config {
     pub control_enabled: bool,
     pub control_connections: u32,
     pub telemetry_queue_capacity: usize,
+    pub telemetry_mode: TelemetryMode,
 }
 
 impl Default for Config {
@@ -48,6 +68,7 @@ impl Default for Config {
             control_enabled: false,
             control_connections: crate::connections::DEFAULT_CONTROL_LIMIT,
             telemetry_queue_capacity: crate::telemetry_queue::DEFAULT_QUEUE_CAPACITY,
+            telemetry_mode: TelemetryMode::Off,
         }
     }
 }
@@ -364,5 +385,52 @@ mod control_config_tests {
         c.control_connections = 8;
 
         assert!(c.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod telemetry_mode_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_defaults_off() {
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.telemetry_mode, TelemetryMode::Off);
+    }
+
+    #[test]
+    fn mode_properties() {
+        assert!(!TelemetryMode::Off.enabled());
+        assert!(TelemetryMode::Learn.enabled());
+        assert!(TelemetryMode::DeepLearn.enabled());
+        assert!(!TelemetryMode::Off.deep());
+        assert!(!TelemetryMode::Learn.deep());
+        assert!(TelemetryMode::DeepLearn.deep());
+    }
+
+    #[test]
+    fn all_modes_roundtrip() {
+        for (mode, name) in [
+            (TelemetryMode::Off, "off"),
+            (TelemetryMode::Learn, "learn"),
+            (TelemetryMode::DeepLearn, "deep_learn"),
+        ] {
+            let c = Config {
+                telemetry_mode: mode,
+                ..Config::default()
+            };
+
+            let json = serde_json::to_value(&c).unwrap();
+            assert_eq!(json["telemetry_mode"], name);
+
+            let restored: Config = serde_json::from_value(json).unwrap();
+
+            assert_eq!(restored, c);
+        }
+    }
+
+    #[test]
+    fn unknown_mode_rejected() {
+        assert!(serde_json::from_str::<Config>(r#"{"telemetry_mode":"unknown"}"#).is_err());
     }
 }
