@@ -131,7 +131,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <div class="value" id="hitRate">—</div>
   </div>
   <div class="card">
-   <small>Average read latency</small>
+   <small>Server average read latency</small>
    <div class="value" id="latency">—</div>
   </div>
  </div>
@@ -145,6 +145,18 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="memory">—</span></div>
   <div class="line"><span>Prefetch budget</span>
    <span id="prefetch">—</span></div>
+  <div class="line"><span>Cache entries</span>
+   <span id="cacheEntries">—</span></div>
+  <div class="line"><span>Cache hits</span>
+   <span id="cacheHits">—</span></div>
+  <div class="line"><span>Cache misses</span>
+   <span id="cacheMisses">—</span></div>
+  <div class="line"><span>Cache evictions</span>
+   <span id="cacheEvictions">—</span></div>
+  <div class="line"><span>Shared read joins</span>
+   <span id="sharedJoins">—</span></div>
+  <div class="line"><span>Prefetch disk bytes</span>
+   <span id="prefetchDisk">—</span></div>
  </div>
 
  <div class="panel">
@@ -157,6 +169,20 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="requests">—</span></div>
   <div class="line"><span>Read failures</span>
    <span id="failures">—</span></div>
+  <div class="line"><span>Active reads</span>
+   <span id="activeReads">—</span></div>
+  <div class="line"><span>Disk bytes read</span>
+   <span id="diskBytes">—</span></div>
+  <div class="line"><span>Peak request latency</span>
+   <span id="peakLatency">—</span></div>
+  <div class="line"><span>Successful reads</span>
+   <span id="successfulReads">—</span></div>
+  <div class="line"><span>Uptime</span>
+   <span id="uptime">—</span></div>
+  <div class="line"><span>Library files</span>
+   <span id="fileCount">—</span></div>
+  <div class="line"><span>Library titles</span>
+   <span id="gameCount">—</span></div>
   <div class="line"><span>Last PAK</span>
    <span id="lastPak">—</span></div>
  </div>
@@ -169,6 +195,38 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="batches">—</span></div>
   <div class="line"><span>Reported dropped events</span>
    <span id="dropped">—</span></div>
+  <div class="line"><span>Invalid batches</span>
+   <span id="invalidBatches">—</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>PS5 Reported I/O</h2>
+  <p class="muted" id="telemetryStatus">
+   Waiting for telemetry
+  </p>
+  <div class="cards">
+   <div class="card">
+    <small>LAN</small>
+    <div class="value" id="lanBytes">—</div>
+    <p id="lanLatency">—</p>
+    <small id="lanReads">—</small>
+   </div>
+   <div class="card">
+    <small>USB</small>
+    <div class="value" id="usbBytes">—</div>
+    <p id="usbLatency">—</p>
+    <small id="usbReads">—</small>
+   </div>
+   <div class="card">
+    <small>SSD</small>
+    <div class="value" id="ssdBytes">—</div>
+    <p id="ssdLatency">—</p>
+    <small id="ssdReads">—</small>
+   </div>
+  </div>
+  <small>
+   Cumulative reported data, not instantaneous throughput.
+  </small>
  </div>
 </section>
 
@@ -220,12 +278,48 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 
 const $ = id => document.getElementById(id);
 const show = (id,value) => {
- $(id).textContent = value ?? '—';
+ $(id).textContent =
+  value == null ||
+  (typeof value === 'number' && !Number.isFinite(value))
+   ? '—' : String(value);
 };
 
 const mib = n => Number.isFinite(n)
  ? (n / 1048576).toFixed(1) + ' MiB'
  : '—';
+
+const valid = n => Number.isFinite(n) && n >= 0;
+
+const latencyMs = ns => valid(ns)
+ ? (ns / 1000000).toFixed(3) + ' ms'
+ : '—';
+
+const uptime = seconds => {
+ if(!valid(seconds)) return '—';
+ const n = Math.floor(seconds);
+ return Math.floor(n / 86400) + 'd '
+  + Math.floor(n % 86400 / 3600) + 'h '
+  + Math.floor(n % 3600 / 60) + 'm '
+  + n % 60 + 's';
+};
+
+function renderSource(name, source){
+ const available = source && valid(source.reads)
+  && source.reads > 0;
+
+ show(name+'Bytes',available ? mib(source.bytes) : '—');
+
+ show(name+'Latency',
+  available && valid(source.average_latency_us)
+   ? 'Avg ' + latencyMs(source.average_latency_us * 1000)
+   : 'No latency sample');
+
+ show(name+'Reads',source && valid(source.reads)
+  ? source.reads + ' reads / '
+    + (valid(source.errors) ? source.errors : '—')
+    + ' errors'
+  : 'No telemetry');
+}
 
 let previous = null;
 
@@ -253,7 +347,11 @@ function render(d){
  $('notice').hidden = !d.restart_required;
  show('notice','Saved settings differ from running settings.');
 
- if(previous && s.network_bytes >= previous.bytes
+ if(previous && valid(s.network_bytes)
+    && valid(previous.bytes)
+    && s.network_bytes >= previous.bytes
+    && valid(s.uptime_seconds)
+    && s.uptime_seconds >= previous.uptime
     && now > previous.time){
   const rate = (s.network_bytes - previous.bytes)
     / ((now - previous.time) / 1000);
@@ -263,17 +361,20 @@ function render(d){
   show('speed','—');
  }
 
- previous = {bytes:s.network_bytes,time:now};
+ previous = valid(s.network_bytes) && valid(s.uptime_seconds)
+  ? {bytes:s.network_bytes,time:now,uptime:s.uptime_seconds}
+  : null;
 
  show('connections',s.connections);
 
  const total = s.hits + s.misses;
- show('hitRate',total > 0
+ show('hitRate',valid(s.hits) && valid(s.misses) && total > 0
   ? (100 * s.hits / total).toFixed(1) + ' %'
   : '—');
 
- show('latency',s.requests > 0
-  ? (s.read_ns / s.requests / 1000000).toFixed(3) + ' ms'
+ show('latency',valid(s.requests) && s.requests > 0
+  && valid(s.read_ns)
+  ? latencyMs(s.read_ns / s.requests)
   : '—');
 
  show('cache',mib(s.cache_bytes)+' / '+mib(s.budget_bytes));
@@ -292,6 +393,20 @@ function render(d){
  show('requests',s.requests);
  show('failures',s.failures);
  show('lastPak',s.last_pak || '—');
+ show('activeReads',s.rust_active_reads);
+ show('diskBytes',mib(s.disk_bytes));
+ show('peakLatency',s.requests > 0
+  ? latencyMs(s.max_read_ns) : '—');
+ show('successfulReads',s.successful_reads);
+ show('uptime',uptime(s.uptime_seconds));
+ show('fileCount',s.files);
+ show('gameCount',s.games);
+ show('cacheEntries',s.rust_cache_entries);
+ show('cacheHits',s.hits);
+ show('cacheMisses',s.misses);
+ show('cacheEvictions',s.evictions);
+ show('sharedJoins',s.shared_read_joins);
+ show('prefetchDisk',mib(s.prefetch_disk_bytes));
 
  show('control',d.control_available
   ? 'Available'
@@ -299,6 +414,17 @@ function render(d){
 
  show('batches',t.available ? t.batches : '—');
  show('dropped',t.available ? t.dropped_events : '—');
+ show('invalidBatches',t.available ? t.invalid_batches : '—');
+
+ show('telemetryStatus',!t.available
+  ? 'CONTROL disabled or unavailable'
+  : t.batches > 0
+   ? 'Telemetry received since server startup'
+   : 'Waiting for first telemetry batch');
+
+ for(const name of ['lan','usb','ssd']){
+  renderSource(name,t.available ? t[name] : null);
+ }
 
  show('activeRoots',JSON.stringify(c.roots,null,2));
  show('runningConfig',JSON.stringify(c,null,2));
@@ -330,7 +456,16 @@ async function poll(){
   previous = null;
   show('status','Offline / unavailable');
   $('status').classList.remove('online');
-  show('speed','—');
+  document.querySelectorAll(
+   '#overview .value, #overview .line span:last-child,'
+   + '#lanLatency, #usbLatency, #ssdLatency,'
+   + '#lanReads, #usbReads, #ssdReads'
+  ).forEach(element => {
+   element.textContent = '—';
+  });
+
+  $('cacheBar').value = 0;
+  show('telemetryStatus','Server unavailable');
 
  }finally{
   setTimeout(poll,1000);
