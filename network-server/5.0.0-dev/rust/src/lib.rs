@@ -61,3 +61,5 @@ pub mod client_registry;
 pub mod control_dispatch;
 
 pub mod control_server;
+
+pub mod telemetry_queue;
