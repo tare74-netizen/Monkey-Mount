@@ -436,10 +436,43 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  </div>
 </section>
 
+
 <section class="page" id="events" hidden>
  <h2>Server Event Log</h2>
+
  <div class="panel">
-  <pre id="eventLog">—</pre>
+  <div class="line">
+   <span>Log status</span>
+   <span id="eventStatus">Waiting for server</span>
+  </div>
+
+  <div class="line">
+   <span>Visible / retained events</span>
+   <span id="eventCount">0 / 0</span>
+  </div>
+
+  <label class="field">
+   Search events
+   <input id="eventSearch" type="search"
+    placeholder="Filter by message or timestamp">
+  </label>
+
+  <div class="toolbar">
+   <button class="action" id="eventPause">Pause</button>
+   <button class="action" id="eventCopy">Copy Log</button>
+   <button class="action" id="eventExport">Export TXT</button>
+  </div>
+
+  <p id="eventMessage" role="status"></p>
+
+  <pre id="eventLog">No events received.</pre>
+
+  <small>
+   Newest first. Local timestamps.
+   Server retains up to 128 events in RAM.
+   Pause freezes this view, not server logging.
+   Copy and Export include the filtered view.
+  </small>
  </div>
 </section>
 
@@ -796,6 +829,130 @@ document.querySelectorAll('nav button').forEach(button => {
  });
 });
 
+
+let eventEntries = [];
+let eventPaused = false;
+let eventOnline = false;
+
+function formatEvent(entry){
+ const match = /^\[(\d+)\]\s*(.*)$/.exec(entry);
+
+ if(!match) return entry;
+
+ const date = new Date(Number(match[1])*1000);
+
+ if(!Number.isFinite(date.getTime())) return entry;
+
+ return '['+date.toLocaleString()+'] '+match[2];
+}
+
+function visibleEvents(){
+ const query = $('eventSearch').value.trim().toLowerCase();
+
+ return eventEntries.slice().reverse()
+  .map(raw=>({raw,text:formatEvent(raw)}))
+  .filter(entry=>
+   !query ||
+   entry.raw.toLowerCase().includes(query) ||
+   entry.text.toLowerCase().includes(query))
+  .map(entry=>entry.text);
+}
+
+function renderEventLog(){
+ const visible = visibleEvents();
+
+ show('eventCount',
+  visible.length+' / '+eventEntries.length);
+
+ show('eventStatus',
+  !eventOnline
+   ? 'Offline — last received events'
+   : eventPaused ? 'Paused' : 'Live');
+
+ show('eventPause',eventPaused ? 'Resume' : 'Pause');
+
+ show('eventLog',visible.length
+  ? visible.join('\n')
+  : eventEntries.length
+   ? 'No matching events.'
+   : 'No events received.');
+
+ $('eventCopy').disabled = visible.length === 0;
+ $('eventExport').disabled = visible.length === 0;
+}
+
+function refreshEvents(entries){
+ eventOnline = true;
+
+ if(!eventPaused && Array.isArray(entries)){
+  eventEntries = entries
+   .filter(entry=>typeof entry === 'string')
+   .slice(-128);
+ }
+
+ renderEventLog();
+}
+
+function eventMessage(message,error=false){
+ show('eventMessage',message);
+
+ $('eventMessage').className =
+  error ? 'error' : 'success';
+}
+
+$('eventSearch').addEventListener('input',renderEventLog);
+
+$('eventPause').addEventListener('click',()=>{
+ eventPaused = !eventPaused;
+
+ renderEventLog();
+
+ eventMessage(eventPaused
+  ? 'View paused. Server logging continues.'
+  : 'Live updates resumed.');
+});
+
+$('eventCopy').addEventListener('click',async()=>{
+ const content = visibleEvents().join('\n');
+
+ if(!content) return;
+
+ try{
+  await navigator.clipboard.writeText(content);
+  eventMessage('Visible events copied.');
+ }catch(error){
+  eventMessage(
+   'Clipboard unavailable. Use Export TXT instead.',
+   true
+  );
+ }
+});
+
+$('eventExport').addEventListener('click',()=>{
+ const content = visibleEvents().join('\n');
+
+ if(!content) return;
+
+ const blob = new Blob([content+'\n'],{
+  type:'text/plain;charset=utf-8'
+ });
+
+ const url = URL.createObjectURL(blob);
+ const link = document.createElement('a');
+
+ link.href = url;
+ link.download = 'Monkey-Server-Event-Log.txt';
+
+ try{
+  link.click();
+  eventMessage('Log export requested.');
+ }finally{
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
+});
+
+renderEventLog();
+
 function render(d){
  const s = d.stats;
  const c = d.running;
@@ -895,10 +1052,7 @@ function render(d){
   ? c.telemetry_mode
   : 'off');
 
- show('eventLog',Array.isArray(s.log)
-  ? s.log.map(x=>typeof x==='string'
-    ? x : JSON.stringify(x)).join('\n')
-  : '—');
+ refreshEvents(s.log);
 }
 
 
@@ -1323,6 +1477,8 @@ async function poll(){
 
  }catch(error){
   previous = null;
+  eventOnline = false;
+  renderEventLog();
   libraryOnline = false;
   settingsOnline = false;
   updateLibraryButtons();
