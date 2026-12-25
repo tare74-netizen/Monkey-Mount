@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::config::Config;
+use crate::management_settings::ManagementSettings;
 use crate::management_state::MANAGEMENT_PORT;
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -10,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const MAX_HEADER: usize = 8192;
+const MAX_BODY: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Snapshot = dyn Fn() -> io::Result<Value> + Send + Sync + 'static;
@@ -28,7 +31,11 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) -> io::Result<()> 
     stream.write_all(body)
 }
 
-fn handle(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
+fn handle(
+    stream: &mut TcpStream,
+    snapshot: &Snapshot,
+    settings: Option<&ManagementSettings>,
+) -> io::Result<()> {
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
 
     let deadline = Instant::now() + REQUEST_TIMEOUT;
@@ -69,7 +76,9 @@ fn handle(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
         }
     }
 
-    let text = match std::str::from_utf8(&header) {
+    let header_end = header.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+
+    let text = match std::str::from_utf8(&header[..header_end]) {
         Ok(text) => text,
         Err(_) => {
             return respond(stream, "400 Bad Request", br#"{"error":"invalid request"}"#);
@@ -83,12 +92,224 @@ fn handle(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
         return respond(stream, "400 Bad Request", br#"{"error":"invalid request"}"#);
     }
 
+    let mut headers = std::collections::BTreeMap::new();
+
+    for line in text.lines().skip(1).filter(|l| !l.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return respond(stream, "400 Bad Request", br#"{"error":"invalid header"}"#);
+        };
+
+        if headers
+            .insert(name.to_ascii_lowercase(), value.trim())
+            .is_some()
+        {
+            return respond(
+                stream,
+                "400 Bad Request",
+                br#"{"error":"duplicate header"}"#,
+            );
+        }
+    }
+
+    let port = stream.local_addr()?.port();
+    let local_host = format!("localhost:{port}");
+    let local_ip = format!("127.0.0.1:{port}");
+
+    let host = headers.get("host").copied().unwrap_or("");
+
+    if !matches!(host, "localhost" | "127.0.0.1") && host != local_host && host != local_ip {
+        return respond(stream, "403 Forbidden", br#"{"error":"invalid host"}"#);
+    }
+
+    if let Some(origin) = headers.get("origin") {
+        if *origin != format!("http://{local_host}") && *origin != format!("http://{local_ip}") {
+            return respond(stream, "403 Forbidden", br#"{"error":"invalid origin"}"#);
+        }
+    }
+
+    if headers.contains_key("transfer-encoding") {
+        return respond(
+            stream,
+            "400 Bad Request",
+            br#"{"error":"transfer encoding unsupported"}"#,
+        );
+    }
+
+    if parts[0] == "POST" && parts[1] == "/api/settings" {
+        let Some(settings) = settings else {
+            return respond(
+                stream,
+                "405 Method Not Allowed",
+                br#"{"error":"read only"}"#,
+            );
+        };
+
+        if headers.get("content-type").copied() != Some("application/json") {
+            return respond(
+                stream,
+                "415 Unsupported Media Type",
+                br#"{"error":"JSON required"}"#,
+            );
+        }
+
+        if headers.get("x-monkey-management").copied() != Some("1") {
+            return respond(
+                stream,
+                "403 Forbidden",
+                br#"{"error":"management header required"}"#,
+            );
+        }
+
+        let Some(length) = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+        else {
+            return respond(
+                stream,
+                "411 Length Required",
+                br#"{"error":"content length required"}"#,
+            );
+        };
+
+        if length == 0 || length > MAX_BODY {
+            return respond(
+                stream,
+                "413 Payload Too Large",
+                br#"{"error":"invalid body size"}"#,
+            );
+        }
+
+        let mut body = header[header_end..].to_vec();
+
+        if body.len() > length {
+            return respond(
+                stream,
+                "400 Bad Request",
+                br#"{"error":"unexpected body data"}"#,
+            );
+        }
+
+        while body.len() < length {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+
+            if remaining.is_zero() {
+                return respond(
+                    stream,
+                    "408 Request Timeout",
+                    br#"{"error":"body timeout"}"#,
+                );
+            }
+
+            stream.set_read_timeout(Some(remaining))?;
+
+            let limit = buf.len().min(length - body.len());
+            let n = stream.read(&mut buf[..limit])?;
+
+            if n == 0 {
+                return respond(stream, "400 Bad Request", br#"{"error":"incomplete body"}"#);
+            }
+
+            body.extend_from_slice(&buf[..n]);
+        }
+
+        let value: Value = match serde_json::from_slice(&body) {
+            Ok(value) => value,
+            Err(_) => {
+                return respond(stream, "400 Bad Request", br#"{"error":"invalid JSON"}"#);
+            }
+        };
+
+        // Require a complete configuration, not a partial replacement.
+        let expected = serde_json::to_value(Config::default()).map_err(io::Error::other)?;
+
+        let complete = match (value.as_object(), expected.as_object()) {
+            (Some(actual), Some(expected)) => {
+                actual.len() == expected.len()
+                    && expected.keys().all(|key| actual.contains_key(key))
+            }
+            _ => false,
+        };
+
+        if !complete {
+            return respond(
+                stream,
+                "400 Bad Request",
+                br#"{"error":"complete configuration required"}"#,
+            );
+        }
+
+        let candidate: Config = match serde_json::from_value(value) {
+            Ok(config) => config,
+            Err(_) => {
+                return respond(
+                    stream,
+                    "400 Bad Request",
+                    br#"{"error":"invalid configuration"}"#,
+                );
+            }
+        };
+
+        if candidate.port == MANAGEMENT_PORT {
+            return respond(
+                stream,
+                "400 Bad Request",
+                br#"{"error":"DATA and MANAGEMENT ports conflict"}"#,
+            );
+        }
+
+        if let Err(error) = candidate.validate() {
+            let body = serde_json::to_vec(&serde_json::json!({"error": error.to_string()}))
+                .map_err(io::Error::other)?;
+
+            return respond(stream, "400 Bad Request", &body);
+        }
+
+        return match settings.update(candidate) {
+            Ok(changed) => {
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "saved": true,
+                    "changed": changed
+                }))
+                .map_err(io::Error::other)?;
+
+                respond(stream, "200 OK", &body)
+            }
+            Err(_) => respond(
+                stream,
+                "503 Service Unavailable",
+                br#"{"error":"settings save failed"}"#,
+            ),
+        };
+    }
+
     if parts[0] != "GET" {
         return respond(
             stream,
             "405 Method Not Allowed",
-            br#"{"error":"read only"}"#,
+            br#"{"error":"method not allowed"}"#,
         );
+    }
+
+    if parts[1] == "/api/settings" {
+        return match settings {
+            Some(settings) => match settings.snapshot() {
+                Ok(config) => {
+                    let body = serde_json::to_vec(&config).map_err(io::Error::other)?;
+
+                    respond(stream, "200 OK", &body)
+                }
+                Err(_) => respond(
+                    stream,
+                    "503 Service Unavailable",
+                    br#"{"error":"settings unavailable"}"#,
+                ),
+            },
+            None => respond(
+                stream,
+                "404 Not Found",
+                br#"{"error":"settings unavailable"}"#,
+            ),
+        };
     }
 
     match parts[1] {
@@ -127,6 +348,28 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
+        Self::start_internal(port, snapshot, None)
+    }
+
+    pub fn start_with_settings<F>(
+        port: u16,
+        snapshot: F,
+        settings: Arc<ManagementSettings>,
+    ) -> io::Result<Self>
+    where
+        F: Fn() -> io::Result<Value> + Send + Sync + 'static,
+    {
+        Self::start_internal(port, snapshot, Some(settings))
+    }
+
+    fn start_internal<F>(
+        port: u16,
+        snapshot: F,
+        settings: Option<Arc<ManagementSettings>>,
+    ) -> io::Result<Self>
+    where
+        F: Fn() -> io::Result<Value> + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         listener.set_nonblocking(true)?;
 
@@ -142,7 +385,7 @@ impl ManagementHttp {
                 while !flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = handle(&mut stream, snapshot.as_ref());
+                            let _ = handle(&mut stream, snapshot.as_ref(), settings.as_deref());
                         }
 
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -295,5 +538,249 @@ mod tests {
         let server = server();
 
         assert!(ManagementHttp::start_on(server.local_addr().port(), || Ok(json!({})),).is_err());
+    }
+}
+
+#[cfg(test)]
+mod settings_http_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture {
+        server: ManagementHttp,
+        path: PathBuf,
+        settings: Arc<ManagementSettings>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir()
+                    .join(format!("monkey-http-settings-{}-{id}", std::process::id()));
+
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => break dir,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("{e}"),
+                }
+            };
+
+            let path = dir.join("config.json");
+
+            let settings =
+                Arc::new(ManagementSettings::new(path.clone(), Config::default()).unwrap());
+
+            let pending = Arc::clone(&settings);
+
+            let server = ManagementHttp::start_with_settings(
+                0,
+                move || {
+                    let saved = pending.snapshot()?;
+                    Ok(serde_json::json!({
+                        "restart_required": saved != Config::default(),
+                        "settings": saved
+                    }))
+                },
+                Arc::clone(&settings),
+            )
+            .unwrap();
+
+            Self {
+                server,
+                path,
+                settings,
+            }
+        }
+
+        fn request(&self, bytes: &[u8]) -> String {
+            let mut stream = TcpStream::connect(self.server.local_addr()).unwrap();
+
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+
+            stream.write_all(bytes).unwrap();
+
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+
+            response
+        }
+
+        fn post(&self, body: &[u8], extra: &str) -> String {
+            let mut request = format!(
+                "POST /api/settings HTTP/1.1\r\n\
+                 Host: localhost\r\n\
+                 Content-Type: application/json\r\n\
+                 X-Monkey-Management: 1\r\n\
+                 Content-Length: {}\r\n\
+                 {}\r\n",
+                body.len(),
+                extra
+            )
+            .into_bytes();
+
+            request.extend_from_slice(body);
+
+            self.request(&request)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.server.stop();
+            let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn reads_current_settings() {
+        let f = Fixture::new();
+
+        let response = f.request(b"GET /api/settings HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 200"));
+
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        let config: Config = serde_json::from_str(body).unwrap();
+
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn saves_complete_configuration() {
+        let f = Fixture::new();
+
+        let config = Config {
+            connections: 8,
+            ..Config::default()
+        };
+
+        let body = serde_json::to_vec(&config).unwrap();
+
+        assert!(f.post(&body, "").starts_with("HTTP/1.1 200"));
+
+        assert_eq!(Config::load(&f.path).unwrap(), config);
+        assert_eq!(f.settings.snapshot().unwrap(), config);
+
+        let state = f.request(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+        let value: Value = serde_json::from_str(state.split_once("\r\n\r\n").unwrap().1).unwrap();
+
+        assert_eq!(value["restart_required"], true);
+    }
+
+    #[test]
+    fn rejects_invalid_configuration() {
+        let f = Fixture::new();
+
+        let config = Config {
+            connections: 0,
+            ..Config::default()
+        };
+
+        let body = serde_json::to_vec(&config).unwrap();
+
+        assert!(f.post(&body, "").starts_with("HTTP/1.1 400"));
+        assert!(!f.path.exists());
+    }
+
+    #[test]
+    fn rejects_partial_configuration() {
+        let f = Fixture::new();
+
+        assert!(
+            f.post(br#"{"connections":8}"#, "")
+                .starts_with("HTTP/1.1 400")
+        );
+
+        assert!(!f.path.exists());
+    }
+
+    #[test]
+    fn rejects_foreign_host() {
+        let f = Fixture::new();
+
+        let response = f.request(b"GET /api/state HTTP/1.1\r\nHost: example.com\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn rejects_foreign_origin() {
+        let f = Fixture::new();
+        let body = serde_json::to_vec(&Config::default()).unwrap();
+
+        assert!(
+            f.post(&body, "Origin: https://example.com\r\n")
+                .starts_with("HTTP/1.1 403")
+        );
+
+        assert!(!f.path.exists());
+    }
+
+    #[test]
+    fn rejects_missing_management_header() {
+        let f = Fixture::new();
+
+        let response = f.request(
+            b"POST /api/settings HTTP/1.1\r\n\
+              Host: localhost\r\n\
+              Content-Type: application/json\r\n\
+              Content-Length: 2\r\n\r\n{}",
+        );
+
+        assert!(response.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn rejects_oversized_body() {
+        let f = Fixture::new();
+
+        let response = f.request(
+            b"POST /api/settings HTTP/1.1\r\n\
+              Host: localhost\r\n\
+              Content-Type: application/json\r\n\
+              X-Monkey-Management: 1\r\n\
+              Content-Length: 262145\r\n\r\n",
+        );
+
+        assert!(response.starts_with("HTTP/1.1 413"));
+    }
+
+    #[test]
+    fn rejects_management_port_conflict() {
+        let f = Fixture::new();
+
+        let config = Config {
+            port: MANAGEMENT_PORT,
+            ..Config::default()
+        };
+
+        let body = serde_json::to_vec(&config).unwrap();
+
+        assert!(f.post(&body, "").starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn failed_save_keeps_previous_state() {
+        let f = Fixture::new();
+
+        std::fs::create_dir(&f.path).unwrap();
+
+        let config = Config {
+            connections: 8,
+            ..Config::default()
+        };
+
+        let body = serde_json::to_vec(&config).unwrap();
+
+        assert!(f.post(&body, "").starts_with("HTTP/1.1 503"));
+
+        assert_eq!(f.settings.snapshot().unwrap(), Config::default());
     }
 }

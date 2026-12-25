@@ -14,6 +14,7 @@ use monkey_network_server::telemetry_worker::TelemetryWorker;
 
 use monkey_network_server::RELEASE_VERSION;
 use monkey_network_server::management_http::ManagementHttp;
+use monkey_network_server::management_settings::ManagementSettings;
 use monkey_network_server::management_state;
 use std::io;
 use std::path::PathBuf;
@@ -185,24 +186,33 @@ fn run() -> io::Result<()> {
         None
     } else {
         let d = Arc::clone(&dispatcher);
-        let pending = config.clone();
+        let settings = Arc::new(ManagementSettings::new(
+            config_path.clone(),
+            config.clone(),
+        )?);
+        let pending = Arc::clone(&settings);
         let telemetry = control
             .as_ref()
             .map(|service| Arc::clone(&service.telemetry));
 
-        match ManagementHttp::start(move || {
-            let live = match telemetry.as_ref() {
-                Some(engine) => {
-                    let state = engine
-                        .lock()
-                        .map_err(|_| io::Error::other("Live telemetry state poisoned"))?;
-                    Some(state.stats().clone())
-                }
-                None => None,
-            };
+        match ManagementHttp::start_with_settings(
+            management_state::MANAGEMENT_PORT,
+            move || {
+                let live = match telemetry.as_ref() {
+                    Some(engine) => {
+                        let state = engine
+                            .lock()
+                            .map_err(|_| io::Error::other("Live telemetry state poisoned"))?;
+                        Some(state.stats().clone())
+                    }
+                    None => None,
+                };
 
-            management_state::snapshot(&d, &pending, live.as_ref())
-        }) {
+                let saved = pending.snapshot()?;
+                management_state::snapshot(&d, &saved, live.as_ref())
+            },
+            settings,
+        ) {
             Ok(service) => Some(service),
             Err(error) => {
                 eprintln!("Management unavailable: {error}; DATA continues");
