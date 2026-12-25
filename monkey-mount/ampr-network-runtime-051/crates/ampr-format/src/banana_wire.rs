@@ -44,6 +44,29 @@ pub fn request<T: Transport>(io: &mut T, id: u32, op: u32, path: &[u8],
     Ok(size)
 }
 
+pub const OP_TELEMETRY: u32 = 9;
+
+/// One metadata batch, carried where a path travels. `Ok(false)`: the server
+/// answered but refused it (older server, or learning off).
+pub fn post<T: Transport>(io: &mut T, id: u32, body: &[u8]) -> Result<bool> {
+    if body.is_empty() || body.len() > MAX_PATH {
+        return Err(Error::Invalid);
+    }
+    let mut q = [0u8; 28];
+    q[..4].copy_from_slice(b"BNP2");
+    q[4..8].copy_from_slice(&OP_TELEMETRY.to_be_bytes());
+    q[8..12].copy_from_slice(&id.to_be_bytes());
+    q[20..24].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    io.write_all(&q)?;
+    io.write_all(body)?;
+    let mut r = [0u8; 24];
+    io.read_exact(&mut r)?;
+    if &r[..4] != b"BNP2" || r[8..12] != id.to_be_bytes() || r[20..24] != [0; 4] {
+        return Err(Error::Io);
+    }
+    Ok(r[4..8] == [0; 4])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

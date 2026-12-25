@@ -5,6 +5,8 @@ mod conn;
 mod dual_config;
 mod free_adaptive;
 mod vectored;
+pub(crate) mod telemetry;
+pub(crate) mod usb_gate;
 use vectored::fill_vectored;
 pub(crate) use dual_config::DualConfig;
 pub(crate) use free_adaptive::UsbAdaptive;
@@ -378,4 +380,62 @@ pub(crate) fn shutdown(){
     for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
     for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
     unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}
+}
+
+pub(crate) static TELEMETRY:telemetry::Ring=telemetry::Ring::new();
+
+/// Reader threads. One relaxed load when telemetry is off; never waits.
+pub(crate) fn telemetry_record(volume:u16,offset:u64,bytes:usize,started:u64,source:u8,ok:bool){
+    if !TELEMETRY.enabled.load(Ordering::Relaxed){return}
+    let now=sys::monotonic_ns();
+    let latency_us=u32::try_from(now.saturating_sub(started)/1000).unwrap_or(u32::MAX);
+    TELEMETRY.push(telemetry::Event{end_us:now/1000,offset,length:bytes as u32,latency_us,volume,source,ok});
+}
+
+/// Closes the idle local descriptors so the volume can be handed over.
+pub(crate) fn usb_release(){
+    let _io=USB_IO.lock();
+    for slot in &LOCAL_SLOTS{
+        let _guard=slot.lock.lock();
+        unsafe{&mut *slot.state.get()}.close();
+        slot.key.store(0,Ordering::Relaxed);
+    }
+}
+
+/// The metadata sender thread's body: its own connection, its own buffers.
+/// Returns when `stop` does. `pause_ms` must sleep.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32)){
+    let (Ok(cfg),Some(index))=(config(),super::pack::zstd::zstd_index()) else{return};
+    let root=&cfg.root[..cfg.root_len];
+    let limit=telemetry::batch_limit(root.len());
+    if limit==0{return}
+    let archive=*index.archive_id();
+    let session=sys::monotonic_ns();
+    let mut events=[telemetry::Event::EMPTY;telemetry::BATCH];
+    let mut body=[0u8;telemetry::BODY_MAX];
+    let (mut conn,mut id,mut wait)=(None,0u32,0u32);
+    TELEMETRY.enabled.store(true,Ordering::Release);
+    while !stop(){
+        // Back-off in short steps so shutdown is not held up.
+        if wait>0{pause_ms(100);wait-=1;continue}
+        let mut n=0;
+        while n<limit{match TELEMETRY.pop(){Some(e)=>{events[n]=e;n+=1}None=>break}}
+        if n==0{pause_ms(100);continue}
+        let Some(len)=telemetry::encode(&mut body,&archive,session,TELEMETRY.dropped(),root,&events[..n],&mut |v,out|{
+            ampr_format::zstd::volume_name(u32::from(v),out).ok().map(str::len)
+        }) else{continue};
+        let sent=(||->Result<bool>{
+            if conn.is_none(){conn=Some(Conn::open(cfg.ip,cfg.port,2)?);}
+            let c=conn.as_mut().ok_or(Error::Io)?;
+            c.reset()?;id=id.wrapping_add(1);
+            banana_wire::post(c,id,&body[..len])
+        })();
+        match sent{
+            Ok(true)=>{}
+            Ok(false)=>wait=600,
+            Err(_)=>{conn=None;wait=50;}
+        }
+    }
+    TELEMETRY.enabled.store(false,Ordering::Release);
 }

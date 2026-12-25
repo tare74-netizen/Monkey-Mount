@@ -1202,7 +1202,8 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
     };
 
     let meter = super::super::banana_network::dual_config().meter;
-    let started = if meter { super::super::sys::monotonic_ns() } else { 0 };
+    let observed = super::super::banana_network::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let started = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
     let result = if scratch.is_null() || length == 0 {
         SCE_KERNEL_ERROR_EIO as i64
     } else {
@@ -1215,6 +1216,12 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
 
     if meter {
         super::super::banana_network::sample(started, false, length, result >= 0);
+    }
+    if observed {
+        super::super::banana_network::telemetry_record(
+            pack_id, offset, length, started,
+            super::super::banana_network::telemetry::SOURCE_LAN, result >= 0,
+        );
     }
     unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };
     true
@@ -1283,7 +1290,8 @@ pub(crate) unsafe fn dual_drain_usb(
     }
 
     let meter = net::dual_config().meter;
-    let started = if meter || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
+    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let started = if meter || observed || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
     let usb_ok = usable && net::read_usb_vectored_for_dual(volume, begin, &mut iov[..count]).is_ok();
     if usb_ok {
         if let Some(a) = adaptive {
@@ -1293,11 +1301,17 @@ pub(crate) unsafe fn dual_drain_usb(
         if meter {
             net::sample(started, true, total, true);
         }
+        if observed {
+            // Merged windows share the request's latency.
+            for job in jobs {
+                net::telemetry_record(job.2, job.3, job.4, started, net::telemetry::SOURCE_USB, true);
+            }
+        }
     }
     for &(pipeline_index, owner, pack_id, offset, length, scratch) in jobs {
         let mut result = length as i64;
         if !usb_ok {
-            let fallback = if meter { super::super::sys::monotonic_ns() } else { 0 };
+            let fallback = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
             let ok = !scratch.is_null() && length != 0 && {
                 let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
                 net::read_zstd(pack_id, offset, dst).is_ok()
@@ -1307,6 +1321,9 @@ pub(crate) unsafe fn dual_drain_usb(
             }
             if meter {
                 net::sample(fallback, false, length, ok);
+            }
+            if observed {
+                net::telemetry_record(pack_id, offset, length, fallback, net::telemetry::SOURCE_LAN, ok);
             }
         }
         unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };

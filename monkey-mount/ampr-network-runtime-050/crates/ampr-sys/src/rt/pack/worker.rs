@@ -1196,10 +1196,13 @@ mod tests {
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) mod dual_readers {
     use super::*;
-    use crate::rt::banana_network::{dual_config, dual_report_active, UsbAdaptive};
+    use crate::rt::banana_network::usb_gate::UsbGate;
+    use crate::rt::banana_network::{dual_config, dual_report_active, telemetry_run, usb_release, UsbAdaptive};
     use core::sync::atomic::AtomicPtr;
 
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
+    const TELEMETRY_SLOT: usize = 5;
+    static USB_GATE: UsbGate = UsbGate::new();
     const NONE: u32 = 0;
     const STARTING: u32 = 1;
     const READY: u32 = 2;
@@ -1223,13 +1226,63 @@ pub(crate) mod dual_readers {
         }
     }
 
+    /// `wait_for_work` for the USB reader, which also parks here on request.
+    /// LAN readers go on claiming windows meanwhile.
+    unsafe fn wait_for_usb_work(sp: *mut PackState) -> bool {
+        loop {
+            if USB_GATE.acknowledge() {
+                usb_release();
+            }
+            let mut g = PACK_M.lock();
+            if USB_GATE.running()
+                && unsafe { super::super::schedule::dual_head_locked(sp) }.is_some()
+            {
+                return true;
+            }
+            if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
+                return false;
+            }
+            // Recheck under PACK_M: a pause request broadcasts while holding it.
+            if USB_GATE.running() || USB_GATE.parked() {
+                DUAL_CV.wait(&mut g);
+            }
+        }
+    }
+
+    /// Stops new USB claims. Poll `usb_parked` before using the volume.
+    #[allow(dead_code)] // SSD Map Builder
+    pub(crate) fn pause_usb() {
+        let _g = PACK_M.lock();
+        USB_GATE.request();
+        DUAL_CV.notify_all();
+    }
+
+    #[allow(dead_code)] // SSD Map Builder
+    pub(crate) fn usb_parked() -> bool {
+        USB_GATE.parked()
+    }
+
+    #[allow(dead_code)] // SSD Map Builder
+    pub(crate) fn resume_usb() {
+        let _g = PACK_M.lock();
+        USB_GATE.resume();
+        DUAL_CV.notify_all();
+    }
+
+    unsafe extern "C" fn telemetry(_: *mut c_void) -> *mut c_void {
+        telemetry_run(&|| WORKER_STOP_REQUESTED.load(Ordering::Acquire), &|ms| {
+            unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
+        });
+        core::ptr::null_mut()
+    }
+
     unsafe extern "C" fn usb(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
         // Settings are validated by the parser, so this is always Some.
         let Some(mut adaptive) = UsbAdaptive::new(dual_config().usb) else {
             return core::ptr::null_mut();
         };
-        while unsafe { wait_for_work(sp) } {
+        while unsafe { wait_for_usb_work(sp) } {
             unsafe { super::super::fd_read::dual_drain_usb(sp, 0, Some(&mut adaptive)) };
         }
         core::ptr::null_mut()
@@ -1282,6 +1335,22 @@ pub(crate) mod dual_readers {
         }
         let ready = usb_count != 0 && lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
+        // Optional: without a spare thread the readers simply run unobserved.
+        if ready && config.telemetry && crate::rt::thread_hooks::reserve(false) {
+            let mut thread: *mut c_void = core::ptr::null_mut();
+            let rc = unsafe {
+                crate::rt::thread_hooks::create_counted(
+                    &mut thread,
+                    telemetry,
+                    sp.cast(),
+                    c"ampr_dual_meta".as_ptr(),
+                    worker_stack(),
+                )
+            };
+            if rc == 0 {
+                THREADS[TELEMETRY_SLOT].store(thread, Ordering::Release);
+            }
+        }
         dual_report_active(&config, usb_count, lan_count);
         ready
     }

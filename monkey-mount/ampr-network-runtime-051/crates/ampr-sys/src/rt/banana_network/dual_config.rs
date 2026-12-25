@@ -7,12 +7,14 @@ pub struct DualConfig {
     pub free: bool,
     pub lan_lanes: u32,
     pub meter: bool,
+    /// Send read metadata to the Network Server. Off unless asked for.
+    pub telemetry: bool,
     pub usb: FreeSettings,
 }
 
 impl DualConfig {
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: false, usb: FreeSettings::default() }
     }
 
     /// `key=value` lines. Any unknown key or bad value rejects the whole file.
@@ -33,6 +35,7 @@ impl DualConfig {
                 "free" => c.free = flag()?,
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "meter" => c.meter = flag()?,
+                "telemetry" => c.telemetry = flag()?,
                 "adaptive" => c.usb.adaptive = flag()?,
                 "initial" => c.usb.initial_bytes = u32::try_from(n).ok()?,
                 "min" => c.usb.min_bytes = u32::try_from(n).ok()?,
