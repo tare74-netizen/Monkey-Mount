@@ -37,3 +37,5 @@ pub mod mirror_plan;
 pub mod mirror_dispatch;
 
 pub mod mirror_plan_dispatch;
+
+pub mod package_metadata;
