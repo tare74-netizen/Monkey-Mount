@@ -215,14 +215,20 @@ fn run() -> io::Result<()> {
         match ManagementHttp::start_with_library(
             management_state::MANAGEMENT_PORT,
             move || {
-                let live = match telemetry.as_ref() {
+                let (live, learning) = match telemetry.as_ref() {
                     Some(engine) => {
                         let state = engine
                             .lock()
                             .map_err(|_| io::Error::other("Live telemetry state poisoned"))?;
-                        Some(state.stats().clone())
+                        (
+                            Some(state.stats().clone()),
+                            state.learning_summary(),
+                        )
                     }
-                    None => None,
+                    None => (
+                        None,
+                        serde_json::json!({"available": false}),
+                    ),
                 };
 
                 let saved = pending.snapshot()?;
@@ -231,6 +237,7 @@ fn run() -> io::Result<()> {
                 let mut state =
                     management_state::snapshot_with_running(&d, &running, &saved, live.as_ref())?;
 
+                state["learning"] = learning;
                 state["control_available"] = serde_json::json!(pending.control_available());
 
                 Ok(state)

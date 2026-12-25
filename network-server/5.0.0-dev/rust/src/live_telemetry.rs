@@ -63,6 +63,28 @@ impl LiveTelemetry {
         &self.stats
     }
 
+    // KABOOM 10H2: bounded read-only learning summary.
+    pub fn learning_summary(&self) -> serde_json::Value {
+        let s = self.blocks.stats();
+
+        serde_json::json!({
+            "available": true,
+            "enabled": self.mode.enabled(),
+            "deep": self.mode.deep(),
+            "learned_blocks": self.blocks.len(),
+            "block_bytes": crate::learning_blocks::BLOCK_BYTES,
+            "block_capacity": crate::learning_blocks::DEFAULT_BLOCKS,
+            "batches": s.batches,
+            "successful_events": s.successful_events,
+            "failed_events": s.failed_events,
+            "invalid_events": s.invalid_events,
+            "observed_bytes": s.observed_bytes,
+            "rejected_blocks": s.rejected_blocks,
+            "tracked_sessions": self.sessions.len(),
+            "evicted_sessions": self.sessions.evicted()
+        })
+    }
+
     pub fn learned_blocks(&self) -> usize {
         self.blocks.len()
     }
@@ -216,6 +238,41 @@ mod tests {
         assert_eq!(engine.stats().usb.bytes, 262144);
         assert_eq!(engine.learned_blocks(), 0);
         assert!(engine.last_timing().is_some());
+    }
+
+    #[test]
+    fn learning_summary_reports_real_counters() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Learn);
+
+        let empty = engine.learning_summary();
+        assert_eq!(empty["learned_blocks"], 0);
+        assert_eq!(empty["observed_bytes"], 0);
+
+        engine.observe(&batch(Source::Usb));
+
+        let s = engine.learning_summary();
+        assert_eq!(s["available"], true);
+        assert_eq!(s["enabled"], true);
+        assert_eq!(s["deep"], false);
+        assert_eq!(s["learned_blocks"], 1);
+        assert_eq!(s["successful_events"], 1);
+        assert_eq!(s["observed_bytes"], 262144);
+        assert_eq!(s["tracked_sessions"], 1);
+        assert_eq!(s, engine.learning_summary());
+    }
+
+    #[test]
+    fn learning_summary_off_preserves_monitoring() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        engine.observe(&batch(Source::Lan));
+
+        let s = engine.learning_summary();
+        assert_eq!(s["enabled"], false);
+        assert_eq!(s["learned_blocks"], 0);
+        assert_eq!(s["batches"], 0);
+        assert_eq!(s["tracked_sessions"], 1);
+        assert_eq!(engine.stats().lan.reads, 1);
     }
 
     #[test]

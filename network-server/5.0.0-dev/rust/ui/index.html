@@ -1009,6 +1009,63 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   </div>
  </div>
 
+
+ <div class="panel">
+  <h3>Learning Statistics</h3>
+  <div class="line">
+   <span>Collection status</span>
+   <span id="intLearnStatus">—</span>
+  </div>
+  <div class="line">
+   <span>Learned blocks</span>
+   <span id="intBlocks">—</span>
+  </div>
+  <div class="line">
+   <span>Block capacity</span>
+   <span id="intBlockCapacity">—</span>
+  </div>
+  <div class="line">
+   <span>Block size</span>
+   <span id="intBlockSize">—</span>
+  </div>
+  <div class="line">
+   <span>Learning batches</span>
+   <span id="intLearnBatches">—</span>
+  </div>
+  <div class="line">
+   <span>Successful events</span>
+   <span id="intLearnSuccess">—</span>
+  </div>
+  <div class="line">
+   <span>Failed events</span>
+   <span id="intLearnFailed">—</span>
+  </div>
+  <div class="line">
+   <span>Invalid events</span>
+   <span id="intLearnInvalid">—</span>
+  </div>
+  <div class="line">
+   <span>Observed data</span>
+   <span id="intLearnBytes">—</span>
+  </div>
+  <div class="line">
+   <span>Rejected blocks</span>
+   <span id="intLearnRejected">—</span>
+  </div>
+  <div class="line">
+   <span>Tracked sessions</span>
+   <span id="intLearnSessions">—</span>
+  </div>
+  <div class="line">
+   <span>Evicted sessions</span>
+   <span id="intLearnEvicted">—</span>
+  </div>
+  <p class="muted">
+   In-memory learning statistics since server startup.
+   Session tracking also operates with learning disabled.
+  </p>
+ </div>
+
  <div class="panel">
   <h3>SSD Assist</h3>
   <div class="line">
@@ -1017,7 +1074,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   </div>
   <div class="line">
    <span>Learned block count</span>
-   <span>Not reported</span>
+   <span id="intAssistBlocks">—</span>
   </div>
   <div class="line">
    <span>Plan execution</span>
@@ -2335,7 +2392,56 @@ function intelligenceMode(mode){
  })[mode] || '—';
 }
 
+// KABOOM 10H2: existing learning counters.
+function renderLearningStatistics(d){
+ const l=d.learning || {};
+ const available=l.available===true;
+
+ const fields={
+  intBlocks:'learned_blocks',
+  intBlockCapacity:'block_capacity',
+  intLearnBatches:'batches',
+  intLearnSuccess:'successful_events',
+  intLearnFailed:'failed_events',
+  intLearnInvalid:'invalid_events',
+  intLearnRejected:'rejected_blocks',
+  intLearnSessions:'tracked_sessions',
+  intLearnEvicted:'evicted_sessions',
+  intAssistBlocks:'learned_blocks'
+ };
+
+ function number(key){
+  return available &&
+   Number.isFinite(l[key]) && l[key]>=0
+    ? l[key] : null;
+ }
+
+ for(const [id,key] of Object.entries(fields)){
+  const value=number(key);
+  show(id,value===null ? '—' : value.toLocaleString());
+ }
+
+ const bytes=number('observed_bytes');
+ const size=number('block_bytes');
+
+ show('intLearnBytes',bytes===null
+  ? '—' : (bytes/1048576).toFixed(2)+' MiB');
+
+ show('intBlockSize',size===null
+  ? '—' : (size/1024).toFixed(0)+' KiB');
+
+ show('intLearnStatus',!available
+  ? 'Unavailable'
+  : l.enabled===false
+   ? 'OFF'
+   : l.enabled===true
+    ? l.deep===true ? 'DEEP LEARN' : 'LEARN'
+    : 'Unavailable');
+}
+// END KABOOM 10H2
+
 function renderIntelligence(d){
+ renderLearningStatistics(d);
  const c=d.running || {};
  const saved=d.settings || {};
  const t=d.telemetry || {};
