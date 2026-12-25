@@ -118,3 +118,104 @@ mod tests {
         assert_eq!(m.stats().active, 0);
     }
 }
+
+#[cfg(test)]
+mod runtime_limit_tests {
+    use super::*;
+
+    #[test]
+    fn lowering_limit_preserves_existing_connections() {
+        let connections = LegacyConnections::new(4);
+
+        let a = connections.accept().unwrap();
+        let b = connections.accept().unwrap();
+        let c = connections.accept().unwrap();
+        let d = connections.accept().unwrap();
+
+        connections.configure(2);
+
+        assert_eq!(connections.stats().limit, 2);
+        assert_eq!(connections.stats().active, 4);
+        assert!(connections.accept().is_none());
+
+        drop(a);
+        drop(b);
+
+        assert_eq!(connections.stats().active, 2);
+        assert!(connections.accept().is_none());
+
+        drop(c);
+
+        let e = connections.accept().unwrap();
+
+        assert_eq!(connections.stats().active, 2);
+
+        drop(d);
+        drop(e);
+
+        assert_eq!(connections.stats().active, 0);
+    }
+
+    #[test]
+    fn raising_limit_allows_new_connections() {
+        let connections = LegacyConnections::new(1);
+
+        let a = connections.accept().unwrap();
+
+        assert!(connections.accept().is_none());
+
+        connections.configure(3);
+
+        let b = connections.accept().unwrap();
+        let c = connections.accept().unwrap();
+
+        assert_eq!(connections.stats().active, 3);
+        assert_eq!(connections.stats().limit, 3);
+        assert!(connections.accept().is_none());
+
+        drop(a);
+        drop(b);
+        drop(c);
+
+        assert_eq!(connections.stats().active, 0);
+    }
+
+    #[test]
+    fn management_handle_shares_existing_controller() {
+        let connections = LegacyConnections::new(4);
+        let management = Arc::clone(&connections);
+
+        let permit = connections.accept().unwrap();
+
+        management.configure(8);
+
+        assert_eq!(connections.stats().limit, 8);
+        assert_eq!(management.stats().active, 1);
+
+        drop(permit);
+
+        assert_eq!(management.stats().active, 0);
+    }
+
+    #[test]
+    fn runtime_configuration_preserves_counters() {
+        let connections = LegacyConnections::new(1);
+
+        let permit = connections.accept().unwrap();
+
+        assert!(connections.accept().is_none());
+
+        let before = connections.stats();
+
+        connections.configure(8);
+
+        let after = connections.stats();
+
+        assert_eq!(after.accepted, before.accepted);
+        assert_eq!(after.rejected, before.rejected);
+        assert_eq!(after.active, before.active);
+        assert_eq!(after.limit, 8);
+
+        drop(permit);
+    }
+}

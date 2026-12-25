@@ -55,6 +55,12 @@ impl TcpServer {
         self.connections.stats()
     }
 
+    // Management uses the existing admission controller.
+    // No additional synchronization is added to DATA reads.
+    pub fn connection_control(&self) -> Arc<LegacyConnections> {
+        Arc::clone(&self.connections)
+    }
+
     pub fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stopping)
     }
