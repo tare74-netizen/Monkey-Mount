@@ -89,10 +89,18 @@ impl RuntimeControls {
     }
 
     pub fn snapshot(&self) -> io::Result<Config> {
-        self.effective
+        let mut config = self
+            .effective
             .lock()
-            .map(|config| config.clone())
-            .map_err(|_| io::Error::other("Runtime settings state poisoned"))
+            .map_err(|_| io::Error::other("Runtime settings state poisoned"))?
+            .clone();
+
+        let library = self.dispatcher.data().active_library_config()?;
+
+        config.roots = library.roots;
+        config.depth = library.depth;
+
+        Ok(config)
     }
 
     pub fn control_available(&self) -> bool {
@@ -106,6 +114,11 @@ impl RuntimeControls {
             .effective
             .lock()
             .map_err(|_| io::Error::other("Runtime settings state poisoned"))?;
+
+        let library = self.dispatcher.data().active_library_config()?;
+
+        running.roots = library.roots;
+        running.depth = library.depth;
 
         let plan = RuntimeSettingsPlan::new(&running, pending)?;
 

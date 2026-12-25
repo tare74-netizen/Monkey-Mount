@@ -203,7 +203,15 @@ fn handle(
         }
 
         if parts[1] == "/api/scan" {
-            return match library.start_scan() {
+            let result = match settings {
+                Some(settings) => match settings.snapshot() {
+                    Ok(candidate) => library.start_saved_scan(candidate),
+                    Err(error) => Err(error),
+                },
+                None => library.start_scan(),
+            };
+
+            return match result {
                 Ok(started) => {
                     let body = serde_json::to_vec(&serde_json::json!({
                         "started": started,

@@ -37,6 +37,15 @@ impl LibraryManagement {
     }
 
     pub fn start_scan(&self) -> io::Result<bool> {
+        self.start_scan_internal(None)
+    }
+
+    pub fn start_saved_scan(&self, config: crate::config::Config) -> io::Result<bool> {
+        config.validate()?;
+        self.start_scan_internal(Some(config))
+    }
+
+    fn start_scan_internal(&self, candidate: Option<crate::config::Config>) -> io::Result<bool> {
         let mut worker = self
             .worker
             .lock()
@@ -69,7 +78,12 @@ impl LibraryManagement {
         let result = thread::Builder::new()
             .name("management-library-scan".into())
             .spawn(move || {
-                let result = dispatcher.data().refresh();
+                let result = match candidate {
+                    Some(config) => dispatcher
+                        .data()
+                        .replace_library(config.roots, config.depth),
+                    None => dispatcher.data().refresh().map(|_| ()),
+                };
 
                 let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -485,5 +499,105 @@ mod tests {
         assert_eq!(reply.body, expected);
 
         assert_eq!(fs::read(f.root.join("data.pak")).unwrap(), vec![42; 262144]);
+    }
+
+    #[test]
+    fn saved_scan_activates_selected_root() {
+        let f = Fixture::new();
+        let other = Fixture::new();
+
+        fs::write(other.root.join("selected.pak"), b"new").unwrap();
+
+        let mut candidate = f.dispatcher.data().active_library_config().unwrap();
+
+        candidate.roots = vec![Root {
+            path: other.root.to_string_lossy().into_owned(),
+            alias: String::new(),
+        }];
+
+        assert!(f.library.start_saved_scan(candidate.clone()).unwrap());
+        f.library.wait().unwrap();
+
+        assert_eq!(
+            f.dispatcher.data().active_library_config().unwrap(),
+            candidate
+        );
+
+        assert!(
+            f.dispatcher
+                .data()
+                .snapshot()
+                .lookup("selected.pak")
+                .is_some()
+        );
+
+        assert_eq!(f.library.status().completed, 1);
+    }
+
+    #[test]
+    fn saved_scan_failure_keeps_previous_library() {
+        let f = Fixture::new();
+
+        let original = f.dispatcher.data().active_library_config().unwrap();
+
+        let old = f.dispatcher.data().snapshot();
+        let mut candidate = original.clone();
+
+        candidate.roots = vec![Root {
+            path: f.root.join("missing").to_string_lossy().into_owned(),
+            alias: String::new(),
+        }];
+
+        assert!(f.library.start_saved_scan(candidate).unwrap());
+        f.library.wait().unwrap();
+
+        assert_eq!(f.library.status().failed, 1);
+        assert!(f.library.status().last_error.is_some());
+
+        assert!(Arc::ptr_eq(&old, &f.dispatcher.data().snapshot()));
+
+        assert_eq!(
+            f.dispatcher.data().active_library_config().unwrap(),
+            original
+        );
+
+        f.read();
+    }
+
+    #[test]
+    fn saved_scan_rejects_invalid_configuration() {
+        let f = Fixture::new();
+
+        let mut candidate = f.dispatcher.data().active_library_config().unwrap();
+
+        candidate.depth = 0;
+
+        assert!(f.library.start_saved_scan(candidate).is_err());
+        assert!(!f.library.status().running);
+        assert_eq!(f.library.status().completed, 0);
+
+        f.read();
+    }
+
+    #[test]
+    fn saved_scan_can_remove_all_roots() {
+        let f = Fixture::new();
+
+        let mut candidate = f.dispatcher.data().active_library_config().unwrap();
+
+        candidate.roots.clear();
+
+        assert!(f.library.start_saved_scan(candidate.clone()).unwrap());
+        f.library.wait().unwrap();
+
+        assert_eq!(
+            f.dispatcher.data().active_library_config().unwrap(),
+            candidate
+        );
+
+        assert!(f.dispatcher.data().snapshot().lookup("data.pak").is_none());
+
+        assert!(f.root.join("data.pak").is_file());
+        assert_eq!(f.library.status().completed, 1);
     }
 }

@@ -85,10 +85,7 @@ impl DataDispatcher {
             .map_err(|_| io::Error::other("Catalogue scan lock poisoned"))?;
 
         // Scan outside the catalogue publication lock.
-        let config = self
-            .config
-            .lock()
-            .map_err(|_| io::Error::other("Catalogue configuration poisoned"))?;
+        let config = self.active_library_config()?;
 
         let next = Arc::new(Catalogue::scan(&config)?);
 
