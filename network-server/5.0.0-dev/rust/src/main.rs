@@ -10,6 +10,7 @@ use monkey_network_server::tcp_server::TcpServer;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 fn help() {
     println!("Monkey Network Server {}", env!("CARGO_PKG_VERSION"));
@@ -77,6 +78,13 @@ fn run() -> io::Result<()> {
 
     let server = TcpServer::bind(Arc::clone(&dispatcher))?;
 
+    let stopping = server.stop_flag();
+
+    ctrlc::set_handler(move || {
+        stopping.store(true, Ordering::Release);
+    })
+    .map_err(|error| io::Error::other(format!("Shutdown signal handler: {error}")))?;
+
     let catalogue = dispatcher.data().snapshot();
 
     println!("========================================");
@@ -103,7 +111,19 @@ fn run() -> io::Result<()> {
 
     drop(catalogue);
 
-    server.run()
+    let result = server.run();
+
+    server.stop();
+
+    drop(server);
+    drop(dispatcher);
+    drop(_memory_guard);
+
+    if result.is_ok() {
+        println!("Server stopped.");
+    }
+
+    result
 }
 
 fn main() -> std::process::ExitCode {
