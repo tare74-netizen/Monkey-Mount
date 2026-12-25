@@ -55,6 +55,100 @@ impl RuntimeSettingsPlan {
     }
 }
 
+use crate::control_server::ControlLimit;
+use crate::legacy_connections::LegacyConnections;
+use crate::memory_guard::{GuardSettings, MemoryGuardControl};
+use crate::server_dispatch::ServerDispatcher;
+use std::sync::Arc;
+
+// Management-only access to the existing runtime controls.
+pub struct RuntimeControls {
+    dispatcher: Arc<ServerDispatcher>,
+    data: Arc<LegacyConnections>,
+    control: Option<ControlLimit>,
+    memory: MemoryGuardControl,
+    effective: Mutex<Config>,
+}
+
+impl RuntimeControls {
+    pub fn new(
+        dispatcher: Arc<ServerDispatcher>,
+        data: Arc<LegacyConnections>,
+        control: Option<ControlLimit>,
+        memory: MemoryGuardControl,
+    ) -> Self {
+        let effective = dispatcher.config().clone();
+
+        Self {
+            dispatcher,
+            data,
+            control,
+            memory,
+            effective: Mutex::new(effective),
+        }
+    }
+
+    pub fn snapshot(&self) -> io::Result<Config> {
+        self.effective
+            .lock()
+            .map(|config| config.clone())
+            .map_err(|_| io::Error::other("Runtime settings state poisoned"))
+    }
+
+    pub fn control_available(&self) -> bool {
+        self.control.is_some()
+    }
+
+    pub fn apply(&self, pending: &Config) -> io::Result<Config> {
+        pending.validate()?;
+
+        let mut running = self
+            .effective
+            .lock()
+            .map_err(|_| io::Error::other("Runtime settings state poisoned"))?;
+
+        let plan = RuntimeSettingsPlan::new(&running, pending)?;
+
+        let mut next = plan.effective().clone();
+
+        // Configured CONTROL does not guarantee a live listener.
+        if self.control.is_none() {
+            next.control_connections = running.control_connections;
+        }
+
+        if next.connections != running.connections {
+            self.data.configure(next.connections);
+        }
+
+        if next.control_connections != running.control_connections {
+            if let Some(control) = &self.control {
+                control.configure(next.control_connections);
+            }
+        }
+
+        if next.prefetch_mib != running.prefetch_mib || next.adaptive != running.adaptive {
+            self.dispatcher
+                .prefetch()
+                .configure(next.prefetch_mib, next.adaptive);
+        }
+
+        if next.cache_mib != running.cache_mib
+            || next.memory_guard != running.memory_guard
+            || next.reserve_mib != running.reserve_mib
+        {
+            self.memory.configure(GuardSettings {
+                enabled: next.memory_guard,
+                configured: next.cache_bytes(),
+                reserve: u64::from(next.reserve_mib) * 1048576,
+            });
+        }
+
+        *running = next.clone();
+
+        Ok(next)
+    }
+}
+
 pub struct ManagementSettings {
     path: PathBuf,
     pending: Mutex<Config>,
@@ -433,5 +527,190 @@ mod runtime_plan_tests {
         assert_eq!(plan.effective().telemetry_mode, running.telemetry_mode);
 
         assert!(plan.restart_required());
+    }
+}
+
+#[cfg(test)]
+mod runtime_controls_tests {
+    use super::*;
+    use crate::cache::RamCache;
+    use crate::control_server::ControlServer;
+    use crate::memory_guard::MemoryGuard;
+    use crate::reader::ReadEngine;
+
+    struct Fixture {
+        runtime: RuntimeControls,
+        data: Arc<LegacyConnections>,
+        guard: MemoryGuard,
+        control: Option<ControlServer>,
+    }
+
+    impl Fixture {
+        fn new(enabled: bool, available: bool) -> Self {
+            let config = Config {
+                control_enabled: enabled,
+                memory_guard: false,
+                cache_mib: 32,
+                ..Config::default()
+            };
+
+            let cache = Arc::new(RamCache::new(config.cache_bytes()));
+
+            let guard = MemoryGuard::start(
+                Arc::clone(&cache),
+                GuardSettings {
+                    enabled: config.memory_guard,
+                    configured: config.cache_bytes(),
+                    reserve: u64::from(config.reserve_mib) * 1048576,
+                },
+            )
+            .unwrap();
+
+            let engine = Arc::new(ReadEngine::new(cache));
+
+            let dispatcher = Arc::new(ServerDispatcher::new(config.clone(), engine).unwrap());
+
+            let data = LegacyConnections::new(config.connections);
+
+            let control = if available {
+                Some(ControlServer::bind("127.0.0.1:0", config.control_connections).unwrap())
+            } else {
+                None
+            };
+
+            let runtime = RuntimeControls::new(
+                dispatcher,
+                Arc::clone(&data),
+                control.as_ref().map(ControlServer::connection_control),
+                guard.management_control(),
+            );
+
+            Self {
+                runtime,
+                data,
+                guard,
+                control,
+            }
+        }
+    }
+
+    #[test]
+    fn applies_data_limit_without_losing_permits() {
+        let f = Fixture::new(false, false);
+
+        let permit = f.data.accept().unwrap();
+
+        let mut pending = f.runtime.snapshot().unwrap();
+        pending.connections = 8;
+
+        let applied = f.runtime.apply(&pending).unwrap();
+
+        assert_eq!(applied.connections, 8);
+        assert_eq!(f.data.stats().limit, 8);
+        assert_eq!(f.data.stats().active, 1);
+
+        drop(permit);
+    }
+
+    #[test]
+    fn applies_independent_control_limit() {
+        let f = Fixture::new(true, true);
+
+        let mut pending = f.runtime.snapshot().unwrap();
+        pending.control_connections = 6;
+
+        f.runtime.apply(&pending).unwrap();
+
+        assert!(f.runtime.control_available());
+        assert_eq!(f.control.as_ref().unwrap().stats().limit, 6);
+
+        assert_eq!(f.data.stats().limit, 4);
+    }
+
+    #[test]
+    fn unavailable_control_remains_pending() {
+        let f = Fixture::new(true, false);
+
+        let mut pending = f.runtime.snapshot().unwrap();
+        pending.control_connections = 6;
+
+        let applied = f.runtime.apply(&pending).unwrap();
+
+        assert!(!f.runtime.control_available());
+        assert_eq!(applied.control_connections, 2);
+        assert_ne!(applied, pending);
+    }
+
+    #[test]
+    fn applies_memory_settings_through_existing_guard() {
+        let f = Fixture::new(false, false);
+
+        let mut pending = f.runtime.snapshot().unwrap();
+
+        pending.cache_mib = 64;
+        pending.reserve_mib = 1024;
+        pending.memory_guard = true;
+
+        let applied = f.runtime.apply(&pending).unwrap();
+
+        let settings = f.guard.settings();
+
+        assert_eq!(applied, pending);
+        assert_eq!(settings.configured, 64 * 1048576);
+        assert_eq!(settings.reserve, 1024 * 1048576);
+        assert!(settings.enabled);
+    }
+
+    #[test]
+    fn preserves_restart_only_fields() {
+        let f = Fixture::new(false, false);
+
+        let mut pending = f.runtime.snapshot().unwrap();
+
+        pending.connections = 16;
+        pending.port = 18776;
+        pending.depth = 8;
+
+        let applied = f.runtime.apply(&pending).unwrap();
+
+        assert_eq!(applied.connections, 16);
+        assert_eq!(applied.port, 18773);
+        assert_eq!(applied.depth, 5);
+        assert_ne!(applied, pending);
+    }
+
+    #[test]
+    fn invalid_configuration_does_not_change_runtime() {
+        let f = Fixture::new(false, false);
+
+        let before = f.runtime.snapshot().unwrap();
+        let mut pending = before.clone();
+
+        pending.connections = 0;
+        pending.cache_mib = 64;
+
+        assert!(f.runtime.apply(&pending).is_err());
+
+        assert_eq!(f.runtime.snapshot().unwrap(), before);
+        assert_eq!(f.data.stats().limit, before.connections);
+        assert_eq!(f.guard.settings().configured, before.cache_bytes());
+    }
+
+    #[test]
+    fn repeated_application_preserves_effective_settings() {
+        let f = Fixture::new(true, true);
+
+        let mut pending = f.runtime.snapshot().unwrap();
+
+        pending.connections = 12;
+        pending.control_connections = 4;
+        pending.prefetch_mib = 16;
+        pending.adaptive = false;
+
+        assert_eq!(f.runtime.apply(&pending).unwrap(), pending);
+
+        assert_eq!(f.runtime.apply(&pending).unwrap(), pending);
+
+        assert_eq!(f.runtime.snapshot().unwrap(), pending);
     }
 }
