@@ -77,3 +77,5 @@ pub mod learning_session;
 pub mod learning_blocks;
 
 pub mod learning_timing;
+
+pub mod live_telemetry;

@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::config::TelemetryMode;
+use crate::learning_blocks::BlockLearning;
+use crate::learning_session::{SessionKey, SessionTracker, SessionUpdate};
+use crate::learning_timing::{TimingEngine, TimingStats};
+use crate::telemetry_decode::{self, Batch, Source};
+use std::io;
+
+#[derive(Debug, Clone, Default)]
+pub struct SourceStats {
+    pub reads: u64,
+    pub bytes: u64,
+    pub errors: u64,
+    pub latency_sum_us: u64,
+    pub latency_peak_us: u64,
+}
+
+impl SourceStats {
+    pub fn average_latency_us(&self) -> Option<u64> {
+        self.latency_sum_us.checked_div(self.reads)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveStats {
+    pub batches: u64,
+    pub invalid_batches: u64,
+    pub invalid_events: u64,
+    pub mtl1_batches: u64,
+    pub mtl2_batches: u64,
+    pub dropped_events: u64,
+    pub counter_resets: u64,
+    pub lan: SourceStats,
+    pub usb: SourceStats,
+    pub ssd: SourceStats,
+}
+
+pub struct LiveTelemetry {
+    mode: TelemetryMode,
+    stats: LiveStats,
+    sessions: SessionTracker,
+    blocks: BlockLearning,
+    timing: TimingEngine,
+    last_session: Option<SessionKey>,
+    last_update: Option<SessionUpdate>,
+}
+
+impl LiveTelemetry {
+    pub fn new(mode: TelemetryMode) -> Self {
+        Self {
+            mode,
+            stats: LiveStats::default(),
+            sessions: SessionTracker::default(),
+            blocks: BlockLearning::default(),
+            timing: TimingEngine::default(),
+            last_session: None,
+            last_update: None,
+        }
+    }
+
+    pub fn stats(&self) -> &LiveStats {
+        &self.stats
+    }
+
+    pub fn learned_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn last_update(&self) -> Option<&SessionUpdate> {
+        self.last_update.as_ref()
+    }
+
+    pub fn last_timing(&self) -> Option<TimingStats> {
+        self.timing.snapshot(self.last_session.as_ref()?)
+    }
+
+    pub fn process(&mut self, payload: &[u8]) -> io::Result<()> {
+        let batch = match telemetry_decode::decode(payload) {
+            Ok(batch) => batch,
+            Err(error) => {
+                self.stats.invalid_batches = self.stats.invalid_batches.saturating_add(1);
+
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Telemetry decode: {error:?}"),
+                ));
+            }
+        };
+
+        self.observe(&batch);
+
+        Ok(())
+    }
+
+    fn observe(&mut self, batch: &Batch) {
+        self.stats.batches = self.stats.batches.saturating_add(1);
+
+        if batch.meter.is_some() {
+            self.stats.mtl2_batches = self.stats.mtl2_batches.saturating_add(1);
+        } else {
+            self.stats.mtl1_batches = self.stats.mtl1_batches.saturating_add(1);
+        }
+
+        let update = self.sessions.observe(batch);
+
+        self.stats.dropped_events = self
+            .stats
+            .dropped_events
+            .saturating_add(update.dropped_delta);
+
+        if update.counter_reset {
+            self.stats.counter_resets = self.stats.counter_resets.saturating_add(1);
+        }
+
+        self.last_update = Some(update);
+
+        for event in &batch.events {
+            if event.length == 0
+                || event.offset.checked_add(u64::from(event.length)).is_none()
+                || !batch.volumes.contains_key(&event.volume)
+            {
+                self.stats.invalid_events = self.stats.invalid_events.saturating_add(1);
+                continue;
+            }
+
+            let row = match event.source {
+                Source::Lan => &mut self.stats.lan,
+                Source::Usb => &mut self.stats.usb,
+                Source::Ssd => &mut self.stats.ssd,
+            };
+
+            if !event.ok {
+                row.errors = row.errors.saturating_add(1);
+                continue;
+            }
+
+            row.reads = row.reads.saturating_add(1);
+
+            row.bytes = row.bytes.saturating_add(u64::from(event.length));
+
+            row.latency_sum_us = row
+                .latency_sum_us
+                .saturating_add(u64::from(event.latency_us));
+
+            row.latency_peak_us = row.latency_peak_us.max(u64::from(event.latency_us));
+        }
+
+        self.blocks.observe(self.mode, batch);
+
+        // Live timing is independent of persistent learning.
+        self.last_session = self.timing.observe(TelemetryMode::DeepLearn, batch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry_decode::Event;
+    use std::collections::BTreeMap;
+
+    fn batch(source: Source) -> Batch {
+        Batch {
+            archive: [42; 16],
+            session: 1,
+            dropped: 0,
+            root: b"fixture".to_vec(),
+            volumes: BTreeMap::from([(1, b"data.pak".to_vec())]),
+            events: vec![Event {
+                end_us: 1000,
+                offset: 0,
+                length: 262144,
+                latency_us: 200,
+                volume: 1,
+                source,
+                ok: true,
+            }],
+            meter: None,
+        }
+    }
+
+    fn wire_batch() -> Vec<u8> {
+        let mut out = Vec::new();
+
+        out.extend_from_slice(b"MTL1");
+        out.extend_from_slice(&[42; 16]);
+        out.extend_from_slice(&1u64.to_be_bytes());
+        out.extend_from_slice(&0u64.to_be_bytes());
+        out.extend_from_slice(&4u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(b"root");
+
+        out.push(1);
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.push(8);
+        out.extend_from_slice(b"data.pak");
+
+        out.extend_from_slice(&1000u64.to_be_bytes());
+        out.extend_from_slice(&0u64.to_be_bytes());
+        out.extend_from_slice(&262144u32.to_be_bytes());
+        out.extend_from_slice(&200u32.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.push(2);
+        out.push(1);
+
+        out
+    }
+
+    #[test]
+    fn monitor_works_with_learning_off() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        engine.observe(&batch(Source::Usb));
+
+        assert_eq!(engine.stats().usb.reads, 1);
+        assert_eq!(engine.stats().usb.bytes, 262144);
+        assert_eq!(engine.learned_blocks(), 0);
+        assert!(engine.last_timing().is_some());
+    }
+
+    #[test]
+    fn learn_collects_blocks() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Learn);
+
+        engine.observe(&batch(Source::Usb));
+
+        assert_eq!(engine.learned_blocks(), 1);
+    }
+
+    #[test]
+    fn all_sources_are_independent() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        for source in [Source::Lan, Source::Usb, Source::Ssd] {
+            engine.observe(&batch(source));
+        }
+
+        assert_eq!(engine.stats().lan.reads, 1);
+        assert_eq!(engine.stats().usb.reads, 1);
+        assert_eq!(engine.stats().ssd.reads, 1);
+    }
+
+    #[test]
+    fn failed_reads_are_separate() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        let mut b = batch(Source::Usb);
+        b.events[0].ok = false;
+
+        engine.observe(&b);
+
+        assert_eq!(engine.stats().usb.errors, 1);
+        assert_eq!(engine.stats().usb.reads, 0);
+        assert_eq!(engine.stats().usb.bytes, 0);
+    }
+
+    #[test]
+    fn latency_is_calculated_on_server() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        let mut b = batch(Source::Usb);
+
+        engine.observe(&b);
+
+        b.events[0].latency_us = 400;
+        engine.observe(&b);
+
+        assert_eq!(engine.stats().usb.average_latency_us(), Some(300));
+
+        assert_eq!(engine.stats().usb.latency_peak_us, 400);
+    }
+
+    #[test]
+    fn continuous_timing_crosses_batches() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        engine.observe(&batch(Source::Lan));
+        engine.observe(&batch(Source::Usb));
+
+        let timing = engine.last_timing().unwrap();
+
+        assert_eq!(timing.lan_usb_overlap_us, 200);
+        assert_eq!(timing.peak_parallel, 2);
+    }
+
+    #[test]
+    fn malformed_payload_is_rejected() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        assert!(engine.process(b"invalid").is_err());
+        assert_eq!(engine.stats().invalid_batches, 1);
+        assert_eq!(engine.stats().batches, 0);
+    }
+
+    #[test]
+    fn real_wire_format_reaches_monitor() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Learn);
+
+        engine.process(&wire_batch()).unwrap();
+
+        assert_eq!(engine.stats().mtl1_batches, 1);
+        assert_eq!(engine.stats().usb.bytes, 262144);
+        assert_eq!(engine.learned_blocks(), 1);
+    }
+
+    #[test]
+    fn dropped_counters_use_session_delta() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        let mut b = batch(Source::Usb);
+
+        b.dropped = 100;
+        engine.observe(&b);
+
+        b.dropped = 105;
+        engine.observe(&b);
+
+        assert_eq!(engine.stats().dropped_events, 5);
+    }
+
+    #[test]
+    fn invalid_event_is_not_counted_as_read() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        let mut b = batch(Source::Usb);
+        b.events[0].length = 0;
+
+        engine.observe(&b);
+
+        assert_eq!(engine.stats().invalid_events, 1);
+        assert_eq!(engine.stats().usb.reads, 0);
+    }
+}
