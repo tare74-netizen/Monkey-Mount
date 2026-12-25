@@ -15,6 +15,11 @@ pub const OP_CATALOG: u32 = 1;
 pub const OP_STAT: u32 = 2;
 pub const OP_READ: u32 = 3;
 pub const OP_STATS: u32 = 4;
+pub const OP_MIRROR_READ: u32 = 5;
+pub const OP_MIRROR_PLAN: u32 = 6;
+pub const MIRROR_HINT_BIT: u64 = 1 << 63;
+pub const MAX_MIRROR_PLAN: usize = 64;
+
 pub const OP_PACKAGES: u32 = 7;
 pub const OP_PACKAGE_READ: u32 = 8;
 pub const OP_TELEMETRY: u32 = 9;
@@ -167,5 +172,31 @@ mod tests {
         assert_eq!(&b[12..20], &123u64.to_be_bytes());
         assert_eq!(&b[20..24], &3u32.to_be_bytes());
         assert_eq!(&b[24..], b"abc");
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[test]
+    fn mirror_wire_values() {
+        assert_eq!(OP_MIRROR_READ, 5);
+        assert_eq!(OP_MIRROR_PLAN, 6);
+        assert_eq!(MIRROR_HINT_BIT, 0x8000000000000000);
+        assert_eq!(MAX_MIRROR_PLAN, 64);
+    }
+
+    #[test]
+    fn mirror_response_preserves_size() {
+        let size = 123456789u64;
+        let mut response = Vec::new();
+
+        write_response(&mut response, STATUS_OK, 1, size | MIRROR_HINT_BIT, b"test").unwrap();
+
+        let value = u64::from_be_bytes(response[12..20].try_into().unwrap());
+
+        assert_eq!(value & !MIRROR_HINT_BIT, size);
+        assert_ne!(value & MIRROR_HINT_BIT, 0);
     }
 }
