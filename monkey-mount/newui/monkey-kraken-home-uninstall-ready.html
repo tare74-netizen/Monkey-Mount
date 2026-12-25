@@ -607,26 +607,14 @@ function rc3PaintHome(group){
 }
 
 function rc3NetworkCurrent(e){return e.kind==='network'&&!e.installedOnly&&bnCatalogKnown&&rc3CatalogScope===rc3Scope(rc3Config)&&e.host===rc3Config?.host&&Number(e.port)===Number(rc3Config?.port);}
-const splitChoices=new Map();
-function splitKey(e){return JSON.stringify([e.tid,e.host,Number(e.port),e.path]);}
-function rc3ReadMode(e){
- if(e.kind!=='network')return 'single';
- const active=rc3Home.get(e.tid);
- return splitChoices.get(splitKey(e))??(rc3IsActive(e,active)&&active.network?.read_mode==='split'?'split':'single');
-}
+// Network reads are automatic: the Manager picks Dual FREE or Single at Mount.
+function rc3ReadMode(e){return e.kind==='network'?'auto':'single';}
 function splitPicker(e,actions){
  if(e.kind!=='network'||e.game?.format!=='zstd'||e.installedOnly)return;
- const label=node('label','detail-muted'),toggle=node('input'),note=node('p','detail-muted');
- toggle.type='checkbox';toggle.checked=rc3ReadMode(e)==='split';
- toggle.setAttribute('role','switch');
- toggle.setAttribute('aria-label','Dual LAN and USB');
- const title=node('strong');
- function draw(){
-  title.textContent=toggle.checked?' Dual ON · LAN + USB':' Dual OFF · Single LAN';
-  note.textContent=toggle.checked?'Mount to apply. Requires a scanned matching USB copy. Up to 4 LAN connections and 1 USB read.':'Mount to apply. Reads use LAN only.';
- }
- toggle.onchange=()=>{splitChoices.set(splitKey(e),toggle.checked?'split':'single');draw();};
- label.append(toggle,title);actions.append(label,note);draw();
+ const active=rc3Home.get(e.tid),mode=rc3IsActive(e,active)?active.network?.read_mode:null;
+ const title=node('strong',null,mode==='split'?'Dual FREE \u00b7 LAN + USB':mode==='single'?'Single \u00b7 LAN':'Automatic reads');
+ const note=node('p','detail-muted',mode?'Chosen at Mount. Mount again after connecting or removing a USB copy.':'Mount uses Dual FREE when a scanned matching USB copy is found, otherwise LAN only.');
+ actions.append(title,note);
 }
 let rc3Operation=false;
 async function rc3Mount(e,fromRadio=false){

@@ -87,10 +87,12 @@ pub(crate) fn check_split(state:&State,staged:&Value,tid:&str)->io::Result<()> {
     network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).map(|_|())
 }
 
-pub(crate) fn read_mode(request:&Value)->io::Result<bool>{
+/// `None` is automatic. An explicit "single" or "split" is still honoured.
+pub(crate) fn read_mode(request:&Value)->io::Result<Option<bool>>{
     match request.get("read_mode").filter(|x|!x.is_null()).map(Value::as_str) {
-        None|Some(Some("single"))=>Ok(false),
-        Some(Some("split"))=>Ok(true),
+        None|Some(Some("auto"))=>Ok(None),
+        Some(Some("single"))=>Ok(Some(false)),
+        Some(Some("split"))=>Ok(Some(true)),
         _=>Err(error("Choose Single LAN or Dual")),
     }
 }
@@ -224,7 +226,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     if state.mutation_hold(){return Err(error("close active game first"))}
     network::progress_phase("ownership_check","",0,0);
     let request:Value=serde_json::from_slice(body).map_err(io::Error::other)?;
-    let split=read_mode(&request)?;
+    let requested=read_mode(&request)?;
     let source=network::string(&request,"path")?;let settings=network::load()?;
     let (expected_tid,_,_)=network::inspect_game(&settings,source)?;
     guard_source(state,&expected_tid,&settings,source)?;
@@ -245,6 +247,13 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
         // foreign pending registration even if the source is on an absent USB.
         if state.titles.lock().unwrap().contains(tid)||crate::web::network_home_present(tid)?{return Err(error("title already has a local/foreign Home installation; uninstall it explicitly first"))}
     }
+    if state.mutation_hold(){return Err(error("game started during preparation"))}
+    // Automatic: two compatible sources mean Dual FREE, one means Single. The
+    // check is the same one Dual itself requires, done once at Mount.
+    let split=match requested{
+        Some(split)=>split,
+        None=>network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).is_ok(),
+    };
     if state.mutation_hold(){return Err(error("game started during preparation"))}
     network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,split,&app0,&cfg,tid)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;

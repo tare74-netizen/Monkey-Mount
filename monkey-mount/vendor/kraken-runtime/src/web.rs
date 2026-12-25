@@ -1623,7 +1623,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
             let (code,data)=crate::network::handle("POST","/api/banana-network/stage",req.as_bytes(),||state.mutation_hold());
             if code!=200{return Err(Error::other(format!("Target preparation failed; old Home unchanged: {data}")))}
             let staged:Value=serde_json::from_str(&data).map_err(Error::other)?;
-            if crate::network_launch::read_mode(&v)? {
+            if crate::network_launch::read_mode(&v)?==Some(true) {
                 crate::network_launch::check_split(state,&staged,tid)?;
             }
             if staged["archive"]["verified"]!=true{return Err(Error::other("Only verified ZSTD network sources can be switched"))}
