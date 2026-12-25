@@ -9,3 +9,5 @@ pub mod catalogue;
 pub mod cache;
 
 pub mod reader;
+
+pub mod shared_reads;
