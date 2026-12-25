@@ -22,6 +22,26 @@ struct State {
     stopping: bool,
 }
 
+// Management shares the existing guard state without owning its worker.
+#[derive(Clone)]
+pub struct MemoryGuardControl {
+    state: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl MemoryGuardControl {
+    pub fn configure(&self, settings: GuardSettings) {
+        let (lock, wake) = &*self.state;
+
+        lock.lock().unwrap().settings = settings;
+
+        wake.notify_one();
+    }
+
+    pub fn settings(&self) -> GuardSettings {
+        self.state.0.lock().unwrap().settings
+    }
+}
+
 pub struct MemoryGuard {
     state: Arc<(Mutex<State>, Condvar)>,
     worker: Option<JoinHandle<()>>,
@@ -93,15 +113,17 @@ impl MemoryGuard {
     }
 
     pub fn configure(&self, settings: GuardSettings) {
-        let (lock, wake) = &*self.state;
-
-        lock.lock().unwrap().settings = settings;
-
-        wake.notify_one();
+        self.management_control().configure(settings);
     }
 
     pub fn settings(&self) -> GuardSettings {
-        self.state.0.lock().unwrap().settings
+        self.management_control().settings()
+    }
+
+    pub fn management_control(&self) -> MemoryGuardControl {
+        MemoryGuardControl {
+            state: Arc::clone(&self.state),
+        }
     }
 
     pub fn shutdown(&mut self) -> thread::Result<()> {
@@ -201,5 +223,119 @@ mod tests {
         }
 
         guard.shutdown().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod management_control_tests {
+    use super::*;
+    use std::time::Instant;
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn settings(configured: u64) -> GuardSettings {
+        GuardSettings {
+            enabled: false,
+            configured,
+            reserve: 512 * MIB,
+        }
+    }
+
+    fn wait_budget(cache: &RamCache, expected: u64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            if cache.stats().budget == expected {
+                return;
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "Expected budget {}, actual {}",
+                expected,
+                cache.stats().budget
+            );
+
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn management_changes_existing_guard_settings() {
+        let cache = Arc::new(RamCache::new(32 * MIB));
+
+        let guard = MemoryGuard::start(Arc::clone(&cache), settings(32 * MIB)).unwrap();
+
+        let control = guard.management_control();
+
+        control.configure(settings(64 * MIB));
+
+        assert_eq!(guard.settings().configured, 64 * MIB);
+
+        wait_budget(&cache, 64 * MIB);
+    }
+
+    #[test]
+    fn management_can_reduce_cache_budget() {
+        let cache = Arc::new(RamCache::new(64 * MIB));
+
+        let guard = MemoryGuard::start(Arc::clone(&cache), settings(64 * MIB)).unwrap();
+
+        let control = guard.management_control();
+
+        control.configure(settings(16 * MIB));
+
+        wait_budget(&cache, 16 * MIB);
+    }
+
+    #[test]
+    fn guard_and_management_share_one_state() {
+        let cache = Arc::new(RamCache::new(32 * MIB));
+
+        let guard = MemoryGuard::start(cache, settings(32 * MIB)).unwrap();
+
+        let control = guard.management_control();
+
+        guard.configure(GuardSettings {
+            enabled: true,
+            configured: 128 * MIB,
+            reserve: 1024 * MIB,
+        });
+
+        let actual = control.settings();
+
+        assert!(actual.enabled);
+        assert_eq!(actual.configured, 128 * MIB);
+        assert_eq!(actual.reserve, 1024 * MIB);
+    }
+
+    #[test]
+    fn cloned_management_handles_share_settings() {
+        let cache = Arc::new(RamCache::new(32 * MIB));
+
+        let guard = MemoryGuard::start(cache, settings(32 * MIB)).unwrap();
+
+        let first = guard.management_control();
+        let second = first.clone();
+
+        first.configure(settings(96 * MIB));
+
+        assert_eq!(second.settings().configured, 96 * MIB);
+    }
+
+    #[test]
+    fn management_handle_does_not_prevent_shutdown() {
+        let cache = Arc::new(RamCache::new(32 * MIB));
+
+        let mut guard = MemoryGuard::start(Arc::clone(&cache), settings(32 * MIB)).unwrap();
+
+        let control = guard.management_control();
+
+        guard.shutdown().unwrap();
+
+        control.configure(settings(128 * MIB));
+
+        assert_eq!(cache.stats().budget, 32 * MIB);
+        assert_eq!(control.settings().configured, 128 * MIB);
     }
 }
