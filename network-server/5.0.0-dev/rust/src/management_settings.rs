@@ -143,6 +143,8 @@ impl RuntimeControls {
             });
         }
 
+        self.dispatcher.update_statistics_config(&next);
+
         *running = next.clone();
 
         Ok(next)

@@ -14,7 +14,7 @@ use crate::server_stats::ServerStats;
 use crate::stats_dispatch;
 
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Default)]
 pub struct ConnectionContext {
@@ -29,6 +29,7 @@ impl ConnectionContext {
 
 pub struct ServerDispatcher {
     config: Config,
+    statistics_config: RwLock<Config>,
     data: DataDispatcher,
     engine: Arc<ReadEngine>,
     stats: ServerStats,
@@ -45,6 +46,7 @@ impl ServerDispatcher {
             PrefetchWorker::start(Arc::clone(&engine), config.prefetch_mib, config.adaptive)?;
 
         Ok(Self {
+            statistics_config: RwLock::new(config.clone()),
             config,
             data,
             engine,
@@ -61,6 +63,30 @@ impl ServerDispatcher {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    // Only management and OP_STATS access this state.
+    // DATA reads retain the existing configuration path.
+    pub(crate) fn update_statistics_config(&self, config: &Config) {
+        let mut current = self
+            .statistics_config
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+
+        current.cache_mib = config.cache_mib;
+        current.prefetch_mib = config.prefetch_mib;
+        current.adaptive = config.adaptive;
+        current.memory_guard = config.memory_guard;
+        current.reserve_mib = config.reserve_mib;
+        current.connections = config.connections;
+        current.control_connections = config.control_connections;
+    }
+
+    fn statistics_config(&self) -> Config {
+        self.statistics_config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub fn data(&self) -> &DataDispatcher {
@@ -160,7 +186,7 @@ impl ServerDispatcher {
 
             Operation::Stats => stats_dispatch::execute(
                 request,
-                &self.config,
+                &self.statistics_config(),
                 &self.data,
                 &self.engine,
                 &self.stats,
@@ -451,5 +477,129 @@ mod tests {
         assert_eq!(u32::from_be_bytes(wire[8..12].try_into().unwrap()), 42);
 
         assert_eq!(wire.len(), RESPONSE_SIZE + r.body.len());
+    }
+}
+
+#[cfg(test)]
+mod live_statistics_tests {
+    use super::*;
+    use crate::cache::RamCache;
+    use serde_json::{Value, json};
+
+    fn fixture() -> ServerDispatcher {
+        let config = Config {
+            cache_mib: 32,
+            prefetch_mib: 0,
+            memory_guard: false,
+            ..Config::default()
+        };
+
+        let cache = Arc::new(RamCache::new(config.cache_bytes()));
+
+        let engine = Arc::new(ReadEngine::new(cache));
+
+        ServerDispatcher::new(config, engine).unwrap()
+    }
+
+    fn stats(d: &ServerDispatcher) -> Value {
+        let reply = d.execute(&Request {
+            op: OP_STATS,
+            id: 42,
+            offset: 0,
+            length: 0,
+            payload: Vec::new(),
+        });
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    #[test]
+    fn statistics_reflect_live_configuration() {
+        let d = fixture();
+
+        let mut config = d.config().clone();
+
+        config.cache_mib = 64;
+        config.prefetch_mib = 4;
+        config.memory_guard = true;
+        config.reserve_mib = 1024;
+
+        d.update_statistics_config(&config);
+
+        let state = stats(&d);
+
+        assert_eq!(state["configured_cache_bytes"], json!(64u64 * 1048576));
+
+        assert_eq!(state["prefetch_bytes"], json!(4u64 * 1048576));
+
+        assert_eq!(state["memory_guard"], json!(true));
+
+        assert_eq!(state["memory_reserve_bytes"], json!(1024u64 * 1048576));
+    }
+
+    #[test]
+    fn actual_cache_budget_remains_independent() {
+        let d = fixture();
+
+        let mut config = d.config().clone();
+        config.cache_mib = 128;
+
+        d.update_statistics_config(&config);
+
+        let state = stats(&d);
+
+        assert_eq!(state["configured_cache_bytes"], json!(128u64 * 1048576));
+
+        assert_eq!(state["budget_bytes"], json!(32u64 * 1048576));
+    }
+
+    #[test]
+    fn prefetch_budget_respects_actual_cache_limit() {
+        let d = fixture();
+
+        let mut config = d.config().clone();
+
+        config.prefetch_mib = 64;
+
+        d.update_statistics_config(&config);
+
+        assert_eq!(stats(&d)["prefetch_bytes"], json!(8u64 * 1048576));
+    }
+
+    #[test]
+    fn statistics_update_preserves_startup_configuration() {
+        let d = fixture();
+
+        let original = d.config().clone();
+
+        let mut config = original.clone();
+
+        config.cache_mib = 128;
+        config.connections = 8;
+        config.port = 18776;
+
+        d.update_statistics_config(&config);
+
+        assert_eq!(d.config(), &original);
+
+        assert_eq!(d.statistics_config().port, original.port);
+
+        assert_eq!(d.statistics_config().cache_mib, 128);
+    }
+
+    #[test]
+    fn statistics_update_preserves_measurement_counters() {
+        let d = fixture();
+
+        d.stats().record_sent(262144);
+
+        let mut config = d.config().clone();
+        config.cache_mib = 64;
+
+        d.update_statistics_config(&config);
+
+        assert_eq!(stats(&d)["network_bytes"], json!(262144));
     }
 }
