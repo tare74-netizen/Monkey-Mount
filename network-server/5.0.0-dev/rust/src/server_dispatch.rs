@@ -77,7 +77,9 @@ impl ServerDispatcher {
     }
 
     fn read_request(&self, request: &Request, connection: &mut ConnectionContext) -> Reply {
-        let context = match ReadContext::resolve(&self.data, request) {
+        let snapshot = self.data.snapshot();
+
+        let context = match ReadContext::resolve(&snapshot, request) {
             Ok(context) => context,
             Err(reply) => return reply,
         };

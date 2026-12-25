@@ -2,16 +2,14 @@
 
 use crate::catalogue::{Catalogue, Row};
 use crate::config::valid_rel;
-use crate::data_dispatch::{DataDispatcher, Reply};
+use crate::data_dispatch::Reply;
 use crate::protocol::*;
 use crate::reader::ReadEngine;
 
-use std::sync::Arc;
 use std::time::Instant;
 
-pub struct ReadContext {
-    catalogue: Arc<Catalogue>,
-    path: String,
+pub struct ReadContext<'a> {
+    row: &'a Row,
 }
 
 pub struct ReadOutcome {
@@ -19,8 +17,8 @@ pub struct ReadOutcome {
     pub elapsed_ns: u64,
 }
 
-impl ReadContext {
-    pub fn resolve(dispatcher: &DataDispatcher, request: &Request) -> Result<Self, Reply> {
+impl<'a> ReadContext<'a> {
+    pub fn resolve(catalogue: &'a Catalogue, request: &Request) -> Result<Self, Reply> {
         if !matches!(request.op, OP_READ | OP_MIRROR_READ) {
             return Err(Reply::error(STATUS_INVALID));
         }
@@ -34,22 +32,15 @@ impl ReadContext {
             _ => return Err(Reply::error(STATUS_INVALID)),
         };
 
-        let catalogue = dispatcher.snapshot();
+        let row = catalogue
+            .lookup_validated(path)
+            .ok_or_else(|| Reply::error(STATUS_NOT_FOUND))?;
 
-        if catalogue.lookup(path).is_none() {
-            return Err(Reply::error(STATUS_NOT_FOUND));
-        }
-
-        Ok(Self {
-            catalogue,
-            path: path.to_owned(),
-        })
+        Ok(Self { row })
     }
 
     pub fn row(&self) -> &Row {
-        self.catalogue
-            .lookup(&self.path)
-            .expect("Immutable catalogue row")
+        self.row
     }
 
     pub fn read(&self, engine: &ReadEngine, request: &Request) -> ReadOutcome {
@@ -74,6 +65,8 @@ mod tests {
     use super::*;
     use crate::cache::RamCache;
     use crate::config::Config;
+    use crate::data_dispatch::DataDispatcher;
+    use std::sync::Arc;
 
     fn dispatcher() -> DataDispatcher {
         let config = Config::default();
@@ -98,9 +91,10 @@ mod tests {
     #[test]
     fn both_read_operations_resolve_identically() {
         let d = dispatcher();
+        let snapshot = d.snapshot();
 
         for op in [OP_READ, OP_MIRROR_READ] {
-            match ReadContext::resolve(&d, &request(op, b"missing.pak", 1)) {
+            match ReadContext::resolve(&snapshot, &request(op, b"missing.pak", 1)) {
                 Err(reply) => assert_eq!(reply.status, STATUS_NOT_FOUND),
 
                 Ok(_) => panic!("Unexpected catalogue row"),
@@ -111,6 +105,7 @@ mod tests {
     #[test]
     fn invalid_paths_rejected() {
         let d = dispatcher();
+        let snapshot = d.snapshot();
 
         for path in [
             b"".as_slice(),
@@ -118,7 +113,7 @@ mod tests {
             b"/file.pak".as_slice(),
             &[0xff],
         ] {
-            match ReadContext::resolve(&d, &request(OP_READ, path, 1)) {
+            match ReadContext::resolve(&snapshot, &request(OP_READ, path, 1)) {
                 Err(reply) => assert_eq!(reply.status, STATUS_INVALID),
 
                 Ok(_) => panic!("Invalid path accepted"),
@@ -129,8 +124,12 @@ mod tests {
     #[test]
     fn oversized_request_rejected() {
         let d = dispatcher();
+        let snapshot = d.snapshot();
 
-        match ReadContext::resolve(&d, &request(OP_READ, b"file.pak", MAX_PAYLOAD as u32 + 1)) {
+        match ReadContext::resolve(
+            &snapshot,
+            &request(OP_READ, b"file.pak", MAX_PAYLOAD as u32 + 1),
+        ) {
             Err(reply) => assert_eq!(reply.status, STATUS_INVALID),
 
             Ok(_) => panic!("Oversized request accepted"),
@@ -140,6 +139,7 @@ mod tests {
     #[test]
     fn unrelated_operations_rejected() {
         let d = dispatcher();
+        let snapshot = d.snapshot();
 
         for op in [
             OP_CATALOG,
@@ -150,7 +150,7 @@ mod tests {
             OP_TELEMETRY,
             OP_SSD_PLAN,
         ] {
-            match ReadContext::resolve(&d, &request(op, b"file.pak", 1)) {
+            match ReadContext::resolve(&snapshot, &request(op, b"file.pak", 1)) {
                 Err(reply) => assert_eq!(reply.status, STATUS_INVALID),
 
                 Ok(_) => panic!("Unexpected operation accepted"),

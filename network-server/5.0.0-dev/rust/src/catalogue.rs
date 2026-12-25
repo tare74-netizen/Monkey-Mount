@@ -305,6 +305,10 @@ impl Catalogue {
             return None;
         }
 
+        self.lookup_validated(path)
+    }
+
+    pub(crate) fn lookup_validated(&self, path: &str) -> Option<&Row> {
         self.rows.get(path)
     }
 
