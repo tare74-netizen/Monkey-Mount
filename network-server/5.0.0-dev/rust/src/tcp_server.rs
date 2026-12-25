@@ -101,17 +101,39 @@ impl TcpServer {
                 let _client = client;
                 let _permit = permit;
 
-                let _ = tcp_handler::handle(stream, &dispatcher);
+                dispatcher
+                    .stats()
+                    .record_event(&format!("Client connected: {address}"));
+
+                if let Err(error) = tcp_handler::handle(stream, &dispatcher) {
+                    if !dispatcher.clients().is_stopping() {
+                        dispatcher
+                            .stats()
+                            .record_event(&format!("Client error: {address}: {error}"));
+                    }
+                }
+
+                dispatcher
+                    .stats()
+                    .record_event(&format!("Client disconnected: {address}"));
             })?;
 
         Ok(true)
     }
 
     pub fn run(&self) -> io::Result<()> {
+        self.dispatcher.stats().record_event(&format!(
+            "Server listening: {}",
+            self.listener.local_addr()?
+        ));
+
         while !self.stopping.load(Ordering::Acquire) {
             match self.listener.accept() {
                 Ok((stream, address)) => {
                     if let Err(error) = self.admit(stream, address) {
+                        self.dispatcher
+                            .stats()
+                            .record_event(&format!("Client admission error: {error}"));
                         eprintln!("BNP2 client admission: {error}");
                     }
                 }
@@ -124,7 +146,12 @@ impl TcpServer {
                     continue;
                 }
 
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.dispatcher
+                        .stats()
+                        .record_event(&format!("Listener error: {error}"));
+                    return Err(error);
+                }
             }
         }
 
@@ -133,6 +160,8 @@ impl TcpServer {
         while self.clients.active() != 0 {
             thread::sleep(Duration::from_millis(5));
         }
+
+        self.dispatcher.stats().record_event("Server stopped");
 
         Ok(())
     }
@@ -363,5 +392,37 @@ mod tests {
         assert!(!server.allowed("192.168.100.99:12345".parse().unwrap()));
 
         assert!(!server.allowed("[::1]:12345".parse().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod event_log_tests {
+    use super::*;
+    use crate::cache::RamCache;
+    use crate::config::Config;
+    use crate::reader::ReadEngine;
+
+    #[test]
+    fn server_lifecycle_events_are_recorded() {
+        let config = Config::default();
+
+        let engine = Arc::new(ReadEngine::new(Arc::new(RamCache::new(
+            config.cache_bytes(),
+        ))));
+
+        let dispatcher = Arc::new(ServerDispatcher::new(config, engine).unwrap());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+
+        let server = TcpServer::from_listener(listener, Arc::clone(&dispatcher)).unwrap();
+
+        server.stop();
+        server.run().unwrap();
+
+        let events = dispatcher.stats().event_log();
+
+        assert_eq!(events.len(), 2);
+        assert!(events[0].contains("Server listening:"));
+        assert!(events[1].ends_with("Server stopped"));
     }
 }
