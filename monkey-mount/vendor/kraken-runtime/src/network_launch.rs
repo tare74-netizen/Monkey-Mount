@@ -168,7 +168,18 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         atomic_bytes(&app0.join("banana-dual.conf"),crate::dual_free::saved_text().as_bytes(),0o644)?;
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
         flags | 0x40
-    } else {flags};
+    } else {
+        // Single reads the same file, only for SSD assist and telemetry.
+        let saved=crate::dual_free::saved_text();
+        let conf=app0.join("banana-dual.conf");
+        if saved.contains("telemetry=")||saved.contains("ssd=1") {
+            atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
+            atomic_bytes(&conf,saved.as_bytes(),0o644)?;
+        } else if let Err(e)=std::fs::remove_file(&conf) {
+            if e.kind()!=io::ErrorKind::NotFound{return Err(e)}
+        }
+        flags
+    };
     // RC3.1.1 readers require reserved byte 17 to be zero.
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;

@@ -1203,6 +1203,7 @@ pub(crate) mod dual_readers {
     const COUNT: usize = 6;
     const TELEMETRY_SLOT: usize = 5;
     static USB_GATE: UsbGate = UsbGate::new();
+    static CONTROL_STARTED: AtomicU32 = AtomicU32::new(0);
     const NONE: u32 = 0;
     const STARTING: u32 = 1;
     const READY: u32 = 2;
@@ -1289,6 +1290,39 @@ pub(crate) mod dual_readers {
         core::ptr::null_mut()
     }
 
+    /// SSD map and metadata thread, once per load, in Single and Dual alike.
+    pub(crate) fn ensure_control() {
+        let config = dual_config();
+        if (!config.ssd && config.telemetry == 0)
+            || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            || CONTROL_STARTED.load(Ordering::Relaxed) != 0
+            || CONTROL_STARTED.swap(1, Ordering::AcqRel) != 0
+        {
+            return;
+        }
+        if config.ssd {
+            if let Some(index) = crate::rt::pack::zstd::zstd_index() {
+                crate::rt::banana_network::ssd::init(index);
+            }
+        }
+        // Optional: without a spare thread the readers simply run unobserved.
+        if config.telemetry > 0 && crate::rt::thread_hooks::reserve(false) {
+            let mut thread: *mut c_void = core::ptr::null_mut();
+            let rc = unsafe {
+                crate::rt::thread_hooks::create_counted(
+                    &mut thread,
+                    telemetry,
+                    core::ptr::null_mut(),
+                    c"ampr_dual_meta".as_ptr(),
+                    worker_stack(),
+                )
+            };
+            if rc == 0 {
+                THREADS[TELEMETRY_SLOT].store(thread, Ordering::Release);
+            }
+        }
+    }
+
     unsafe extern "C" fn usb(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
         // Settings are validated by the parser, so this is always Some.
@@ -1348,26 +1382,8 @@ pub(crate) mod dual_readers {
         }
         let ready = usb_count != 0 && lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
-        if ready && config.ssd {
-            if let Some(index) = crate::rt::pack::zstd::zstd_index() {
-                crate::rt::banana_network::ssd::init(index);
-            }
-        }
-        // Optional: without a spare thread the readers simply run unobserved.
-        if ready && config.telemetry > 0 && crate::rt::thread_hooks::reserve(false) {
-            let mut thread: *mut c_void = core::ptr::null_mut();
-            let rc = unsafe {
-                crate::rt::thread_hooks::create_counted(
-                    &mut thread,
-                    telemetry,
-                    sp.cast(),
-                    c"ampr_dual_meta".as_ptr(),
-                    worker_stack(),
-                )
-            };
-            if rc == 0 {
-                THREADS[TELEMETRY_SLOT].store(thread, Ordering::Release);
-            }
+        if ready {
+            ensure_control();
         }
         dual_report_active(&config, usb_count, lan_count);
         ready
@@ -1389,6 +1405,7 @@ pub(crate) mod dual_readers {
         }
         if error == 0 {
             STATE.store(NONE, Ordering::Release);
+            CONTROL_STARTED.store(0, Ordering::Release);
         }
         error
     }
