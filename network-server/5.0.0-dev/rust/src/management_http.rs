@@ -1,3 +1,4 @@
+use crate::management_library::LibraryManagement;
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::config::Config;
@@ -35,6 +36,7 @@ fn handle(
     stream: &mut TcpStream,
     snapshot: &Snapshot,
     settings: Option<&ManagementSettings>,
+    library: Option<&LibraryManagement>,
 ) -> io::Result<()> {
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
 
@@ -133,6 +135,95 @@ fn handle(
             "400 Bad Request",
             br#"{"error":"transfer encoding unsupported"}"#,
         );
+    }
+
+    if matches!(parts[1], "/api/scan" | "/api/clear-cache" | "/api/folders") {
+        let Some(library) = library else {
+            return respond(
+                stream,
+                "404 Not Found",
+                br#"{"error":"library management unavailable"}"#,
+            );
+        };
+
+        if parts[0] == "GET" && parts[1] == "/api/scan" {
+            let body = serde_json::to_vec(&library.status()).map_err(io::Error::other)?;
+
+            return respond(stream, "200 OK", &body);
+        }
+
+        if parts[0] == "GET" && parts[1] == "/api/folders" {
+            let Some(settings) = settings else {
+                return respond(
+                    stream,
+                    "503 Service Unavailable",
+                    br#"{"error":"settings unavailable"}"#,
+                );
+            };
+
+            let saved = settings.snapshot()?;
+            let state = snapshot()?;
+
+            let body = serde_json::to_vec(&serde_json::json!({
+                "active": state["running"]["roots"],
+                "saved": saved.roots
+            }))
+            .map_err(io::Error::other)?;
+
+            return respond(stream, "200 OK", &body);
+        }
+
+        if parts[0] != "POST" || parts[1] == "/api/folders" {
+            return respond(
+                stream,
+                "405 Method Not Allowed",
+                br#"{"error":"method not allowed"}"#,
+            );
+        }
+
+        if headers.get("x-monkey-management").copied() != Some("1") {
+            return respond(
+                stream,
+                "403 Forbidden",
+                br#"{"error":"management header required"}"#,
+            );
+        }
+
+        if headers
+            .get("content-length")
+            .copied()
+            .is_some_and(|v| v != "0")
+            || header.len() != header_end
+        {
+            return respond(
+                stream,
+                "400 Bad Request",
+                br#"{"error":"request body not allowed"}"#,
+            );
+        }
+
+        if parts[1] == "/api/scan" {
+            return match library.start_scan() {
+                Ok(started) => {
+                    let body = serde_json::to_vec(&serde_json::json!({
+                        "started": started,
+                        "status": library.status()
+                    }))
+                    .map_err(io::Error::other)?;
+
+                    respond(stream, "200 OK", &body)
+                }
+                Err(_) => respond(
+                    stream,
+                    "503 Service Unavailable",
+                    br#"{"error":"scan could not start"}"#,
+                ),
+            };
+        }
+
+        library.clear_cache();
+
+        return respond(stream, "200 OK", br#"{"cleared":true}"#);
     }
 
     if parts[0] == "POST" && parts[1] == "/api/settings" {
@@ -348,7 +439,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, None)
+        Self::start_internal(port, snapshot, None, None)
     }
 
     pub fn start_with_settings<F>(
@@ -359,13 +450,26 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings))
+        Self::start_internal(port, snapshot, Some(settings), None)
+    }
+
+    pub fn start_with_library<F>(
+        port: u16,
+        snapshot: F,
+        settings: Arc<ManagementSettings>,
+        library: Arc<LibraryManagement>,
+    ) -> io::Result<Self>
+    where
+        F: Fn() -> io::Result<Value> + Send + Sync + 'static,
+    {
+        Self::start_internal(port, snapshot, Some(settings), Some(library))
     }
 
     fn start_internal<F>(
         port: u16,
         snapshot: F,
         settings: Option<Arc<ManagementSettings>>,
+        library: Option<Arc<LibraryManagement>>,
     ) -> io::Result<Self>
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
@@ -385,7 +489,12 @@ impl ManagementHttp {
                 while !flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = handle(&mut stream, snapshot.as_ref(), settings.as_deref());
+                            let _ = handle(
+                                &mut stream,
+                                snapshot.as_ref(),
+                                settings.as_deref(),
+                                library.as_deref(),
+                            );
                         }
 
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

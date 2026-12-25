@@ -206,7 +206,13 @@ fn run() -> io::Result<()> {
             .as_ref()
             .map(|service| Arc::clone(&service.telemetry));
 
-        match ManagementHttp::start_with_settings(
+        let library = Arc::new(
+            monkey_network_server::management_library::LibraryManagement::new(Arc::clone(
+                &dispatcher,
+            )),
+        );
+
+        match ManagementHttp::start_with_library(
             management_state::MANAGEMENT_PORT,
             move || {
                 let live = match telemetry.as_ref() {
@@ -230,6 +236,7 @@ fn run() -> io::Result<()> {
                 Ok(state)
             },
             settings,
+            library,
         ) {
             Ok(service) => Some(service),
             Err(error) => {
