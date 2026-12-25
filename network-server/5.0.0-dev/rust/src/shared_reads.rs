@@ -29,6 +29,7 @@ struct Flight {
 pub struct SharedStats {
     pub leaders: u64,
     pub joined: u64,
+    pub late_prefetch: u64,
     pub skipped: u64,
     pub retries: u64,
 }
@@ -37,6 +38,7 @@ pub struct SharedReads {
     shards: [Mutex<FlightMap>; SHARDS],
     leaders: AtomicU64,
     joined: AtomicU64,
+    late_prefetch: AtomicU64,
     skipped: AtomicU64,
     retries: AtomicU64,
 }
@@ -93,6 +95,7 @@ impl SharedReads {
             shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
             leaders: AtomicU64::new(0),
             joined: AtomicU64::new(0),
+            late_prefetch: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             retries: AtomicU64::new(0),
         }
@@ -124,6 +127,10 @@ impl SharedReads {
                     }
 
                     self.joined.fetch_add(1, Ordering::Relaxed);
+
+                    if flight.speculative {
+                        self.late_prefetch.fetch_add(1, Ordering::Relaxed);
+                    }
 
                     (Arc::clone(flight), false)
                 } else {
@@ -205,6 +212,7 @@ impl SharedReads {
         SharedStats {
             leaders: self.leaders.load(Ordering::Relaxed),
             joined: self.joined.load(Ordering::Relaxed),
+            late_prefetch: self.late_prefetch.load(Ordering::Relaxed),
             skipped: self.skipped.load(Ordering::Relaxed),
             retries: self.retries.load(Ordering::Relaxed),
         }
@@ -294,6 +302,7 @@ mod tests {
 
         assert_eq!(loads.load(Ordering::Relaxed), 1);
         assert_eq!(s.stats().joined, 3);
+        assert_eq!(s.stats().late_prefetch, 0);
     }
 
     #[test]
@@ -365,5 +374,6 @@ mod tests {
         });
 
         assert_eq!(s.stats().retries, 1);
+        assert_eq!(s.stats().late_prefetch, 1);
     }
 }

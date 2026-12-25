@@ -92,6 +92,8 @@ impl ServerStats {
 
         m.insert("shared_read_joins".into(), json!(shared.joined));
 
+        m.insert("shared_late_prefetch".into(), json!(shared.late_prefetch));
+
         m.insert("shared_speculative_skips".into(), json!(shared.skipped));
 
         m.insert("shared_speculative_retries".into(), json!(shared.retries));
@@ -160,6 +162,7 @@ mod tests {
             SharedStats {
                 leaders: 2,
                 joined: 3,
+                late_prefetch: 2,
                 skipped: 1,
                 retries: 0,
             },
@@ -170,6 +173,8 @@ mod tests {
     fn legacy_field_names_and_units() {
         let s = ServerStats::new();
         let m = snapshot(&s);
+
+        assert_eq!(m["shared_late_prefetch"], json!(2));
 
         assert_eq!(m["requests"], json!(4));
         assert_eq!(m["disk_bytes"], json!(8192));
