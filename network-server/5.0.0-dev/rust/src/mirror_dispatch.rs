@@ -121,7 +121,7 @@ impl MirrorDispatcher {
         Some(self.finish(row, request, reply, mode))
     }
 
-    fn finish(
+    pub(crate) fn finish(
         &self,
         row: &Row,
         request: &Request,

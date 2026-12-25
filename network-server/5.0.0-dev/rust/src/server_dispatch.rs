@@ -5,6 +5,7 @@ use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
 use crate::mirror_dispatch::{LearningMode, MirrorDispatcher};
 use crate::protocol::*;
+use crate::read_context::ReadContext;
 use crate::reader::ReadEngine;
 use crate::server_stats::ServerStats;
 use crate::stats_dispatch;
@@ -53,14 +54,40 @@ impl ServerDispatcher {
         &self.mirror
     }
 
+    fn read_request(&self, request: &Request) -> Reply {
+        let context = match ReadContext::resolve(&self.data, request) {
+            Ok(context) => context,
+            Err(reply) => return reply,
+        };
+
+        let outcome = context.read(&self.engine, request);
+
+        self.stats
+            .record_read(outcome.elapsed_ns, outcome.reply.status == STATUS_OK);
+
+        if request.op == OP_MIRROR_READ {
+            return self
+                .mirror
+                .finish(context.row(), request, outcome.reply, LearningMode::Off)
+                .reply;
+        }
+
+        outcome.reply
+    }
+
     pub fn execute(&self, request: &Request) -> Reply {
         let operation = match classify(request) {
             Ok(operation) => operation,
-            Err(status) => return Reply::error(status),
+            Err(status) => {
+                self.stats.record_failure();
+                return Reply::error(status);
+            }
         };
 
         let reply = match operation {
-            Operation::Catalogue | Operation::Stat | Operation::Read => self.data.execute(request),
+            Operation::Catalogue | Operation::Stat => self.data.execute(request),
+
+            Operation::Read | Operation::MirrorRead => Some(self.read_request(request)),
 
             Operation::Stats => stats_dispatch::execute(
                 request,
@@ -69,11 +96,6 @@ impl ServerDispatcher {
                 &self.engine,
                 &self.stats,
             ),
-
-            Operation::MirrorRead => self
-                .mirror
-                .execute(request, &self.data, &self.engine, LearningMode::Off)
-                .map(|result| result.reply),
 
             Operation::Packages | Operation::PackageRead => {
                 let snapshot = self.data.snapshot();
@@ -88,7 +110,13 @@ impl ServerDispatcher {
             }
         };
 
-        reply.unwrap_or_else(|| Reply::error(STATUS_INVALID))
+        let reply = reply.unwrap_or_else(|| Reply::error(STATUS_INVALID));
+
+        if reply.status != STATUS_OK {
+            self.stats.record_failure();
+        }
+
+        reply
     }
 }
 
@@ -200,6 +228,31 @@ mod tests {
         let r = s.execute(&request(u32::MAX, vec![], 0));
 
         assert_eq!(r.status, STATUS_INVALID);
+    }
+
+    #[test]
+    fn failed_requests_counted_once() {
+        let s = server();
+
+        for op in [OP_READ, OP_MIRROR_READ] {
+            let r = s.execute(&request(op, b"missing.pak".to_vec(), 1));
+
+            assert_eq!(r.status, STATUS_NOT_FOUND);
+        }
+
+        let r = s.execute(&request(u32::MAX, vec![], 0));
+
+        assert_eq!(r.status, STATUS_INVALID);
+
+        let snapshot = s.stats().snapshot(
+            s.engine().stats(),
+            s.engine().cache().stats(),
+            s.engine().shared_stats(),
+        );
+
+        assert_eq!(snapshot["failures"], 3);
+        assert_eq!(snapshot["successful_reads"], 0);
+        assert_eq!(snapshot["network_bytes"], 0);
     }
 
     #[test]
