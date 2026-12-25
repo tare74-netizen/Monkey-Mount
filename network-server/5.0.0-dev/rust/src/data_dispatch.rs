@@ -55,7 +55,7 @@ impl Reply {
 }
 
 pub struct DataDispatcher {
-    config: Config,
+    config: Mutex<Config>,
     catalogue: RwLock<Arc<Catalogue>>,
     scan_lock: Mutex<()>,
     engine: Arc<ReadEngine>,
@@ -66,7 +66,7 @@ impl DataDispatcher {
         let catalogue = Catalogue::scan(&config)?;
 
         Ok(Self {
-            config,
+            config: Mutex::new(config),
             catalogue: RwLock::new(Arc::new(catalogue)),
             scan_lock: Mutex::new(()),
             engine,
@@ -85,7 +85,12 @@ impl DataDispatcher {
             .map_err(|_| io::Error::other("Catalogue scan lock poisoned"))?;
 
         // Scan outside the catalogue publication lock.
-        let next = Arc::new(Catalogue::scan(&self.config)?);
+        let config = self
+            .config
+            .lock()
+            .map_err(|_| io::Error::other("Catalogue configuration poisoned"))?;
+
+        let next = Arc::new(Catalogue::scan(&config)?);
 
         let body = next.json().to_vec();
 
@@ -93,6 +98,44 @@ impl DataDispatcher {
         *self.catalogue.write().unwrap() = next;
 
         Ok(body)
+    }
+
+    pub fn active_library_config(&self) -> io::Result<Config> {
+        self.config
+            .lock()
+            .map(|config| config.clone())
+            .map_err(|_| io::Error::other("Catalogue configuration poisoned"))
+    }
+
+    pub fn replace_library(&self, roots: Vec<crate::config::Root>, depth: u32) -> io::Result<()> {
+        let _scan = self
+            .scan_lock
+            .lock()
+            .map_err(|_| io::Error::other("Catalogue scan lock poisoned"))?;
+
+        let mut candidate = self.active_library_config()?;
+
+        candidate.roots = roots;
+        candidate.depth = depth;
+
+        candidate.validate()?;
+
+        let next = Arc::new(Catalogue::scan(&candidate)?);
+
+        let mut config = self
+            .config
+            .lock()
+            .map_err(|_| io::Error::other("Catalogue configuration poisoned"))?;
+
+        let mut catalogue = self
+            .catalogue
+            .write()
+            .map_err(|_| io::Error::other("Catalogue publication poisoned"))?;
+
+        *catalogue = next;
+        *config = candidate;
+
+        Ok(())
     }
 
     pub fn execute(&self, request: &Request) -> Option<Reply> {
