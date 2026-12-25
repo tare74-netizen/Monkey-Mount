@@ -90,6 +90,42 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  main{padding:14px}
  header{padding:16px}
 }
+
+.toolbar{
+ display:flex;gap:8px;flex-wrap:wrap;
+ margin:14px 0;
+}
+.action{
+ background:#293240;color:var(--text);
+ border:1px solid var(--line);
+ border-radius:6px;padding:10px 15px;
+ font:inherit;cursor:pointer;
+}
+.action:hover{border-color:var(--accent)}
+.action.primary{
+ background:var(--accent);color:#171717;
+ font-weight:650;
+}
+.action:disabled{opacity:.45;cursor:not-allowed}
+.field{
+ display:flex;flex-direction:column;
+ gap:6px;margin:12px 0;
+}
+.field input{
+ background:var(--bg);color:var(--text);
+ border:1px solid var(--line);
+ border-radius:6px;padding:11px;
+ font:inherit;width:100%;
+}
+.root-row{
+ display:flex;align-items:center;
+ justify-content:space-between;gap:12px;
+ padding:12px 0;border-bottom:1px solid var(--line);
+}
+.root-row div{min-width:0;overflow-wrap:anywhere}
+.root-row:last-child{border:0}
+.error{color:#ff9292}
+.success{color:var(--green)}
 </style>
 </head>
 <body>
@@ -230,12 +266,79 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  </div>
 </section>
 
+
 <section class="page" id="library" hidden>
- <h2>Library</h2>
+ <h2>Library Management</h2>
+
  <div class="panel">
-  <p class="muted">Active library folders</p>
+  <h2>Shared folders</h2>
+  <p class="muted">
+   Paths refer to the server filesystem.
+   Save stores changes. Scan activates saved folders.
+  </p>
+
+  <div id="folderList">Loading...</div>
+
+  <label class="field">
+   Server folder path
+   <input id="folderPath" type="text"
+    placeholder="D:\Games or /data/Games">
+  </label>
+
+  <label class="field">
+   Alias (optional)
+   <input id="folderAlias" type="text"
+    placeholder="Games">
+  </label>
+
+  <div class="toolbar">
+   <button class="action" id="addFolder">
+    Add Folder
+   </button>
+   <button class="action primary" id="saveFolders">
+    Save
+   </button>
+   <button class="action" id="reloadFolders">
+    Reload
+   </button>
+  </div>
+
+  <p id="libraryDirty" class="muted"></p>
+  <p id="libraryMessage" role="status"></p>
+ </div>
+
+ <div class="panel">
+  <h2>Catalogue</h2>
+
+  <div class="line"><span>Scan status</span>
+   <span id="scanStatus">—</span></div>
+
+  <div class="line"><span>Completed scans</span>
+   <span id="scanCompleted">—</span></div>
+
+  <div class="line"><span>Failed scans</span>
+   <span id="scanFailed">—</span></div>
+
+  <p id="scanError" class="error"></p>
+
+  <div class="toolbar">
+   <button class="action primary" id="scanFolders">
+    Scan
+   </button>
+   <button class="action" id="clearCache">
+    Clear RAM Cache
+   </button>
+  </div>
+
+  <small>
+   Removing a shared folder does not delete its files.
+   Existing requests for removed paths may fail.
+  </small>
+ </div>
+
+ <div class="panel">
+  <h2>Active library folders</h2>
   <pre id="activeRoots">—</pre>
-  <p class="muted">Folder editing will be added next.</p>
  </div>
 </section>
 
@@ -322,6 +425,282 @@ function renderSource(name, source){
 }
 
 let previous = null;
+
+let folderDraft = null;
+let folderBaseline = null;
+let libraryBusy = false;
+let scanRunning = false;
+let libraryOnline = false;
+
+const clone = value => JSON.parse(JSON.stringify(value));
+
+const sameRoots = (a,b) =>
+ JSON.stringify(a) === JSON.stringify(b);
+
+const foldersDirty = () =>
+ folderDraft !== null &&
+ !sameRoots(folderDraft,folderBaseline);
+
+function libraryMessage(message,error=false){
+ show('libraryMessage',message);
+ $('libraryMessage').className =
+  error ? 'error' : 'success';
+}
+
+async function managementApi(path,post=false,body=null){
+ const options = {
+  method:post ? 'POST' : 'GET',
+  cache:'no-store',
+  signal:AbortSignal.timeout(5000)
+ };
+
+ if(post){
+  options.headers = {'X-Monkey-Management':'1'};
+
+  if(body !== null){
+   options.headers['Content-Type'] = 'application/json';
+   options.body = JSON.stringify(body);
+  }
+ }
+
+ const response = await fetch(path,options);
+
+ if(!response.ok){
+  throw new Error('HTTP '+response.status);
+ }
+
+ return response.json();
+}
+
+function updateLibraryButtons(){
+ const ready = libraryOnline &&
+  !libraryBusy && folderDraft !== null;
+
+ $('addFolder').disabled = !ready;
+ $('saveFolders').disabled = !ready || !foldersDirty();
+ $('reloadFolders').disabled = !ready;
+ $('scanFolders').disabled =
+  !ready || scanRunning || foldersDirty();
+ $('clearCache').disabled = !ready;
+
+ $('folderPath').disabled = !ready;
+ $('folderAlias').disabled = !ready;
+
+ $('folderList').querySelectorAll('button')
+  .forEach(button => {
+   button.disabled = !ready;
+  });
+
+ show('libraryDirty',foldersDirty()
+  ? 'Unsaved changes'
+  : 'No unsaved folder changes');
+}
+
+function renderFolders(){
+ const list = $('folderList');
+ list.replaceChildren();
+
+ if(!folderDraft || folderDraft.length === 0){
+  list.textContent = 'No shared folders configured.';
+  updateLibraryButtons();
+  return;
+ }
+
+ folderDraft.forEach((root,index) => {
+  const row = document.createElement('div');
+  row.className = 'root-row';
+
+  const details = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = root.alias || '(No alias)';
+
+  const path = document.createElement('div');
+  path.className = 'muted';
+  path.textContent = root.path;
+
+  details.append(name,path);
+
+  const remove = document.createElement('button');
+  remove.className = 'action';
+  remove.textContent = 'Remove';
+
+  remove.addEventListener('click',() => {
+   if(libraryBusy || !libraryOnline) return;
+   folderDraft.splice(index,1);
+   renderFolders();
+  });
+
+  row.append(details,remove);
+  list.append(row);
+ });
+
+ updateLibraryButtons();
+}
+
+function acceptFolders(roots){
+ if(!Array.isArray(roots)){
+  throw new Error('Invalid folder response');
+ }
+
+ folderBaseline = clone(roots);
+ folderDraft = clone(roots);
+ renderFolders();
+}
+
+async function libraryAction(action){
+ if(libraryBusy || !libraryOnline) return;
+
+ libraryBusy = true;
+ updateLibraryButtons();
+
+ try{
+  await action();
+ }catch(error){
+  libraryMessage(error.message,true);
+ }finally{
+  libraryBusy = false;
+  updateLibraryButtons();
+ }
+}
+
+$('addFolder').addEventListener('click',() => {
+ if(libraryBusy || !libraryOnline || !folderDraft) return;
+
+ const path = $('folderPath').value.trim();
+ const alias = $('folderAlias').value.trim();
+
+ if(!path){
+  libraryMessage('Enter a server folder path.',true);
+  return;
+ }
+
+ if(folderDraft.some(root => root.path === path)){
+  libraryMessage('Folder already exists.',true);
+  return;
+ }
+
+ if(alias && folderDraft.some(root =>
+  root.alias.toLowerCase() === alias.toLowerCase())){
+  libraryMessage('Alias already exists.',true);
+  return;
+ }
+
+ folderDraft.push({path,alias});
+
+ $('folderPath').value = '';
+ $('folderAlias').value = '';
+
+ libraryMessage('Folder added to unsaved settings.');
+ renderFolders();
+});
+
+$('saveFolders').addEventListener('click',() =>
+ libraryAction(async () => {
+  if(!foldersDirty()) return;
+
+  const config = await managementApi('/api/settings');
+
+  if(!sameRoots(config.roots,folderBaseline)){
+   throw new Error(
+    'Saved folders changed elsewhere. Reload before saving.'
+   );
+  }
+
+  config.roots = clone(folderDraft);
+
+  const result = await managementApi(
+   '/api/settings',true,config
+  );
+
+  if(!result.saved){
+   throw new Error('Settings were not saved');
+  }
+
+  acceptFolders(config.roots);
+  libraryMessage('Saved. Run Scan to activate folders.');
+ })
+);
+
+$('reloadFolders').addEventListener('click',() =>
+ libraryAction(async () => {
+  if(foldersDirty() &&
+   !confirm('Discard unsaved folder changes?')){
+   return;
+  }
+
+  const result = await managementApi('/api/folders');
+
+  acceptFolders(result.saved);
+  show('activeRoots',JSON.stringify(result.active,null,2));
+  libraryMessage('Saved folders reloaded.');
+ })
+);
+
+function renderScan(status){
+ scanRunning = status.running === true;
+
+ show('scanStatus',scanRunning
+  ? 'Scanning...'
+  : status.last_error ? 'Failed' : 'Idle');
+
+ show('scanCompleted',status.completed);
+ show('scanFailed',status.failed);
+ show('scanError',status.last_error || '');
+
+ updateLibraryButtons();
+}
+
+$('scanFolders').addEventListener('click',() =>
+ libraryAction(async () => {
+  if(foldersDirty() || scanRunning) return;
+
+  const result = await managementApi('/api/scan',true);
+
+  renderScan(result.status);
+
+  libraryMessage(result.started
+   ? 'Catalogue scan started.'
+   : 'A scan is already running.');
+ })
+);
+
+$('clearCache').addEventListener('click',() =>
+ libraryAction(async () => {
+  const result = await managementApi(
+   '/api/clear-cache',true
+  );
+
+  if(!result.cleared){
+   throw new Error('Cache was not cleared');
+  }
+
+  libraryMessage(
+   'RAM cache cleared. Active reads may refill it.'
+  );
+ })
+);
+
+async function refreshLibrary(state){
+ libraryOnline = true;
+
+ if(!libraryBusy && folderDraft === null){
+  acceptFolders(state.settings.roots);
+ }
+
+ if(!libraryBusy &&
+    !foldersDirty() &&
+    !sameRoots(state.settings.roots,folderBaseline)){
+  acceptFolders(state.settings.roots);
+ }
+
+ if(!$('library').hidden || scanRunning){
+  renderScan(await managementApi('/api/scan'));
+ }
+
+ updateLibraryButtons();
+}
+
+
 
 document.querySelectorAll('nav button').forEach(button => {
  button.addEventListener('click', () => {
@@ -450,10 +829,20 @@ async function poll(){
    throw new Error('HTTP '+response.status);
   }
 
-  render(await response.json());
+  const state = await response.json();
+
+  render(state);
+
+  try{
+   await refreshLibrary(state);
+  }catch(error){
+   libraryMessage(error.message,true);
+  }
 
  }catch(error){
   previous = null;
+  libraryOnline = false;
+  updateLibraryButtons();
   show('status','Offline / unavailable');
   $('status').classList.remove('online');
   document.querySelectorAll(
@@ -472,6 +861,7 @@ async function poll(){
  }
 }
 
+updateLibraryButtons();
 poll();
 </script>
 </body>
