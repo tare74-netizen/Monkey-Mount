@@ -65,3 +65,5 @@ pub mod control_server;
 pub mod telemetry_queue;
 
 pub mod telemetry_worker;
+
+pub mod control_handler;
