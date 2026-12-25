@@ -43,3 +43,5 @@ pub mod package_metadata;
 pub mod package_catalogue;
 
 pub mod package_transfer;
+
+pub mod package_dispatch;
