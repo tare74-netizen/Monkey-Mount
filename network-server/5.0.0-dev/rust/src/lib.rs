@@ -31,3 +31,5 @@ pub mod stats_dispatch;
 pub mod mirror_advice;
 
 pub mod mirror_history;
+
+pub mod mirror_plan;
