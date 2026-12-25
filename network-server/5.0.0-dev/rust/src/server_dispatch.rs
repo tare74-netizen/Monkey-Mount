@@ -96,6 +96,12 @@ impl ServerDispatcher {
         self.stats
             .record_read(outcome.elapsed_ns, outcome.reply.status == STATUS_OK);
 
+        if outcome.reply.status == STATUS_OK {
+            let row = context.row();
+
+            self.stats.record_last_pak(&row.path, &row.suffix);
+        }
+
         if outcome.reply.status == STATUS_OK && !outcome.reply.body.is_empty() {
             self.prefetch.observe(
                 &mut connection.sequential,
@@ -255,6 +261,7 @@ mod tests {
         assert_eq!(value["games"], 0);
         assert_eq!(value["files"], 0);
         assert_eq!(value["learning"]["mode"], "off");
+        assert_eq!(value["last_pak"], "");
     }
 
     #[test]

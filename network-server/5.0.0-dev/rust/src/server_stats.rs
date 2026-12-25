@@ -20,6 +20,7 @@ pub struct ServerStats {
     failures: AtomicU64,
     max_read_ns: AtomicU64,
     events: Mutex<VecDeque<String>>,
+    last_pak: Mutex<String>,
 }
 
 impl Default for ServerStats {
@@ -37,6 +38,7 @@ impl ServerStats {
             failures: AtomicU64::new(0),
             max_read_ns: AtomicU64::new(0),
             events: Mutex::new(VecDeque::with_capacity(EVENT_LOG_CAPACITY)),
+            last_pak: Mutex::new(String::new()),
         }
     }
 
@@ -67,6 +69,23 @@ impl ServerStats {
         self.events.lock().unwrap().iter().cloned().collect()
     }
 
+    pub fn record_last_pak(&self, path: &str, suffix: &str) {
+        if suffix != ".pak" {
+            return;
+        }
+
+        let mut last = self.last_pak.lock().unwrap();
+
+        if last.as_str() != path {
+            last.clear();
+            last.push_str(path);
+        }
+    }
+
+    pub fn last_pak(&self) -> String {
+        self.last_pak.lock().unwrap().clone()
+    }
+
     pub fn record_read(&self, elapsed_ns: u64, success: bool) {
         self.max_read_ns.fetch_max(elapsed_ns, Ordering::Relaxed);
 
@@ -92,6 +111,7 @@ impl ServerStats {
         let mut m = Map::new();
 
         m.insert("log".into(), json!(self.event_log()));
+        m.insert("last_pak".into(), json!(self.last_pak()));
 
         m.insert(
             "network_server_version".into(),
@@ -316,5 +336,70 @@ mod tests {
         assert!(!m.contains_key("package_read_v1"));
         assert!(!m.contains_key("go_heap_bytes"));
         assert!(!m.contains_key("go_sys_bytes"));
+    }
+}
+
+#[cfg(test)]
+mod last_pak_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn last_pak_initially_empty() {
+        let s = ServerStats::new();
+
+        assert_eq!(s.last_pak(), "");
+    }
+
+    #[test]
+    fn last_pak_tracks_file_changes() {
+        let s = ServerStats::new();
+
+        s.record_last_pak("library/first.pak", ".pak");
+        assert_eq!(s.last_pak(), "library/first.pak");
+
+        s.record_last_pak("library/first.pak", ".pak");
+        assert_eq!(s.last_pak(), "library/first.pak");
+
+        s.record_last_pak("library/second.PAK", ".pak");
+        assert_eq!(s.last_pak(), "library/second.PAK");
+    }
+
+    #[test]
+    fn last_pak_ignores_other_suffixes() {
+        let s = ServerStats::new();
+
+        s.record_last_pak("library/first.pak", ".pak");
+        s.record_last_pak("library/other.bin", ".bin");
+        s.record_last_pak("library/other", "");
+
+        assert_eq!(s.last_pak(), "library/first.pak");
+    }
+
+    #[test]
+    fn last_pak_concurrent_updates() {
+        let s = Arc::new(ServerStats::new());
+        let mut workers = Vec::new();
+
+        for i in 0..8 {
+            let s = Arc::clone(&s);
+
+            workers.push(thread::spawn(move || {
+                let path = format!("library/file-{i}.pak");
+
+                for _ in 0..100 {
+                    s.record_last_pak(&path, ".pak");
+                }
+            }));
+        }
+
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        let last = s.last_pak();
+
+        assert!((0..8).any(|i| { last == format!("library/file-{i}.pak") }));
     }
 }
