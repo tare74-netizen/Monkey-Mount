@@ -93,6 +93,40 @@ impl LiveTelemetry {
         self.last_update.as_ref()
     }
 
+    // KABOOM 10H3: read-only timing snapshot.
+    pub fn timing_summary(&self) -> serde_json::Value {
+        let Some(t) = self.last_timing() else {
+            return serde_json::json!({"available": false});
+        };
+
+        if t.observed_span_us == 0 {
+            return serde_json::json!({"available": false});
+        }
+
+        serde_json::json!({
+            "available": true,
+            "window_limit_us": crate::learning_timing::WINDOW_US,
+            "observed_span_us": t.observed_span_us,
+            "active_us": t.active_us,
+            "idle_us": t.idle_us,
+            "parallel_us": t.parallel_us,
+            "lan_active_us": t.lan_active_us,
+            "usb_active_us": t.usb_active_us,
+            "ssd_active_us": t.ssd_active_us,
+            "lan_usb_overlap_us": t.lan_usb_overlap_us,
+            "lan_ssd_overlap_us": t.lan_ssd_overlap_us,
+            "usb_ssd_overlap_us": t.usb_ssd_overlap_us,
+            "all_sources_overlap_us": t.all_sources_overlap_us,
+            "peak_parallel": t.peak_parallel,
+            "peak_lan": t.peak_lan,
+            "peak_usb": t.peak_usb,
+            "peak_ssd": t.peak_ssd,
+            "retained_intervals": t.retained_intervals,
+            "dropped_intervals": t.dropped_intervals,
+            "invalid_events": t.invalid_events
+        })
+    }
+
     pub fn last_timing(&self) -> Option<TimingStats> {
         self.timing.snapshot(self.last_session.as_ref()?)
     }
@@ -325,6 +359,29 @@ mod tests {
         assert_eq!(engine.stats().usb.average_latency_us(), Some(300));
 
         assert_eq!(engine.stats().usb.latency_peak_us, 400);
+    }
+
+    #[test]
+    fn timing_summary_reports_observed_overlap() {
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+
+        assert_eq!(engine.timing_summary()["available"], false);
+
+        engine.observe(&batch(Source::Lan));
+        engine.observe(&batch(Source::Usb));
+
+        let s = engine.timing_summary();
+
+        assert_eq!(s["available"], true);
+        assert_eq!(s["observed_span_us"], 200);
+        assert_eq!(s["active_us"], 200);
+        assert_eq!(s["idle_us"], 0);
+        assert_eq!(s["parallel_us"], 200);
+        assert_eq!(s["lan_usb_overlap_us"], 200);
+        assert_eq!(s["peak_parallel"], 2);
+        assert_eq!(s["ssd_active_us"], 0);
+        assert_eq!(s, engine.timing_summary());
+        assert_eq!(engine.learned_blocks(), 0);
     }
 
     #[test]

@@ -1066,6 +1066,101 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   </p>
  </div>
 
+
+ <div class="panel">
+  <h3>Timing &amp; Parallelism</h3>
+  <div class="line">
+   <span>Timing status</span>
+   <span id="intTimeStatus">—</span>
+  </div>
+  <div class="line">
+   <span>Observed span</span>
+   <span id="intTimeSpan">—</span>
+  </div>
+  <div class="line">
+   <span>Active read time</span>
+   <span id="intTimeActive">—</span>
+  </div>
+  <div class="line">
+   <span>Idle time between observed reads</span>
+   <span id="intTimeIdle">—</span>
+  </div>
+  <div class="line">
+   <span>Parallel read time</span>
+   <span id="intTimeParallel">—</span>
+  </div>
+  <div class="line">
+   <span>Parallel share of observed span</span>
+   <span id="intTimePercent">—</span>
+  </div>
+  <div class="line">
+   <span>LAN active time</span>
+   <span id="intTimeLan">—</span>
+  </div>
+  <div class="line">
+   <span>USB active time</span>
+   <span id="intTimeUsb">—</span>
+  </div>
+  <div class="line">
+   <span>SSD active time</span>
+   <span id="intTimeSsd">—</span>
+  </div>
+  <div class="line">
+   <span>LAN + USB overlap</span>
+   <span id="intTimeLanUsb">—</span>
+  </div>
+  <div class="line">
+   <span>LAN + SSD overlap</span>
+   <span id="intTimeLanSsd">—</span>
+  </div>
+  <div class="line">
+   <span>USB + SSD overlap</span>
+   <span id="intTimeUsbSsd">—</span>
+  </div>
+  <div class="line">
+   <span>All three sources overlap</span>
+   <span id="intTimeAll">—</span>
+  </div>
+  <div class="line">
+   <span>Peak concurrent reads</span>
+   <span id="intTimePeak">—</span>
+  </div>
+  <div class="line">
+   <span>Peak LAN reads</span>
+   <span id="intTimePeakLan">—</span>
+  </div>
+  <div class="line">
+   <span>Peak USB reads</span>
+   <span id="intTimePeakUsb">—</span>
+  </div>
+  <div class="line">
+   <span>Peak SSD reads</span>
+   <span id="intTimePeakSsd">—</span>
+  </div>
+  <div class="line">
+   <span>Retained intervals</span>
+   <span id="intTimeIntervals">—</span>
+  </div>
+  <div class="line">
+   <span>Dropped intervals</span>
+   <span id="intTimeDropped">—</span>
+  </div>
+  <div class="line">
+   <span>Invalid timing events</span>
+   <span id="intTimeInvalid">—</span>
+  </div>
+  <div class="line">
+   <span>Snapshot age</span>
+   <span id="intTimeAge">—</span>
+  </div>
+  <p class="muted">
+   Latest observed session, up to five seconds of read history.
+   Live timing is independent of learning mode.
+   Idle time is not a measurement of decoder starvation.
+   Snapshot age is not client telemetry age.
+  </p>
+ </div>
+
  <div class="panel">
   <h3>SSD Assist</h3>
   <div class="line">
@@ -2440,8 +2535,77 @@ function renderLearningStatistics(d){
 }
 // END KABOOM 10H2
 
+// KABOOM 10H3
+function renderTimingStatistics(d){
+ const t=d.timing || {};
+ const available=t.available===true;
+
+ function number(key){
+  return available &&
+   Number.isFinite(t[key]) && t[key]>=0
+    ? t[key] : null;
+ }
+
+ const times={
+  intTimeSpan:'observed_span_us',
+  intTimeActive:'active_us',
+  intTimeIdle:'idle_us',
+  intTimeParallel:'parallel_us',
+  intTimeLan:'lan_active_us',
+  intTimeUsb:'usb_active_us',
+  intTimeSsd:'ssd_active_us',
+  intTimeLanUsb:'lan_usb_overlap_us',
+  intTimeLanSsd:'lan_ssd_overlap_us',
+  intTimeUsbSsd:'usb_ssd_overlap_us',
+  intTimeAll:'all_sources_overlap_us'
+ };
+
+ for(const [id,key] of Object.entries(times)){
+  const value=number(key);
+  show(id,value===null
+   ? '—' : (value/1000).toFixed(3)+' ms');
+ }
+
+ const counts={
+  intTimePeak:'peak_parallel',
+  intTimePeakLan:'peak_lan',
+  intTimePeakUsb:'peak_usb',
+  intTimePeakSsd:'peak_ssd',
+  intTimeIntervals:'retained_intervals',
+  intTimeDropped:'dropped_intervals',
+  intTimeInvalid:'invalid_events'
+ };
+
+ for(const [id,key] of Object.entries(counts)){
+  const value=number(key);
+  show(id,value===null ? '—' : String(value));
+ }
+
+ const span=number('observed_span_us');
+ const parallel=number('parallel_us');
+ const age=number('snapshot_age_ms');
+
+ show('intTimePercent',
+  span!==null && span>0 &&
+  parallel!==null && parallel<=span
+   ? (100*parallel/span).toFixed(1)+' %'
+   : '—');
+
+ show('intTimeAge',age===null
+  ? '—' : (age/1000).toFixed(2)+' s');
+
+ show('intTimeStatus',!available
+  ? 'No timing sample'
+  : age!==null && age>2000
+   ? 'Cached snapshot'
+   : 'Latest observed window');
+}
+// END KABOOM 10H3
+
+
 function renderIntelligence(d){
  renderLearningStatistics(d);
+ renderTimingStatistics(d);
  const c=d.running || {};
  const saved=d.settings || {};
  const t=d.telemetry || {};

@@ -212,6 +212,12 @@ fn run() -> io::Result<()> {
             )),
         );
 
+        // KABOOM 10H3: management-only snapshot cache.
+        let timing_cache = std::sync::Mutex::new((
+            None::<std::time::Instant>,
+            serde_json::json!({"available": false}),
+        ));
+
         match ManagementHttp::start_with_library(
             management_state::MANAGEMENT_PORT,
             move || {
@@ -237,6 +243,34 @@ fn run() -> io::Result<()> {
                 let mut state =
                     management_state::snapshot_with_running(&d, &running, &saved, live.as_ref())?;
 
+                let timing = {
+                    let mut cache = timing_cache
+                        .lock()
+                        .map_err(|_| io::Error::other("Timing cache poisoned"))?;
+
+                    let due = cache.0.map_or(true, |last| {
+                        last.elapsed() >= std::time::Duration::from_secs(1)
+                    });
+
+                    if due {
+                        if let Some(engine) = telemetry.as_ref() {
+                            if let Ok(engine) = engine.try_lock() {
+                                cache.1 = engine.timing_summary();
+                                cache.0 = Some(std::time::Instant::now());
+                            }
+                        }
+                    }
+
+                    let mut result = cache.1.clone();
+
+                    result["snapshot_age_ms"] = serde_json::json!(
+                        cache.0.map(|last| last.elapsed().as_millis() as u64)
+                    );
+
+                    result
+                };
+
+                state["timing"] = timing;
                 state["learning"] = learning;
                 state["control_available"] = serde_json::json!(pending.control_available());
 
