@@ -302,7 +302,11 @@ fn run() -> io::Result<()> {
         None if no_ui => println!("Management: DISABLED"),
         None => println!("Management: UNAVAILABLE"),
     }
-    println!("GUI: PENDING");
+    if management.is_some() {
+        println!("GUI: http://127.0.0.1:18774/");
+    } else {
+        println!("GUI: DISABLED OR UNAVAILABLE");
+    }
     println!("========================================");
     println!("Server ready.");
 

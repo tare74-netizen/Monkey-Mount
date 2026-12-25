@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monkey Network Server</title>
+<style>
+:root{
+ color-scheme:dark;
+ --bg:#101318;
+ --panel:#191e26;
+ --line:#303846;
+ --text:#edf1f7;
+ --muted:#99a7b9;
+ --accent:#f4cb55;
+ --green:#65d5a0;
+}
+*{box-sizing:border-box}
+body{
+ margin:0;background:var(--bg);color:var(--text);
+ font:14px system-ui,sans-serif;
+}
+header{
+ padding:22px 28px;border-bottom:1px solid var(--line);
+ display:flex;align-items:center;
+ justify-content:space-between;gap:16px;flex-wrap:wrap;
+}
+h1{font-size:23px;margin:0 0 5px}
+h2{font-size:19px;margin:0 0 18px}
+small,.muted{color:var(--muted)}
+#status{font-weight:600;color:var(--muted)}
+#status.online{color:var(--green)}
+.layout{
+ display:grid;grid-template-columns:210px minmax(0,1fr);
+ min-height:calc(100vh - 100px);
+}
+nav{
+ padding:18px 12px;border-right:1px solid var(--line);
+}
+nav button{
+ display:block;width:100%;text-align:left;
+ border:0;background:transparent;color:var(--muted);
+ font:inherit;padding:12px 15px;border-radius:7px;
+ cursor:pointer;margin-bottom:4px;
+}
+nav button:hover{background:var(--panel)}
+nav button.active{
+ background:var(--panel);color:var(--accent);
+}
+main{padding:26px;min-width:0}
+.page[hidden]{display:none}
+.cards{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+ gap:14px;margin-bottom:18px;
+}
+.card,.panel{
+ background:var(--panel);border:1px solid var(--line);
+ border-radius:10px;padding:18px;
+}
+.value{
+ font-size:26px;font-weight:650;margin-top:8px;
+ font-variant-numeric:tabular-nums;
+}
+.panel{margin-bottom:16px}
+.line{
+ display:flex;justify-content:space-between;
+ gap:14px;padding:10px 0;
+ border-bottom:1px solid var(--line);
+}
+.line:last-child{border:0}
+.line span:last-child{text-align:right;overflow-wrap:anywhere}
+progress{
+ width:100%;height:13px;accent-color:var(--accent);
+}
+.notice{
+ color:var(--accent);padding:12px 0;
+}
+pre{
+ white-space:pre-wrap;overflow-wrap:anywhere;
+ max-height:500px;overflow:auto;
+ font:12px ui-monospace,monospace;
+}
+footer{padding:16px;color:var(--muted);font-size:12px}
+@media(max-width:720px){
+ .layout{grid-template-columns:1fr}
+ nav{display:flex;overflow:auto;border-right:0;
+ border-bottom:1px solid var(--line);padding:8px}
+ nav button{width:auto;white-space:nowrap}
+ main{padding:14px}
+ header{padding:16px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div>
+  <h1>Monkey Network Server</h1>
+  <small>Monkey Incorporate · Rust Engine ·
+   <span id="version">—</span>
+  </small>
+ </div>
+ <div id="status" role="status">Connecting...</div>
+</header>
+
+<div class="layout">
+<nav aria-label="Management">
+ <button class="active" data-page="overview">Overview</button>
+ <button data-page="library">Library</button>
+ <button data-page="settings">Settings</button>
+ <button data-page="learning">Learning</button>
+ <button data-page="events">Event Log</button>
+</nav>
+
+<main>
+<div id="notice" class="notice" hidden></div>
+
+<section class="page" id="overview">
+ <h2>Server Overview</h2>
+ <div class="cards">
+  <div class="card">
+   <small>DATA throughput</small>
+   <div class="value" id="speed">—</div>
+  </div>
+  <div class="card">
+   <small>Active connections</small>
+   <div class="value" id="connections">—</div>
+  </div>
+  <div class="card">
+   <small>Cache hit rate</small>
+   <div class="value" id="hitRate">—</div>
+  </div>
+  <div class="card">
+   <small>Average read latency</small>
+   <div class="value" id="latency">—</div>
+  </div>
+ </div>
+
+ <div class="panel">
+  <h2>RAM Cache</h2>
+  <progress id="cacheBar" max="100" value="0"></progress>
+  <div class="line"><span>Used / budget</span>
+   <span id="cache">—</span></div>
+  <div class="line"><span>Available system memory</span>
+   <span id="memory">—</span></div>
+  <div class="line"><span>Prefetch budget</span>
+   <span id="prefetch">—</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>DATA Service</h2>
+  <div class="line"><span>Listener</span>
+   <span id="listener">—</span></div>
+  <div class="line"><span>Total sent</span>
+   <span id="sent">—</span></div>
+  <div class="line"><span>Read requests</span>
+   <span id="requests">—</span></div>
+  <div class="line"><span>Read failures</span>
+   <span id="failures">—</span></div>
+  <div class="line"><span>Last PAK</span>
+   <span id="lastPak">—</span></div>
+ </div>
+
+ <div class="panel">
+  <h2>CONTROL Service</h2>
+  <div class="line"><span>Availability</span>
+   <span id="control">—</span></div>
+  <div class="line"><span>Telemetry batches</span>
+   <span id="batches">—</span></div>
+  <div class="line"><span>Reported dropped events</span>
+   <span id="dropped">—</span></div>
+ </div>
+</section>
+
+<section class="page" id="library" hidden>
+ <h2>Library</h2>
+ <div class="panel">
+  <p class="muted">Active library folders</p>
+  <pre id="activeRoots">—</pre>
+  <p class="muted">Folder editing will be added next.</p>
+ </div>
+</section>
+
+<section class="page" id="settings" hidden>
+ <h2>Settings</h2>
+ <div class="panel">
+  <p class="muted">Current running configuration</p>
+  <pre id="runningConfig">—</pre>
+  <p class="muted">Settings editor pending.</p>
+ </div>
+</section>
+
+<section class="page" id="learning" hidden>
+ <h2>Learning</h2>
+ <div class="panel">
+  <div class="line"><span>Running learning mode</span>
+   <span id="learningMode">—</span></div>
+  <p class="muted">
+   Learning controls and SSD Assist are not yet available.
+  </p>
+ </div>
+</section>
+
+<section class="page" id="events" hidden>
+ <h2>Server Event Log</h2>
+ <div class="panel">
+  <pre id="eventLog">—</pre>
+ </div>
+</section>
+
+<footer>
+ DATA 18773 · Management 18774 · CONTROL 18775
+ (default ports)
+</footer>
+</main>
+</div>
+
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const show = (id,value) => {
+ $(id).textContent = value ?? '—';
+};
+
+const mib = n => Number.isFinite(n)
+ ? (n / 1048576).toFixed(1) + ' MiB'
+ : '—';
+
+let previous = null;
+
+document.querySelectorAll('nav button').forEach(button => {
+ button.addEventListener('click', () => {
+  document.querySelectorAll('nav button').forEach(b => {
+   b.classList.toggle('active', b === button);
+  });
+  document.querySelectorAll('.page').forEach(page => {
+   page.hidden = page.id !== button.dataset.page;
+  });
+ });
+});
+
+function render(d){
+ const s = d.stats;
+ const c = d.running;
+ const t = d.telemetry;
+ const now = performance.now();
+
+ show('version',d.version);
+ show('status','Online');
+ $('status').classList.add('online');
+
+ $('notice').hidden = !d.restart_required;
+ show('notice','Saved settings differ from running settings.');
+
+ if(previous && s.network_bytes >= previous.bytes
+    && now > previous.time){
+  const rate = (s.network_bytes - previous.bytes)
+    / ((now - previous.time) / 1000);
+
+  show('speed',mib(rate) + '/s');
+ }else{
+  show('speed','—');
+ }
+
+ previous = {bytes:s.network_bytes,time:now};
+
+ show('connections',s.connections);
+
+ const total = s.hits + s.misses;
+ show('hitRate',total > 0
+  ? (100 * s.hits / total).toFixed(1) + ' %'
+  : '—');
+
+ show('latency',s.requests > 0
+  ? (s.read_ns / s.requests / 1000000).toFixed(3) + ' ms'
+  : '—');
+
+ show('cache',mib(s.cache_bytes)+' / '+mib(s.budget_bytes));
+
+ $('cacheBar').value = s.budget_bytes > 0
+  ? Math.min(100,100*s.cache_bytes/s.budget_bytes)
+  : 0;
+
+ show('memory',s.memory_known
+  ? mib(s.memory_available)
+  : 'Unavailable');
+
+ show('prefetch',mib(s.prefetch_bytes));
+ show('listener',c.bind+':'+c.port);
+ show('sent',mib(s.network_bytes));
+ show('requests',s.requests);
+ show('failures',s.failures);
+ show('lastPak',s.last_pak || '—');
+
+ show('control',d.control_available
+  ? 'Available'
+  : 'Disabled or unavailable');
+
+ show('batches',t.available ? t.batches : '—');
+ show('dropped',t.available ? t.dropped_events : '—');
+
+ show('activeRoots',JSON.stringify(c.roots,null,2));
+ show('runningConfig',JSON.stringify(c,null,2));
+
+ show('learningMode',d.control_available
+  ? c.telemetry_mode
+  : 'off');
+
+ show('eventLog',Array.isArray(s.log)
+  ? s.log.map(x=>typeof x==='string'
+    ? x : JSON.stringify(x)).join('\n')
+  : '—');
+}
+
+async function poll(){
+ try{
+  const response = await fetch('/api/state',{
+   cache:'no-store',
+   signal:AbortSignal.timeout(3000)
+  });
+
+  if(!response.ok){
+   throw new Error('HTTP '+response.status);
+  }
+
+  render(await response.json());
+
+ }catch(error){
+  previous = null;
+  show('status','Offline / unavailable');
+  $('status').classList.remove('online');
+  show('speed','—');
+
+ }finally{
+  setTimeout(poll,1000);
+ }
+}
+
+poll();
+</script>
+</body>
+</html>

@@ -411,6 +411,25 @@ fn handle(
         };
     }
 
+    if parts[1] == "/" {
+        let body = include_bytes!("../ui/index.html");
+
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {}\r\n\
+             Cache-Control: no-store\r\n\
+             X-Content-Type-Options: nosniff\r\n\
+             X-Frame-Options: DENY\r\n\
+             Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        )?;
+
+        return stream.write_all(body);
+    }
+
     match parts[1] {
         "/api/state" => match snapshot() {
             Ok(value) => {
@@ -572,6 +591,42 @@ mod tests {
         stream.read_to_string(&mut response).unwrap();
 
         response
+    }
+
+    #[test]
+    fn embedded_dashboard_returns_html() {
+        let server = server();
+
+        let response = request(&server, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.contains("Content-Type: text/html"));
+        assert!(response.contains("X-Frame-Options: DENY"));
+        assert!(response.contains("Content-Security-Policy:"));
+
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+
+        assert_eq!(body, include_str!("../ui/index.html"));
+        assert!(body.contains("Monkey Network Server"));
+        assert!(body.contains("/api/state"));
+    }
+
+    #[test]
+    fn dashboard_rejects_external_host() {
+        let server = server();
+
+        let response = request(&server, b"GET / HTTP/1.1\r\nHost: external.example\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn dashboard_rejects_post() {
+        let server = server();
+
+        let response = request(&server, b"POST / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 405"));
     }
 
     #[test]
