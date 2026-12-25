@@ -144,6 +144,9 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <nav class="nav" aria-label="Main navigation">
 <button type="button" data-view="library" aria-current="page"><svg><use href="#i-grid"/></svg><span>Banana Drive</span></button>
 <button type="button" data-view="drive"><svg><use href="#i-disc"/></svg><span>Network settings</span></button>
+<button type="button" data-view="io">
+<svg><use href="#i-sliders"/></svg>
+<span>I/O Monitor</span></button>
 <button type="button" data-view="advanced"><svg><use href="#i-sliders"/></svg><span>Advanced settings</span></button>
 
 <button type="button" data-view="modules"><svg><use href="#i-chip"/></svg><span>Runtime modules</span></button>
@@ -165,13 +168,78 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <details class="panel" open><summary>Server &amp; library settings</summary><form id="bn-form"><div class="form-grid">
 <label>Enable Network <input id="bn-enabled" type="checkbox"></label><label>Server IPv4 / LAN hostname <input id="bn-host" type="text" placeholder="fileserver.local"></label><label>BNP2 port <input id="bn-port" type="number" min="1" max="65535"></label></div><details><summary>Sources &amp; optional network settings</summary><p class="detail-muted">Blank source filter includes all advertised folders. Folder paths are configured on the server, not on the PS5.</p><div class="form-grid"><label>Server source filter (blank = all) <input id="bn-root" type="text"></label><label>Scan depth <input id="bn-scan_depth" type="number" min="1" max="10"></label><label>Socket timeout (seconds) <input id="bn-timeout_sec" type="number" min="1" max="60"></label><label>Max staging per game (MiB) <input id="bn-cache_limit_mib" type="number" min="32" max="4096"></label><label>Debug details <input id="bn-debug" type="checkbox"></label><label>Persistent log <input id="bn-logging" type="checkbox"></label><label>PS5 notifications <input id="bn-notifications" type="checkbox"></label></div>
 <h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>RAM cache preference (fixed AMPR pool for now) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>Prefetch preference (not applied yet) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check connection</button></div></form></details>
-<details class="panel"><summary>Dual readers (FREE)</summary><form id="df-form"><div class="form-grid">
+<details class="panel"><summary>Storage, Learning &amp; Dual FREE settings</summary><form id="df-form"><div class="form-grid">
+<label>Learning mode
+<select name="telemetry" class="native-select">
+<option value="0">OFF</option>
+<option value="1">LEARN</option>
+<option value="2">DEEP LEARN</option>
+</select></label>
+<label>SSD Assist
+<input name="ssd" type="checkbox"></label>
+<label>SSD capacity (MiB)
+<input name="ssd_mib" type="number"
+min="64" max="16384" step="1" value="1024">
+<small>64 MiB - 16 GiB. Applies after Mount.</small>
+</label>
 <label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>Adaptive USB <input name="adaptive" type="checkbox"></label><label>I/O meter <input name="meter" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
 <label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label>
-</div><div class="form-actions"><button type="submit" class="btn primary">Save Dual readers</button></div><p id="df-status" class="detail-muted">Saved settings apply to Dual games after Refresh Home mount / Install to Home.</p></form></details>
+</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button></div><p id="df-status" class="detail-muted">Saved settings apply to Dual games after Refresh Home mount / Install to Home.</p></form></details>
 <details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><details class="panel"><summary>Installed network games and cache maintenance</summary><button class="btn secondary" type="button" id="bn-installed-refresh">Refresh installed</button> <button class="btn secondary" type="button" id="bn-repair">Repair mounts</button> <button class="btn secondary" type="button" id="bn-preview-cache">Check old cache size</button> <button class="btn secondary" type="button" id="bn-clear-old-cache">Delete / Clear old cache</button><p>Removes unused network cache generations and overlays only. Keeps the latest staged cache, registered games, source files and saves. Close all games first.</p><div id="bn-installed" class="bn-list">No installed list loaded.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
 <div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
+<section id="view-io" class="view"
+aria-labelledby="io-title">
+<div class="heading">
+<h1 id="io-title">I/O Control &amp; Monitor</h1>
+<p>Independent runtime monitoring for network titles.</p>
+</div>
+
+<div class="panel">
+<h2>Runtime monitoring</h2>
+<div class="setting-grid">
+<div class="setting-field">
+<label for="io-title-select">Title</label>
+<select id="io-title-select" class="native-select"></select>
+</div>
+</div>
+<div class="form-actions">
+<button id="io-refresh" class="btn secondary">Refresh titles</button>
+<button id="io-toggle" class="btn primary">Start display</button>
+</div>
+<p id="io-status" class="detail-muted">Display stopped.</p>
+<p id="io-active" class="detail-muted">Not reported.</p>
+</div>
+
+<div class="overview-grid">
+<div class="metric"><small>LAN</small>
+<b id="io-lan">—</b><p>MB/s</p></div>
+<div class="metric"><small>USB</small>
+<b id="io-usb">—</b><p>MB/s</p></div>
+<div class="metric"><small>SSD</small>
+<b>—</b><p>Separate counter unavailable</p></div>
+<div class="metric"><small>LAN + USB</small>
+<b id="io-total">—</b><p>MB/s</p></div>
+<div class="metric"><small>Average latency</small>
+<b id="io-avg">—</b><p>ms</p></div>
+<div class="metric"><small>Peak latency</small>
+<b id="io-peak">—</b><p>ms</p></div>
+<div class="metric"><small>Reads</small>
+<b id="io-reads">—</b></div>
+<div class="metric"><small>Slow reads &gt;20 ms</small>
+<b id="io-slow">—</b></div>
+<div class="metric"><small>Errors</small>
+<b id="io-errors">—</b></div>
+</div>
+
+<div class="panel">
+<h2>Storage &amp; Learning</h2>
+<p>Configure SSD Assist, capacity and learning mode
+in Network settings.</p>
+<button type="button" class="btn secondary"
+data-view="drive">Open settings</button>
+</div>
+</section>
 <section id="view-advanced" class="view" aria-labelledby="settings-title">
     <div class="heading"><h1 id="settings-title">Kraken engine settings</h1>
     <p>Native Kraken v0.3.1 configuration in Banana Drive. These are the real backend settings, not an iframe. <a href="/kraken-settings">Open Banana Drive Settings directly</a></p></div>
@@ -400,7 +468,12 @@ let krakenSettings=null;
 async function loadMeta(){try{const s=await krakenRequest('GET','/api/state');krakenState=s;ui.metadata={mode:'ps5',native_mount:true,detail:'Kraken 0.3.1 · automatic PKG/FPKG, manual folders · '+(s.version||'')};}catch(e){ui.metadata={mode:'unverified',native_mount:false,detail:'Kraken runtime not reachable: '+e.message};}}
 function report(message,error=false){ui.last=message;ui.lastError=error;const box=$('latest-operation');box.textContent=message;box.className='message-box'+(error?' error':' success');const t=$('toast');t.textContent=message;t.className='toast show '+(error?'error':'success');if(ui.toastTimer)clearTimeout(ui.toastTimer);ui.toastTimer=setTimeout(()=>t.classList.remove('show'),6500);}
 function updateStatus(){const native=isNative(),meta=ui.metadata||{};const state=native?'PS5 runtime connected':meta.mode==='host'?'Host browser only':'Runtime not verified';$('engine-state').textContent=state;$('engine-dot').className='dot'+(native?' good':'');$('engine-note').textContent=native?'Kraken handles PKG/FPKG automatically; folder games are detected only until manually requested. No FF/LVD.':'Kraken runtime connection required.';$('platform-badge').replaceChildren(icon('shield'),node('span',null,native?'PS5 connected':'Host / native unavailable'));$('system-env').textContent=meta.mode==='host'?'Linux host':native?'PS5 native':'Not verified';$('system-explain').textContent=meta.detail||'Capability confirmation required';}
-function setView(view){if(!names[view]||rc3Saving||rc3Operation)return;if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;for(const el of document.querySelectorAll('.view'))el.classList.toggle('active',el.id==='view-'+view);for(const el of document.querySelectorAll('[data-view]')){if(el.closest('.nav'))el.setAttribute('aria-current',el.getAttribute('data-view')===view?'page':'false');}$('breadcrumb').textContent=names[view];if(view==='drive'){void bnLoad();if(bnLoaded)bnHomeOptions();}if(view==='library')renderLibrary();if(view==='advanced')void loadKrakenEngineSettings();if(view==='system')void loadMonkeyRuntimeTools();if(view==='modules')void loadModules();window.scrollTo(0,0);}
+function setView(view){
+if(!names.io)names.io='I/O MONITOR';
+if(!names[view]||rc3Saving||rc3Operation)return;if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;
+if(view==='io')void ioLoad();
+else ioStop();
+for(const el of document.querySelectorAll('.view'))el.classList.toggle('active',el.id==='view-'+view);for(const el of document.querySelectorAll('[data-view]')){if(el.closest('.nav'))el.setAttribute('aria-current',el.getAttribute('data-view')===view?'page':'false');}$('breadcrumb').textContent=names[view];if(view==='drive'){void bnLoad();if(bnLoaded)bnHomeOptions();}if(view==='library')renderLibrary();if(view==='advanced')void loadKrakenEngineSettings();if(view==='system')void loadMonkeyRuntimeTools();if(view==='modules')void loadModules();window.scrollTo(0,0);}
 // Group verified Title IDs; keep unknown IDs and individual source paths distinct.
 let rc3Key=null,rc3Group=null,rc3Dirty=false,rc3Saving=false,rc3ProfileToken=0,rc3Config=null,rc3CatalogScope=null;
 const rc3Profiles=new Map();
@@ -1181,49 +1254,146 @@ function bnText(tag,text){const e=document.createElement(tag);e.textContent=text
 function bnButton(text,fn,primary=false){const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'secondary');b.textContent=text;b.onclick=fn;return b;}
 const dfSizes=['initial','min','max'],dfFlags=['free','adaptive','meter'];
 for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8]){const o=document.createElement('option');o.value=String(m*1048576);o.textContent=m+' MiB';s.append(o);}
-function dfApply(v){const f=$('df-form').elements;for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
+function dfApply(v){const f=$('df-form').elements;
+f.namedItem('telemetry').value=String(v.telemetry??0);
+f.namedItem('ssd').checked=Number(v.ssd??0)===1;
+f.namedItem('ssd_mib').value=String(v.ssd_mib??1024);
+for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
 async function dfLoad(){try{dfApply(await bnReq('dual-free'));}catch(e){$('df-status').textContent='Settings unavailable: '+String(e.message||e);}}
-$('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={};for(const k of dfFlags)v[k]=f.namedItem(k).checked?1:0;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])v[k]=Number(f.namedItem(k).value);try{dfApply(await bnReq('dual-free',v));$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';}catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}};
+$('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={
+telemetry:Number(f.namedItem('telemetry').value),
+ssd:f.namedItem('ssd').checked?1:0,
+ssd_mib:Number(f.namedItem('ssd_mib').value)
+};for(const k of dfFlags)v[k]=f.namedItem(k).checked?1:0;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])v[k]=Number(f.namedItem(k).value);try{dfApply(await bnReq('dual-free',v));$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';}catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}};
 void dfLoad();
 function dfActive(line){const a=String(line||'').trim().split(/\s+/);if(a.length!==14||a[0]!=='A1'||a[13]!=='END')return {text:'Running settings: not reported yet (first Dual read, AMPR 0.5.2)',meter:null};const n=a.slice(1,-1).map(Number);return {meter:n[11],text:'Running: FREE '+(n[0]?'ON':'OFF')+' · readers USB '+n[1]+' LAN '+n[2]+' · adaptive '+(n[3]?'ON':'OFF')+' · USB '+n[4]/1048576+'/'+n[5]/1048576+'/'+n[6]/1048576+' MiB · '+n[7]+'/'+n[8]+' ms · fill '+n[9]+'% · gap '+n[10]+' MiB · meter '+(n[11]?'ON':'OFF')};}
-function dualMeter(row,game){
- const box=node('div','detail-muted'),value=node('p','detail-muted',''),active=node('p','detail-muted','');
- let running=false,last=null,timer=null,seq=0;
- const button=bnButton('Live I/O',()=>{
-  running=!running;clearTimeout(timer);last=null;seq++;
-  button.textContent=running?'Stop I/O display':'Live I/O';
-  value.textContent=running?'Reading counters…':'';
-  if(running)poll(seq);
- });
- async function poll(epoch){
-  if(!running||epoch!==seq||!row.isConnected)return;
-  try{
-   const msg=await bnReq('dual-meter',{title_id:game.title_id});
-   if(!running||epoch!==seq||!row.isConnected)return;
-   const state=dfActive(msg.active);active.textContent=state.text;
-   const fields=String(msg.sample||'').trim().split(/\s+/);
-   if(state.meter===0){value.textContent='Meter is OFF for this mount.';last=null;}
-   else if(fields.length!==12||fields[0]!=='D1'||fields[11]!=='END'){
-    value.textContent='Waiting for Dual reads. Remount with Dual ON if needed.';last=null;
-   }else{
-    const a=fields.slice(1,-1).map(Number);
-    if(!a.every(Number.isSafeInteger)||a.some(x=>x<0))throw Error('Invalid sample');
-    const [ms,u,l,n,us,peak,slow,usbDown,errors,lanDown]=a;
-    let rate='Waiting for next sample';
-    if(last&&ms===last[0])rate='Idle or no new sample';
-    if(last&&ms>last[0]&&u>=last[1]&&l>=last[2]){
-      const scale=1/((ms-last[0])*1000),usb=(u-last[1])*scale,lan=(l-last[2])*scale;
-      rate='USB '+usb.toFixed(1)+' · LAN '+lan.toFixed(1)+' · Total '+(usb+lan).toFixed(1)+' MB/s';
-    }
-    value.textContent=rate+' | Session '+n+' reads · avg '+(us/Math.max(1,n)/1000).toFixed(2)+' ms · max '+(peak/1000).toFixed(1)+' ms · >20 ms '+slow+' · errors '+errors+(usbDown?' · USB failed':'')+(lanDown?' · LAN failed':'');
-    last=a;
-   }
-  }catch(e){if(epoch===seq)value.textContent='Meter unavailable: '+String(e.message||e);}
-  if(running&&epoch===seq&&row.isConnected)timer=setTimeout(()=>poll(epoch),1100);
+
+let ioRunning=false,ioTimer=null,ioLast=null,ioEpoch=0;
+
+function ioReset(){
+ ioLast=null;
+ for(const k of ['lan','usb','total','avg','peak',
+                 'reads','slow','errors']){
+  $('io-'+k).textContent='—';
  }
- box.append(button,value,active);row.append(box);
+ $('io-active').textContent='Not reported.';
 }
-async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);if(game.read_mode==="split")dualMeter(row,game);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
+
+function ioStop(){
+ ioRunning=false;
+ ioEpoch++;
+ clearTimeout(ioTimer);
+ ioReset();
+ $('io-toggle').textContent='Start display';
+ $('io-status').textContent='Display stopped.';
+}
+
+async function ioLoad(){
+ ioStop();
+ const epoch=ioEpoch;
+ const select=$('io-title-select');
+ const previous=select.value;
+ $('io-status').textContent='Loading titles…';
+ try{
+  const data=await bnReq('installed');
+  if(epoch!==ioEpoch||ui.view!=='io')return;
+  select.replaceChildren();
+  for(const game of data.games||[]){
+   const opt=document.createElement('option');
+   opt.value=game.title_id;
+   opt.textContent=(game.title_name||game.title_id)
+                   +' · '+game.title_id;
+   select.append(opt);
+  }
+  if([...select.options].some(o=>o.value===previous))
+   select.value=previous;
+  $('io-status').textContent=select.options.length
+   ?'Ready. Select title and start display.'
+   :'No installed network titles.';
+ }catch(e){
+  if(epoch===ioEpoch)
+   $('io-status').textContent=String(e.message||e);
+ }
+}
+
+async function ioPoll(epoch){
+ if(!ioRunning||epoch!==ioEpoch||ui.view!=='io')return;
+ try{
+  const msg=await bnReq('dual-meter',{
+   title_id:$('io-title-select').value
+  });
+  if(!ioRunning||epoch!==ioEpoch)return;
+
+  const state=dfActive(msg.active);
+  $('io-active').textContent=state.text;
+
+  const f=String(msg.sample||'').trim().split(/\s+/);
+  if(state.meter===0){
+   ioReset();
+   $('io-active').textContent=state.text;
+   $('io-status').textContent='Runtime meter OFF for this mount.';
+  }else if(f.length!==12||f[0]!=='D1'||f[11]!=='END'){
+   ioReset();
+   $('io-active').textContent=state.text;
+   $('io-status').textContent='Waiting for runtime counters.';
+  }else{
+   const a=f.slice(1,-1).map(Number);
+   if(!a.every(Number.isSafeInteger)||a.some(x=>x<0))
+    throw Error('Invalid runtime sample');
+
+   const [ms,u,l,n,us,peak,slow,usbDown,errors,lanDown]=a;
+
+   $('io-reads').textContent=n;
+   $('io-slow').textContent=slow;
+   $('io-errors').textContent=errors;
+   $('io-avg').textContent=n?(us/n/1000).toFixed(2):'—';
+   $('io-peak').textContent=n?(peak/1000).toFixed(2):'—';
+
+   let status='Waiting for next sample.';
+   for(const k of ['lan','usb','total'])
+    $('io-'+k).textContent='—';
+
+   if(ioLast&&ms===ioLast[0]){
+    status='Idle or no new runtime sample.';
+   }else if(ioLast&&ms>ioLast[0]&&
+            u>=ioLast[1]&&l>=ioLast[2]){
+    const scale=1/((ms-ioLast[0])*1000);
+    const usb=(u-ioLast[1])*scale;
+    const lan=(l-ioLast[2])*scale;
+    $('io-usb').textContent=usb.toFixed(1);
+    $('io-lan').textContent=lan.toFixed(1);
+    $('io-total').textContent=(usb+lan).toFixed(1);
+    status='Receiving runtime counters.';
+   }
+
+   if(usbDown)status+=' USB failed.';
+   if(lanDown)status+=' LAN failed.';
+   $('io-status').textContent=status;
+   ioLast=a;
+  }
+ }catch(e){
+  if(epoch===ioEpoch){
+   ioReset();
+   $('io-status').textContent='Unavailable: '+String(e.message||e);
+  }
+ }
+ if(ioRunning&&epoch===ioEpoch&&ui.view==='io')
+  ioTimer=setTimeout(()=>ioPoll(epoch),1100);
+}
+
+$('io-refresh').onclick=()=>void ioLoad();
+$('io-title-select').onchange=ioStop;
+$('io-toggle').onclick=()=>{
+ if(ioRunning){ioStop();return;}
+ if(!$('io-title-select').value)return;
+ ioReset();
+ ioRunning=true;
+ $('io-toggle').textContent='Stop display';
+ $('io-status').textContent='Reading counters…';
+ void ioPoll(++ioEpoch);
+};
+
+async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
 $('bn-preview-cache').onclick=()=>bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache',preview:true});bnStatus({...v,eligible_mib:(Number(v.eligible_bytes||0)/1048576).toFixed(2)});},true);
 $('bn-clear-old-cache').onclick=()=>{if(!confirm('Delete unused Banana Network cache generations and old runtime overlays? Current and registered caches, original games and saves are kept.'))return;bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache'});bnStatus({...v,freed_mib:(Number(v.freed_bytes||0)/1048576).toFixed(2)});},true);};
 $('bn-installed-refresh').onclick=()=>bnRun(bnInstalled);$('bn-repair').onclick=()=>bnRun(async()=>{bnStatus(await bnReq('repair',{}));await bnInstalled();},true);
