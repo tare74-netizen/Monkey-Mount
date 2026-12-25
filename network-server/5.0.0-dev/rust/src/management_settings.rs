@@ -5,6 +5,56 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+// Classify live settings without changing the running services.
+// Only fields with existing runtime controls are selected here.
+#[derive(Debug, Clone)]
+pub struct RuntimeSettingsPlan {
+    effective: Config,
+    restart_required: bool,
+}
+
+impl RuntimeSettingsPlan {
+    pub fn new(running: &Config, pending: &Config) -> io::Result<Self> {
+        running.validate()?;
+        pending.validate()?;
+
+        let mut effective = running.clone();
+
+        effective.connections = pending.connections;
+        effective.cache_mib = pending.cache_mib;
+        effective.prefetch_mib = pending.prefetch_mib;
+        effective.adaptive = pending.adaptive;
+        effective.memory_guard = pending.memory_guard;
+        effective.reserve_mib = pending.reserve_mib;
+
+        // An inactive CONTROL service has no live admission controller.
+        if running.control_enabled {
+            effective.control_connections = pending.control_connections;
+        }
+
+        effective.validate()?;
+
+        let restart_required = effective != *pending;
+
+        Ok(Self {
+            effective,
+            restart_required,
+        })
+    }
+
+    pub fn effective(&self) -> &Config {
+        &self.effective
+    }
+
+    pub fn restart_required(&self) -> bool {
+        self.restart_required
+    }
+
+    pub fn has_live_changes(&self, running: &Config) -> bool {
+        self.effective != *running
+    }
+}
+
 pub struct ManagementSettings {
     path: PathBuf,
     pending: Mutex<Config>,
@@ -223,5 +273,165 @@ mod tests {
         };
 
         assert!(ManagementSettings::new(t.path(), invalid).is_err());
+    }
+}
+
+#[cfg(test)]
+mod runtime_plan_tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_settings_require_no_action() {
+        let running = Config::default();
+
+        let plan = RuntimeSettingsPlan::new(&running, &running).unwrap();
+
+        assert!(!plan.has_live_changes(&running));
+        assert!(!plan.restart_required());
+    }
+
+    #[test]
+    fn live_settings_do_not_require_restart() {
+        let running = Config::default();
+
+        let pending = Config {
+            connections: 8,
+            cache_mib: 256,
+            prefetch_mib: 16,
+            adaptive: !running.adaptive,
+            memory_guard: !running.memory_guard,
+            reserve_mib: 1024,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective(), &pending);
+        assert!(plan.has_live_changes(&running));
+        assert!(!plan.restart_required());
+    }
+
+    #[test]
+    fn listener_changes_require_restart() {
+        let running = Config::default();
+
+        let pending = Config {
+            port: 18776,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective().port, running.port);
+        assert!(!plan.has_live_changes(&running));
+        assert!(plan.restart_required());
+    }
+
+    #[test]
+    fn mixed_changes_preserve_restart_only_fields() {
+        let running = Config::default();
+
+        let pending = Config {
+            connections: 16,
+            cache_mib: 512,
+            port: 18776,
+            depth: 8,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective().connections, 16);
+        assert_eq!(plan.effective().cache_mib, 512);
+        assert_eq!(plan.effective().port, running.port);
+        assert_eq!(plan.effective().depth, running.depth);
+        assert!(plan.has_live_changes(&running));
+        assert!(plan.restart_required());
+    }
+
+    #[test]
+    fn active_control_limit_is_independent() {
+        let running = Config {
+            control_enabled: true,
+            ..Config::default()
+        };
+
+        let pending = Config {
+            control_connections: 8,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective().control_connections, 8);
+        assert_eq!(plan.effective().connections, running.connections);
+
+        assert!(!plan.restart_required());
+    }
+
+    #[test]
+    fn inactive_control_limit_remains_pending() {
+        let running = Config {
+            control_enabled: false,
+            ..Config::default()
+        };
+
+        let pending = Config {
+            control_connections: 8,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(
+            plan.effective().control_connections,
+            running.control_connections
+        );
+
+        assert!(plan.restart_required());
+    }
+
+    #[test]
+    fn control_lifecycle_remains_pending() {
+        let running = Config::default();
+
+        let pending = Config {
+            control_enabled: true,
+            telemetry_queue_capacity: 2048,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective(), &running);
+        assert!(plan.restart_required());
+    }
+
+    #[test]
+    fn invalid_pending_settings_are_rejected() {
+        let running = Config::default();
+
+        let pending = Config {
+            connections: 0,
+            ..running.clone()
+        };
+
+        assert!(RuntimeSettingsPlan::new(&running, &pending).is_err());
+    }
+
+    #[test]
+    fn learning_mode_remains_pending() {
+        let running = Config::default();
+
+        let pending = Config {
+            telemetry_mode: crate::config::TelemetryMode::DeepLearn,
+            ..running.clone()
+        };
+
+        let plan = RuntimeSettingsPlan::new(&running, &pending).unwrap();
+
+        assert_eq!(plan.effective().telemetry_mode, running.telemetry_mode);
+
+        assert!(plan.restart_required());
     }
 }
