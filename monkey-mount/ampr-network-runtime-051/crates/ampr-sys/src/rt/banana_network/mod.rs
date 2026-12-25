@@ -323,6 +323,11 @@ static PEAK:AtomicU64=AtomicU64::new(0);
 static LAST:AtomicU64=AtomicU64::new(0);
 static REPORT:Mutex=Mutex::new();
 
+/// The meter's API for DEEP LEARN: the same counters its page shows.
+pub(crate) fn meter_snapshot()->[u64;7]{
+    let o=Ordering::Relaxed;
+    [USB_BYTES.load(o),LAN_BYTES.load(o),READS.load(o),MICROS.load(o),PEAK.load(o),LONG.load(o),ERRORS.load(o)]
+}
 pub(crate) fn sample(start:u64,local:bool,bytes:usize,ok:bool){
     use core::fmt::Write;
     let now=sys::monotonic_ns();
@@ -457,6 +462,9 @@ pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn
         let Some(len)=telemetry::encode(&mut body,&archive,session,TELEMETRY.dropped(),root,&events[..n],&mut |v,out|{
             ampr_format::zstd::volume_name(u32::from(v),out).ok().map(str::len)
         }) else{continue};
+        let len=if dual_config().telemetry==2{
+            telemetry::append_meter(&mut body,len,&meter_snapshot()).unwrap_or(len)
+        }else{len};
         let sent=(||->Result<bool>{
             if conn.is_none(){conn=Some(Conn::open(cfg.ip,cfg.port,2)?);}
             let c=conn.as_mut().ok_or(Error::Io)?;

@@ -12,6 +12,8 @@ const CAPACITY: usize = 2048;
 const NAME_MAX: usize = 32;
 const EVENT_BYTES: usize = 28;
 const HEAD_BYTES: usize = 40;
+/// Meter counters appended by DEEP LEARN: seven u64 after the events.
+pub(crate) const METER_BYTES: usize = 56;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Event {
@@ -104,7 +106,7 @@ impl Ring {
 
 /// Largest batch that fits one request whatever volumes it names.
 pub(crate) fn batch_limit(root_len: usize) -> usize {
-    (BODY_MAX.saturating_sub(HEAD_BYTES + 1 + root_len) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
+    (BODY_MAX.saturating_sub(HEAD_BYTES + 1 + root_len + METER_BYTES) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
 }
 
 struct Out<'a> {
@@ -159,6 +161,17 @@ pub(crate) fn encode(
         o.put(&[e.source, u8::from(e.ok)])?;
     }
     Some(o.len)
+}
+
+/// Turns an encoded "MTL1" batch into "MTL2" carrying the meter's cumulative
+/// counters: usb bytes, lan bytes, reads, micros, peak us, slow reads, errors.
+pub(crate) fn append_meter(buf: &mut [u8; BODY_MAX], len: usize, meter: &[u64; 7]) -> Option<usize> {
+    let tail = buf.get_mut(len..len.checked_add(METER_BYTES)?)?;
+    for (out, value) in tail.chunks_exact_mut(8).zip(meter) {
+        out.copy_from_slice(&value.to_be_bytes());
+    }
+    buf[..4].copy_from_slice(b"MTL2");
+    Some(len + METER_BYTES)
 }
 
 #[cfg(test)]
@@ -227,7 +240,8 @@ mod tests {
                 t.fill(b'v');
                 Some(NAME_MAX)
             });
-            assert!(len.unwrap() <= BODY_MAX);
+            // A root leaving no room for one event disables the channel.
+            assert!(n == 0 || append_meter(&mut buf, len.unwrap(), &[1; 7]).is_some());
         }
     }
 }

@@ -1354,7 +1354,7 @@ pub(crate) mod dual_readers {
             }
         }
         // Optional: without a spare thread the readers simply run unobserved.
-        if ready && config.telemetry && crate::rt::thread_hooks::reserve(false) {
+        if ready && config.telemetry > 0 && crate::rt::thread_hooks::reserve(false) {
             let mut thread: *mut c_void = core::ptr::null_mut();
             let rc = unsafe {
                 crate::rt::thread_hooks::create_counted(

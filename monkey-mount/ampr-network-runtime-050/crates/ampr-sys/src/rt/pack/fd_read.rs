@@ -1198,7 +1198,7 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
         }
     };
 
-    let meter = super::super::banana_network::dual_config().meter;
+    let meter = super::super::banana_network::dual_config().metering();
     let observed = super::super::banana_network::TELEMETRY.enabled.load(Ordering::Relaxed);
     let started = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
     let mut source = super::super::banana_network::telemetry::SOURCE_LAN;
@@ -1293,7 +1293,7 @@ pub(crate) unsafe fn dual_drain_usb(
         *v = SceKernelIovec { iov_base: job.5.cast(), iov_len: job.4 };
     }
 
-    let meter = net::dual_config().meter;
+    let meter = net::dual_config().metering();
     let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
     let started = if meter || observed || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
     let usb_ok = usable && net::read_usb_vectored_for_dual(volume, begin, &mut iov[..count]).is_ok();
