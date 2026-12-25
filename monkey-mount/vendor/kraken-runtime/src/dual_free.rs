@@ -18,8 +18,8 @@ const KEYS: [(&str, u64, u64, u64); 14] = [
     ("fill", 75, 1, 100),
     ("gap_mib", 32, 0, 4096),
     ("meter", 0, 0, 1),
-    // Read metadata to Network Server 5.
-    ("telemetry", 0, 0, 1),
+    // Read metadata to Network Server 5: 0 off, 1 LEARN, 2 DEEP LEARN.
+    ("telemetry", 0, 0, 2),
     // SSD assist and its size limit.
     ("ssd", 0, 0, 1),
     ("ssd_mib", 1024, 64, 16384),

@@ -109,7 +109,7 @@ func (l *Learner) ssdPlan(r ssdRequest) []byte {
 			continue
 		}
 		// Demand, weighted up where console reads were slow.
-		rows = append(rows, row{name, uint32(key.Offset / block), uint64(rec.Count) + 4*uint64(rec.SlowReads)})
+		rows = append(rows, row{name, uint32(key.Offset / block), uint64(rec.Count) + 4*uint64(rec.SlowReads) + 4*uint64(rec.ContendedReads)})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]

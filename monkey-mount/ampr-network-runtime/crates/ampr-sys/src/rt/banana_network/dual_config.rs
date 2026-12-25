@@ -7,8 +7,8 @@ pub struct DualConfig {
     pub free: bool,
     pub lan_lanes: u32,
     pub meter: bool,
-    /// Send read metadata to the Network Server. Off unless asked for.
-    pub telemetry: bool,
+    /// Read metadata to the Network Server: 0 off, 1 LEARN, 2 DEEP LEARN.
+    pub telemetry: u8,
     /// Serve and build the SSD block map, within `ssd_mib`.
     pub ssd: bool,
     pub ssd_mib: u32,
@@ -16,8 +16,12 @@ pub struct DualConfig {
 }
 
 impl DualConfig {
+    /// DEEP LEARN needs the meter's counters even when its page is off.
+    pub fn metering(&self) -> bool {
+        self.meter || self.telemetry == 2
+    }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: false, ssd: false, ssd_mib: 1024, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_mib: 1024, usb: FreeSettings::default() }
     }
 
     /// `key=value` lines. Any unknown key or bad value rejects the whole file.
@@ -38,7 +42,7 @@ impl DualConfig {
                 "free" => c.free = flag()?,
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "meter" => c.meter = flag()?,
-                "telemetry" => c.telemetry = flag()?,
+                "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
                 "ssd_mib" => c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?,
                 "adaptive" => c.usb.adaptive = flag()?,

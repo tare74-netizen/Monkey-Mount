@@ -35,6 +35,13 @@ type teleBatch struct {
 	root             string
 	names            map[uint16]string
 	events           []teleEvent
+	deep             bool
+	meter            meterSnapshot
+}
+
+// The console meter's cumulative counters, sent by DEEP LEARN.
+type meterSnapshot struct {
+	USBBytes, LANBytes, Reads, Micros, PeakUS, Slow, Errors uint64
 }
 
 type teleStats struct {
@@ -56,7 +63,7 @@ func parseTelemetry(p []byte) (teleBatch, error) {
 		Session, Dropped uint64
 		RootLen, Count   uint16
 	}
-	if binary.Read(r, binary.BigEndian, &head) != nil || string(head.Magic[:]) != "MTL1" || head.Count == 0 || head.Count > teleMax {
+	if binary.Read(r, binary.BigEndian, &head) != nil || (string(head.Magic[:]) != "MTL1" && string(head.Magic[:]) != "MTL2") || head.Count == 0 || head.Count > teleMax {
 		return b, invalid
 	}
 	b.archive, b.session, b.dropped = head.Archive, head.Session, head.Dropped
@@ -89,7 +96,12 @@ func parseTelemetry(p []byte) (teleBatch, error) {
 		}
 		b.names[v.Volume] = name
 	}
-	if r.Len() != int(head.Count)*28 {
+	b.deep = string(head.Magic[:]) == "MTL2"
+	tail := 0
+	if b.deep {
+		tail = 56
+	}
+	if r.Len() != int(head.Count)*28+tail {
 		return b, invalid
 	}
 	for i := 0; i < int(head.Count); i++ {
@@ -103,6 +115,9 @@ func parseTelemetry(p []byte) (teleBatch, error) {
 			return b, invalid
 		}
 		b.events = append(b.events, teleEvent{w.End, w.Offset, w.Length, w.Latency, w.Volume, w.Source, w.OK == 1})
+	}
+	if b.deep && binary.Read(r, binary.BigEndian, &b.meter) != nil {
+		return b, invalid
 	}
 	return b, nil
 }
@@ -172,7 +187,11 @@ func (l *Learner) processTelemetry(b teleBatch) {
 		l.teleStats.rejected.Add(uint64(len(b.events)))
 		return
 	}
-	for _, ev := range b.events {
+	var busy []bool
+	if b.deep {
+		busy = l.deep.observe(b)
+	}
+	for i, ev := range b.events {
 		row, ok := l.server.lookup(prefix + b.names[ev.volume])
 		if !ok || row.Suffix != ".pak" || ev.length == 0 || row.Size <= 0 ||
 			ev.offset >= uint64(row.Size) || uint64(ev.length) > uint64(row.Size)-ev.offset {
@@ -231,6 +250,9 @@ func (l *Learner) processTelemetry(b teleBatch) {
 		}
 		if ev.latency > teleSlow {
 			countUp(&r.SlowReads)
+			if b.deep && busy[i] {
+				countUp(&r.ContendedReads)
+			}
 		}
 		p.dirty = true
 	}

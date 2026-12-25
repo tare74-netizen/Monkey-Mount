@@ -42,6 +42,7 @@ type LearnRecord struct {
  SSDLatency uint32 `json:"ssd_latency_us,omitempty"`
  LANLatency uint32 `json:"lan_latency_us,omitempty"`
  SlowReads uint32 `json:"slow_reads,omitempty"`
+ ContendedReads uint32 `json:"contended_reads,omitempty"` // DEEP LEARN
 }
 type LearnEvent struct {
  row Row
@@ -76,6 +77,7 @@ type Learner struct {
  active atomic.Int64
  tele chan teleBatch
  teleStats teleStats
+ deep deepStats
  ssdPlans chan ssdQuery
  holdUntil atomic.Int64 // no learning while a console builds its SSD map
 }
@@ -103,7 +105,7 @@ func (l *Learner) observe(e LearnEvent) {
  select { case l.queue <- e: default: l.dropped.Add(1) }
 }
 func (l *Learner) stats() map[string]any {
- return map[string]any{"telemetry":l.teleStats.snapshot(),"mode":l.mode,"observations":l.observed.Load(),"dropped":l.dropped.Load(),"scheduled":l.scheduled.Load(),"prediction_matches":l.matched.Load(),"prediction_expired":l.expired.Load(),"registry_errors":l.errors.Load(),"registry_saves":l.saves.Load(),"skipped":l.skips.Load(),"fallbacks":l.fallbacks.Load(),"active_profiles":l.active.Load(),"max_registry_bytes":learnMaxFile}
+ return map[string]any{"telemetry":l.teleStats.snapshot(),"deep_learn":l.deep.snapshot(),"mode":l.mode,"observations":l.observed.Load(),"dropped":l.dropped.Load(),"scheduled":l.scheduled.Load(),"prediction_matches":l.matched.Load(),"prediction_expired":l.expired.Load(),"registry_errors":l.errors.Load(),"registry_saves":l.saves.Load(),"skipped":l.skips.Load(),"fallbacks":l.fallbacks.Load(),"active_profiles":l.active.Load(),"max_registry_bytes":learnMaxFile}
 }
 // A packed library folder is the identity boundary. Revision keys prevent use
 // of stale block locations. No console lifecycle events are required.
