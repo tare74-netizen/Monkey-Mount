@@ -115,6 +115,20 @@ impl ServerDispatcher {
         outcome.reply
     }
 
+    fn record_request_error(&self, request: &Request, status: u32) {
+        let detail = if matches!(request.op, OP_STAT | OP_READ | OP_MIRROR_READ) {
+            let limit = request.payload.len().min(384);
+            String::from_utf8_lossy(&request.payload[..limit]).into_owned()
+        } else {
+            String::new()
+        };
+
+        self.stats.record_event(&format!(
+            "Request failed: op={} status={} {}",
+            request.op, status, detail
+        ));
+    }
+
     pub fn execute(&self, request: &Request) -> Reply {
         self.execute_connection(request, &mut ConnectionContext::new())
     }
@@ -128,6 +142,7 @@ impl ServerDispatcher {
             Ok(operation) => operation,
             Err(status) => {
                 self.stats.record_failure();
+                self.record_request_error(request, status);
                 return Reply::error(status);
             }
         };
@@ -165,6 +180,9 @@ impl ServerDispatcher {
 
         if reply.status != STATUS_OK {
             self.stats.record_failure();
+            self.record_request_error(request, reply.status);
+        } else if request.op == OP_CATALOG {
+            self.stats.record_event("Catalogue refreshed");
         }
 
         reply
@@ -336,6 +354,79 @@ mod tests {
 
         assert_eq!(r.status, STATUS_NOT_FOUND);
         assert_eq!(s.prefetch().stats().jobs, 0);
+    }
+
+    #[test]
+    fn request_errors_are_logged_once() {
+        let s = server();
+
+        let r = s.execute(&request(OP_READ, b"missing.pak".to_vec(), 1));
+
+        assert_eq!(r.status, STATUS_NOT_FOUND);
+
+        let events = s.stats().event_log();
+
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("Request failed:"));
+        assert!(events[0].contains("missing.pak"));
+        assert!(events[0].contains(&format!("status={}", STATUS_NOT_FOUND)));
+
+        let r = s.execute(&request(u32::MAX, vec![], 0));
+
+        assert_eq!(r.status, STATUS_INVALID);
+        assert_eq!(s.stats().event_log().len(), 2);
+
+        let snapshot = s.stats().snapshot(
+            s.engine().stats(),
+            s.engine().cache().stats(),
+            s.engine().shared_stats(),
+        );
+
+        assert_eq!(snapshot["failures"], 2);
+    }
+
+    #[test]
+    fn catalogue_refresh_is_logged() {
+        let s = server();
+
+        let r = s.execute(&request(OP_CATALOG, vec![], 0));
+
+        assert_eq!(r.status, STATUS_OK);
+
+        let events = s.stats().event_log();
+
+        assert_eq!(events.len(), 1);
+        assert!(events[0].ends_with("Catalogue refreshed"));
+    }
+
+    #[test]
+    fn successful_stats_and_packages_do_not_log() {
+        let s = server();
+
+        for op in [OP_STATS, OP_PACKAGES] {
+            let r = s.execute(&request(op, vec![], 0));
+            assert_eq!(r.status, STATUS_OK);
+        }
+
+        assert!(s.stats().event_log().is_empty());
+    }
+
+    #[test]
+    fn request_error_does_not_log_control_payload() {
+        let s = server();
+
+        let r = s.execute(&request(
+            OP_TELEMETRY,
+            b"private-control-payload".to_vec(),
+            0,
+        ));
+
+        assert_eq!(r.status, STATUS_INVALID);
+
+        let events = s.stats().event_log();
+
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].contains("private-control-payload"));
     }
 
     #[test]
