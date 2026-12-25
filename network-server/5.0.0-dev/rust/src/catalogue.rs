@@ -11,6 +11,25 @@ use std::path::{Path, PathBuf};
 
 const MAX_CATALOGUE: usize = 4 * 1024 * 1024;
 
+#[derive(Debug)]
+pub(crate) struct CatalogueOverflow;
+
+impl std::fmt::Display for CatalogueOverflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Catalogue exceeds 4 MiB")
+    }
+}
+
+impl std::error::Error for CatalogueOverflow {}
+
+fn check_catalogue_size(size: usize) -> io::Result<()> {
+    if size > MAX_CATALOGUE {
+        return Err(io::Error::other(CatalogueOverflow));
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
     pub path: String,
@@ -265,9 +284,7 @@ impl Catalogue {
 
         let encoded = serde_json::to_vec(&ordered).map_err(io::Error::other)?;
 
-        if encoded.len() > MAX_CATALOGUE {
-            return Err(invalid("Catalogue exceeds 4 MiB"));
-        }
+        check_catalogue_size(encoded.len())?;
 
         Ok(Self {
             rows,
@@ -316,7 +333,7 @@ pub fn verify_row(row: &Row, file: &File) -> io::Result<()> {
     let st = file.metadata()?;
 
     if st.len() != row.size || identity(file, &st)? != row.revision {
-        return Err(invalid("File revision changed"));
+        return Err(io::Error::other("File revision changed"));
     }
 
     Ok(())
@@ -548,7 +565,12 @@ mod tests {
 
         fs::write(t.0.join("Example/data.pak"), b"changed content").unwrap();
 
-        assert!(open_row(row).is_err());
+        let error = open_row(row).unwrap_err();
+
+        assert_eq!(
+            crate::data_dispatch::Reply::from_io(error).status,
+            crate::protocol::STATUS_IO,
+        );
     }
 
     #[test]
@@ -566,5 +588,26 @@ mod tests {
             assert!(row.get("rel").is_none());
             assert!(row.get("revision").is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod error_compatibility_tests {
+    use super::*;
+    use crate::data_dispatch::Reply;
+    use crate::protocol::*;
+
+    #[test]
+    fn catalogue_size_boundary() {
+        assert!(check_catalogue_size(0).is_ok());
+        assert!(check_catalogue_size(MAX_CATALOGUE).is_ok());
+
+        let error = check_catalogue_size(MAX_CATALOGUE + 1).unwrap_err();
+
+        let reply = Reply::from_io(error);
+
+        assert_eq!(reply.status, STATUS_OVERFLOW);
+        assert_eq!(reply.value, 0);
+        assert!(reply.body.is_empty());
     }
 }

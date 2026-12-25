@@ -34,6 +34,14 @@ impl Reply {
     }
 
     pub fn from_io(error: io::Error) -> Self {
+        if error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<crate::catalogue::CatalogueOverflow>())
+            .is_some()
+        {
+            return Self::error(STATUS_OVERFLOW);
+        }
+
         Self::error(match error.kind() {
             io::ErrorKind::NotFound => STATUS_NOT_FOUND,
             io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => STATUS_INVALID,
@@ -368,5 +376,28 @@ mod tests {
         assert_eq!(&bytes[12..20], &10u64.to_be_bytes());
         assert_eq!(&bytes[20..24], &3u32.to_be_bytes());
         assert_eq!(&bytes[24..], b"abc");
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_error_codes_preserved() {
+        for (kind, expected) in [
+            (io::ErrorKind::NotFound, STATUS_NOT_FOUND),
+            (io::ErrorKind::InvalidInput, STATUS_INVALID),
+            (io::ErrorKind::InvalidData, STATUS_INVALID),
+            (io::ErrorKind::PermissionDenied, STATUS_IO),
+            (io::ErrorKind::UnexpectedEof, STATUS_IO),
+            (io::ErrorKind::Other, STATUS_IO),
+        ] {
+            let reply = Reply::from_io(io::Error::new(kind, "fixture"));
+
+            assert_eq!(reply.status, expected);
+            assert_eq!(reply.value, 0);
+            assert!(reply.body.is_empty());
+        }
     }
 }
