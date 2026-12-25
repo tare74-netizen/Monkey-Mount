@@ -26,6 +26,9 @@ pub struct Config {
     pub depth: u32,
     pub memory_guard: bool,
     pub reserve_mib: u32,
+    pub control_enabled: bool,
+    pub control_connections: u32,
+    pub telemetry_queue_capacity: usize,
 }
 
 impl Default for Config {
@@ -42,6 +45,9 @@ impl Default for Config {
             depth: 5,
             memory_guard: true,
             reserve_mib: 512,
+            control_enabled: false,
+            control_connections: crate::connections::DEFAULT_CONTROL_LIMIT,
+            telemetry_queue_capacity: crate::telemetry_queue::DEFAULT_QUEUE_CAPACITY,
         }
     }
 }
@@ -105,6 +111,21 @@ impl Config {
             || !(128..=32768).contains(&self.reserve_mib)
         {
             return Err(invalid("Setting out of range"));
+        }
+
+        if !(1..=crate::control_server::MAX_CONTROL_CONNECTIONS).contains(&self.control_connections)
+        {
+            return Err(invalid("Invalid CONTROL connection limit"));
+        }
+
+        if !(1..=crate::telemetry_queue::MAX_QUEUE_CAPACITY)
+            .contains(&self.telemetry_queue_capacity)
+        {
+            return Err(invalid("Invalid telemetry queue capacity"));
+        }
+
+        if self.control_enabled && self.port == crate::control_server::CONTROL_PORT {
+            return Err(invalid("DATA and CONTROL ports conflict"));
         }
 
         if self.allowed.is_empty() || self.allowed.len() > 32 || self.roots.len() > 32 {
@@ -236,5 +257,112 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.cache_bytes(), 134217728);
         assert_eq!(c.prefetch_bytes(), 8388608);
+    }
+}
+
+#[cfg(test)]
+mod control_config_tests {
+    use super::*;
+
+    #[test]
+    fn control_defaults_are_disabled() {
+        let c = Config::default();
+
+        assert!(!c.control_enabled);
+        assert_eq!(c.control_connections, 2);
+        assert_eq!(c.telemetry_queue_capacity, 1024);
+        assert_eq!(c.port, 18773);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn legacy_config_keeps_control_disabled() {
+        let c: Config = serde_json::from_str(r#"{"connections":8,"cache_mib":256}"#).unwrap();
+
+        assert_eq!(c.connections, 8);
+        assert_eq!(c.cache_mib, 256);
+        assert!(!c.control_enabled);
+        assert_eq!(c.control_connections, 2);
+        assert_eq!(c.telemetry_queue_capacity, 1024);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn control_settings_roundtrip() {
+        let mut c = Config::default();
+
+        c.control_enabled = true;
+        c.control_connections = 4;
+        c.telemetry_queue_capacity = 2048;
+
+        let json = serde_json::to_string(&c).unwrap();
+        let restored: Config = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored, c);
+        assert!(restored.validate().is_ok());
+    }
+
+    #[test]
+    fn control_connection_limits() {
+        let mut c = Config::default();
+
+        for limit in [1, 2, 8] {
+            c.control_connections = limit;
+            assert!(c.validate().is_ok());
+        }
+
+        for limit in [0, 9, u32::MAX] {
+            c.control_connections = limit;
+            assert!(c.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn telemetry_queue_limits() {
+        let mut c = Config::default();
+
+        for capacity in [1, 1024, 4096] {
+            c.telemetry_queue_capacity = capacity;
+            assert!(c.validate().is_ok());
+        }
+
+        for capacity in [0, 4097, usize::MAX] {
+            c.telemetry_queue_capacity = capacity;
+            assert!(c.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn enabled_control_rejects_port_conflict() {
+        let mut c = Config::default();
+
+        c.port = crate::control_server::CONTROL_PORT;
+
+        assert!(!c.control_enabled);
+        assert!(c.validate().is_ok());
+
+        c.control_enabled = true;
+
+        assert!(c.validate().is_err());
+
+        c.port = crate::protocol::DEFAULT_PORT;
+
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn data_and_control_limits_are_independent() {
+        let mut c = Config::default();
+
+        c.control_enabled = true;
+        c.connections = 32;
+        c.control_connections = 1;
+
+        assert!(c.validate().is_ok());
+
+        c.connections = 1;
+        c.control_connections = 8;
+
+        assert!(c.validate().is_ok());
     }
 }
