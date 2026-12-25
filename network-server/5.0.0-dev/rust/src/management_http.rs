@@ -422,7 +422,7 @@ fn handle(
              Cache-Control: no-store\r\n\
              X-Content-Type-Options: nosniff\r\n\
              X-Frame-Options: DENY\r\n\
-             Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\
+             Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\
              Connection: close\r\n\r\n",
             body.len()
         )?;
@@ -603,6 +603,7 @@ mod tests {
         assert!(response.contains("Content-Type: text/html"));
         assert!(response.contains("X-Frame-Options: DENY"));
         assert!(response.contains("Content-Security-Policy:"));
+        assert!(response.contains("img-src data:;"));
 
         let body = response.split_once("\r\n\r\n").unwrap().1;
 
