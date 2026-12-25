@@ -76,6 +76,8 @@ type Learner struct {
  active atomic.Int64
  tele chan teleBatch
  teleStats teleStats
+ ssdPlans chan ssdQuery
+ holdUntil atomic.Int64 // no learning while a console builds its SSD map
 }
 func learningMode(value string) string {
  mode:=strings.ToLower(strings.TrimSpace(value))
@@ -93,7 +95,7 @@ func newLearner(s *Server) *Learner {
   dir = filepath.Join(base, "MonkeyNetworkServer", "learning")
  }
  if err := os.MkdirAll(dir,0700); err != nil { s.event("BAL disabled: registry directory unavailable"); return nil }
- l := &Learner{server:s, mode:mode,dir:dir,plans:make(chan planQuery,1),queue:make(chan LearnEvent,256),tele:make(chan teleBatch,64),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
+ l := &Learner{server:s, mode:mode,dir:dir,plans:make(chan planQuery,1),queue:make(chan LearnEvent,256),tele:make(chan teleBatch,64),ssdPlans:make(chan ssdQuery),done:make(chan struct{}),profiles:make(map[string]*learnProfile)}
  go l.run()
  return l
 }
@@ -204,6 +206,11 @@ func (l *Learner) expire(p *learnProfile,t time.Time){
  for k,deadline:=range p.pending{if !t.Before(deadline){delete(p.pending,k);p.expired++;l.expired.Add(1)}}
 }
 func (l *Learner) process(e LearnEvent){
+ if hold:=l.holdUntil.Load();hold!=0 {
+  if e.at.UnixNano()<hold {return}
+  // Do not link a transition across the copy.
+  if e.previousAt.UnixNano()<hold {e.prev=LearnKey{}}
+ }
  id,prefix:=l.group(e.row);if id==""{return}
  p:=l.profile(id,e.at)
  if p.last.IsZero() || e.at.Sub(p.last)>10*time.Minute{p.session=e.at.UnixNano()}
@@ -257,6 +264,7 @@ func (l *Learner) run(){
  case q:=<-l.plans:q.reply<-l.plan(q.index)
  case e:=<-l.queue:l.process(e)
   case b:=<-l.tele:l.processTelemetry(b)
+  case q:=<-l.ssdPlans:q.reply<-l.ssdPlan(q.request)
  case t:=<-tick.C:
   for id,p:=range l.profiles{l.expire(p,t);l.save(id,p);if t.Sub(p.last)>10*time.Minute{delete(l.profiles,id)}}
   l.active.Store(int64(len(l.profiles)))

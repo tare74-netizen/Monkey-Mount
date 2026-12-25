@@ -65,6 +65,31 @@ func TestTelemetryLearning(t *testing.T) {
 			t.Fatal("not recorded", s.learning.teleStats.snapshot())
 		}
 	}
+	// Three demands for one block make it worth SSD space.
+	for i := 0; i < 2; i++ {
+		if err := s.telemetry(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for end := time.Now().Add(2 * time.Second); s.learning.teleStats.usb.Load() < 3; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not recorded")
+		}
+	}
+	request, _ := hex.DecodeString("5353443107070707070707070707070707070707010000000500000009000467616d65")
+	request[20], request[24] = 0, 0 // idle, first page
+	rows, err := s.ssdPlan(request)
+	if err != nil || string(rows) != "\x05v.pak\x00\x00\x00\x01" {
+		t.Fatalf("bad plan %q %v", rows, err)
+	}
+	request[20] = ssdPlanBuilding
+	if _, err := s.ssdPlan(request); err != nil || s.learning.holdUntil.Load() <= time.Now().UnixNano() {
+		t.Fatal("learning not held while building", err)
+	}
+	request[20] = ssdPlanDone
+	if rows, err := s.ssdPlan(request); err != nil || len(rows) != 0 || s.learning.holdUntil.Load() > time.Now().UnixNano() {
+		t.Fatal("hold not released", err)
+	}
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.learning.done
 	var got *LearnRecord
@@ -73,7 +98,7 @@ func TestTelemetryLearning(t *testing.T) {
 			got = r
 		}
 	}
-	if got == nil || got.USBReads != 1 || got.Count != 1 || got.SlowReads != 1 || got.USBLatency != 30000 || len(got.Mirror) != 1 {
+	if got == nil || got.USBReads != 3 || got.Count != 3 || got.SlowReads != 3 || got.USBLatency != 30000 || len(got.Mirror) != 1 {
 		t.Fatalf("bad record %+v", got)
 	}
 }

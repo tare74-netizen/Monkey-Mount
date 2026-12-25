@@ -5,7 +5,6 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 pub(crate) const SOURCE_LAN: u8 = 1;
 pub(crate) const SOURCE_USB: u8 = 2;
-#[allow(dead_code)] // used by SSD Assist
 pub(crate) const SOURCE_SSD: u8 = 3;
 pub(crate) const BATCH: usize = 64;
 pub(crate) const BODY_MAX: usize = 4096;

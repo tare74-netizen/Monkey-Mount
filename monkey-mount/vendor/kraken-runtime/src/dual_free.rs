@@ -6,7 +6,7 @@ use std::{fs, io, path::Path};
 const PATH: &str = "/data/MonkeyNetwork/dual-free.conf";
 const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 12] = [
+const KEYS: [(&str, u64, u64, u64); 14] = [
     ("free", 1, 0, 1),
     ("lanes", 4, 1, 4),
     ("adaptive", 1, 0, 1),
@@ -20,6 +20,9 @@ const KEYS: [(&str, u64, u64, u64); 12] = [
     ("meter", 0, 0, 1),
     // Read metadata to Network Server 5.
     ("telemetry", 0, 0, 1),
+    // SSD assist and its size limit.
+    ("ssd", 0, 0, 1),
+    ("ssd_mib", 1024, 64, 16384),
 ];
 
 /// Every key, validated; a missing key takes its default.
@@ -48,7 +51,11 @@ pub(crate) fn render(v: &Value) -> Result<String, String> {
     // Older runtimes reject unknown keys, so an unused one is left out.
     Ok(KEYS
         .iter()
-        .filter(|(k, ..)| *k != "telemetry" || get(k) != 0)
+        .filter(|(k, ..)| match *k {
+            "telemetry" | "ssd" => get(k) != 0,
+            "ssd_mib" => get("ssd") != 0,
+            _ => true,
+        })
         .map(|(k, ..)| format!("{k}={}\n", get(k)))
         .collect())
 }

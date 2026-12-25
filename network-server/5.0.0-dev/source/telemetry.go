@@ -163,6 +163,9 @@ func (l *Learner) processTelemetry(b teleBatch) {
 		prefix += "/"
 	}
 	now := time.Now()
+	if now.UnixNano() < l.holdUntil.Load() {
+		return
+	}
 	// The counter is cumulative per console session; keep the latest value.
 	l.teleStats.consoleDropped.Store(b.dropped)
 	if !l.sameArchive(prefix, b.archive) {
