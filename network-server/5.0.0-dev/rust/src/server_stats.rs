@@ -146,6 +146,7 @@ mod tests {
                 active: 0,
             },
             CacheStats {
+                prefetch_blocks: 0,
                 budget: 1048576,
                 used: 8192,
                 demand_bytes: 8192,

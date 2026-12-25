@@ -27,6 +27,7 @@ pub struct CacheStats {
     pub hits: u64,
     pub misses: u64,
     pub promotions: u64,
+    pub prefetch_blocks: u64,
     pub evictions: u64,
 }
 
@@ -198,7 +199,6 @@ impl RamCache {
             }
 
             c.remove(&key, false);
-            c.stats.promotions += 1;
         }
 
         if class == CacheClass::Speculative {
@@ -223,6 +223,10 @@ impl RamCache {
         }
 
         c.add(key, data, class);
+
+        if class == CacheClass::Speculative {
+            c.stats.prefetch_blocks += 1;
+        }
 
         true
     }
@@ -380,6 +384,41 @@ mod tests {
         assert_eq!(s.speculative_bytes, 0);
         assert_eq!(s.demand_bytes, B);
         assert_eq!(s.promotions, 1);
+    }
+
+    #[test]
+    fn legacy_prefetch_block_accounting() {
+        let c = RamCache::new(8 * B);
+
+        assert!(c.insert(key(0), block(), CacheClass::Speculative));
+        assert_eq!(c.stats().prefetch_blocks, 1);
+
+        // Duplicate admission must not increment the counter.
+        assert!(c.insert(key(0), block(), CacheClass::Speculative));
+        assert_eq!(c.stats().prefetch_blocks, 1);
+
+        // Joined speculative work is not a ready cache hit.
+        assert!(c.insert(key(0), block(), CacheClass::Demand));
+        assert_eq!(c.stats().promotions, 0);
+        assert_eq!(c.stats().hits, 0);
+        assert_eq!(c.stats().demand_bytes, B);
+
+        // A ready speculative block is a real prefetch hit.
+        assert!(c.insert(key(1), block(), CacheClass::Speculative));
+        assert!(c.get(&key(1)).is_some());
+        assert_eq!(c.stats().prefetch_blocks, 2);
+        assert_eq!(c.stats().promotions, 1);
+        assert_eq!(c.stats().hits, 1);
+
+        // Clear preserves cumulative statistics.
+        c.clear();
+        assert_eq!(c.stats().prefetch_blocks, 2);
+        assert_eq!(c.stats().promotions, 1);
+
+        // Rejected admission is not a cached block.
+        c.set_budget(0);
+        assert!(!c.insert(key(2), block(), CacheClass::Speculative));
+        assert_eq!(c.stats().prefetch_blocks, 2);
     }
 
     #[test]

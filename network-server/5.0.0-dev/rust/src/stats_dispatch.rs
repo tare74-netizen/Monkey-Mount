@@ -21,6 +21,7 @@ pub fn legacy_cache_fields(m: &mut Map<String, Value>, cache: &CacheStats) {
     m.insert("budget_bytes".into(), json!(cache.budget));
     m.insert("evictions".into(), json!(cache.evictions));
 
+    m.insert("prefetch_blocks".into(), json!(cache.prefetch_blocks));
     m.insert("prefetch_hits".into(), json!(cache.promotions));
 
     m.insert(
@@ -166,7 +167,7 @@ mod tests {
         assert_eq!(m["prefetch_hits"], json!(0));
         assert_eq!(m["prefetch_cached_bytes"], json!(0));
 
-        assert!(!m.contains_key("prefetch_blocks"));
+        assert_eq!(m["prefetch_blocks"], json!(0));
     }
 
     #[test]
@@ -261,6 +262,7 @@ mod tests {
 
         assert_eq!(body["connections"], json!(0));
         assert_eq!(body["clients"], json!({}));
+        assert_eq!(body["prefetch_blocks"], json!(0));
         assert_eq!(body["prefetch_disk_bytes"], json!(0));
         assert_eq!(body["rust_prefetch_disk_blocks"], json!(0));
         assert_eq!(body["rust_prefetch_queued"], json!(12));
