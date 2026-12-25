@@ -428,7 +428,7 @@ pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn
     TELEMETRY.enabled.store(true,Ordering::Release);
     let mut next_plan=session.saturating_add(PLAN_EVERY_NS);
     while !stop(){
-        if wait==0&&dual_config().ssd&&sys::monotonic_ns()>=next_plan{
+        if wait==0&&dual_config().ssd&&cfg.flags&0x40!=0&&sys::monotonic_ns()>=next_plan{
             let take=||{
                 // Copy-time load is not demand: stop sampling and drop what is queued.
                 TELEMETRY.enabled.store(false,Ordering::Release);

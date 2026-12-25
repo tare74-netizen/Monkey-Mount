@@ -129,7 +129,7 @@ pub(crate) unsafe fn prepare_exact_window_aio(
                 arm_dual_window(pipeline, range.length);
                 return PipelineStep::YieldIo;
             }
-            let result = super::super::banana_network::read_zstd(range.pack_id, range.offset, dst);
+            let result = single_read(range.pack_id, range.offset, dst);
             if result.is_err() {
                 pipeline.io_range = PipelineIoRange::EMPTY;
                 set_error_out(error_out, SCE_KERNEL_ERROR_EIO);
@@ -193,6 +193,27 @@ unsafe fn reset_native_wait(pipeline: &mut ReadPipelineContext) {
     pipeline.native_io_error = 0;
     pipeline.native_completion_ready = false;
     unsafe { clear_native_submitted(pipeline) };
+}
+
+/// Single mode's read: SSD block map first, else LAN, observed like the Dual
+/// lanes. With SSD assist and telemetry off it is `read_zstd` and three loads.
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn single_read(pack_id: u16, offset: u64, dst: &mut [u8]) -> ampr_format::Result<()> {
+    use super::super::banana_network as net;
+    super::worker::dual_readers::ensure_control();
+    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let deep = net::dual_config().telemetry == 2;
+    let started = if observed || deep { super::super::sys::monotonic_ns() } else { 0 };
+    let local = net::ssd::read(pack_id, offset, dst);
+    let result = if local { Ok(()) } else { super::super::banana_network::read_zstd(pack_id, offset, dst) };
+    if deep && !local {
+        net::sample(started, false, dst.len(), result.is_ok());
+    }
+    if observed {
+        let source = if local { net::telemetry::SOURCE_SSD } else { net::telemetry::SOURCE_LAN };
+        net::telemetry_record(pack_id, offset, dst.len(), started, source, result.is_ok());
+    }
+    result
 }
 
 /// Hands a validated window to the Dual readers. finish_pipeline_window_aio
