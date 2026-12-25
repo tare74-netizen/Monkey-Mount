@@ -136,6 +136,7 @@ impl ServerDispatcher {
                 &self.data,
                 &self.engine,
                 &self.stats,
+                self.mirror.stats(),
             ),
 
             Operation::Packages | Operation::PackageRead => {

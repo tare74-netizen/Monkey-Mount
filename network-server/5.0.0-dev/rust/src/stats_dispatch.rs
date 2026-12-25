@@ -4,6 +4,7 @@ use crate::cache::CacheStats;
 use crate::config::Config;
 use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
+use crate::mirror_dispatch::MirrorStats;
 use crate::platform::memory_info;
 use crate::protocol::*;
 use crate::reader::ReadEngine;
@@ -60,6 +61,7 @@ pub fn execute(
     dispatcher: &DataDispatcher,
     engine: &ReadEngine,
     stats: &ServerStats,
+    mirror: MirrorStats,
 ) -> Option<Reply> {
     if request.op != OP_STATS {
         return None;
@@ -91,6 +93,9 @@ pub fn execute(
     m.insert("mirror_read_v1".into(), json!(true));
     m.insert("mirror_plan_v1".into(), json!(false));
     m.insert("mirror_active".into(), json!(false));
+    m.insert("mirror_requests".into(), json!(mirror.requests));
+    m.insert("mirror_hints".into(), json!(mirror.hints));
+    m.insert("mirror_restored".into(), json!(mirror.restored));
     m.insert("package_catalogue_v1".into(), json!(true));
     m.insert(
         "package_read_v1".into(),
@@ -192,7 +197,19 @@ mod tests {
             payload: Vec::new(),
         };
 
-        let reply = execute(&request, &config, &dispatcher, &engine, &stats).unwrap();
+        let reply = execute(
+            &request,
+            &config,
+            &dispatcher,
+            &engine,
+            &stats,
+            MirrorStats {
+                requests: 12,
+                hints: 3,
+                restored: 7,
+            },
+        )
+        .unwrap();
 
         assert_eq!(reply.status, STATUS_OK);
 
@@ -203,6 +220,9 @@ mod tests {
         assert_eq!(body["mirror_read_v1"], json!(true));
         assert_eq!(body["mirror_plan_v1"], json!(false));
         assert_eq!(body["mirror_active"], json!(false));
+        assert_eq!(body["mirror_requests"], json!(12));
+        assert_eq!(body["mirror_hints"], json!(3));
+        assert_eq!(body["mirror_restored"], json!(7));
         assert_eq!(body["package_catalogue_v1"], json!(true));
         assert_eq!(
             body["package_read_v1"],
