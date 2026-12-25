@@ -7,6 +7,7 @@ use crate::data_dispatch::{DataDispatcher, Reply};
 use crate::dispatch::{Operation, classify};
 use crate::mirror_dispatch::MirrorStats;
 use crate::platform::memory_info;
+use crate::prefetch_worker::WorkerStats;
 use crate::protocol::*;
 use crate::reader::ReadEngine;
 use crate::server_stats::ServerStats;
@@ -64,6 +65,7 @@ pub fn execute(
     stats: &ServerStats,
     mirror: MirrorStats,
     clients: &ClientRegistry,
+    prefetch: WorkerStats,
 ) -> Option<Reply> {
     if request.op != OP_STATS {
         return None;
@@ -90,6 +92,23 @@ pub fn execute(
     m.insert("prefetch_disk_bytes".into(), json!(prefetch_bytes));
 
     m.insert("rust_prefetch_disk_blocks".into(), json!(prefetch_blocks));
+
+    m.insert("rust_prefetch_queued".into(), json!(prefetch.queue.queued));
+
+    m.insert(
+        "rust_prefetch_dropped".into(),
+        json!(prefetch.queue.dropped),
+    );
+
+    m.insert("rust_prefetch_jobs".into(), json!(prefetch.jobs));
+
+    m.insert("rust_prefetch_loaded".into(), json!(prefetch.loaded));
+
+    m.insert("rust_prefetch_skipped".into(), json!(prefetch.skipped));
+
+    m.insert("rust_prefetch_errors".into(), json!(prefetch.errors));
+
+    m.insert("rust_prefetch_pauses".into(), json!(prefetch.pauses));
 
     let catalogue = dispatcher.snapshot();
 
@@ -222,6 +241,17 @@ mod tests {
                 restored: 7,
             },
             &ClientRegistry::new(),
+            WorkerStats {
+                queue: crate::prefetch::PrefetchStats {
+                    queued: 12,
+                    dropped: 3,
+                },
+                jobs: 10,
+                loaded: 24,
+                skipped: 5,
+                errors: 1,
+                pauses: 2,
+            },
         )
         .unwrap();
 
@@ -233,6 +263,13 @@ mod tests {
         assert_eq!(body["clients"], json!({}));
         assert_eq!(body["prefetch_disk_bytes"], json!(0));
         assert_eq!(body["rust_prefetch_disk_blocks"], json!(0));
+        assert_eq!(body["rust_prefetch_queued"], json!(12));
+        assert_eq!(body["rust_prefetch_dropped"], json!(3));
+        assert_eq!(body["rust_prefetch_jobs"], json!(10));
+        assert_eq!(body["rust_prefetch_loaded"], json!(24));
+        assert_eq!(body["rust_prefetch_skipped"], json!(5));
+        assert_eq!(body["rust_prefetch_errors"], json!(1));
+        assert_eq!(body["rust_prefetch_pauses"], json!(2));
         assert_eq!(body["files"], json!(0));
         assert_eq!(body["games"], json!(0));
         assert_eq!(body["mirror_read_v1"], json!(true));

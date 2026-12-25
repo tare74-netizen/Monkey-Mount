@@ -145,6 +145,7 @@ impl ServerDispatcher {
                 &self.stats,
                 self.mirror.stats(),
                 &self.clients,
+                self.prefetch.stats(),
             ),
 
             Operation::Packages | Operation::PackageRead => {
