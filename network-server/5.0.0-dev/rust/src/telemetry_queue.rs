@@ -106,6 +106,13 @@ impl TelemetrySender {
 }
 
 impl TelemetryReceiver {
+    pub fn receive_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, std::sync::mpsc::RecvTimeoutError> {
+        self.receiver.recv_timeout(timeout)
+    }
+
     pub fn try_receive(&self) -> Result<Vec<u8>, TryRecvError> {
         self.receiver.try_recv()
     }
