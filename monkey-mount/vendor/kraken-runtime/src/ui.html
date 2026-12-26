@@ -177,6 +177,13 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 </select></label>
 <label>SSD Assist
 <input name="ssd" type="checkbox"></label>
+<label>SSD Map Update
+<select name="ssd_update" class="native-select">
+<option value="0">Outside game (default)</option>
+<option value="1">During game</option>
+</select>
+<small>During game also permits live copying in Dual FREE. Outside-game preparation is not yet connected.</small>
+</label>
 <label>SSD minimum capacity (MiB)
 <input name="ssd_min_mib" type="number"
 min="64" max="16384" step="1" value="1024">
@@ -1265,6 +1272,7 @@ for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8]){c
 function dfApply(v){const f=$('df-form').elements;
 f.namedItem('telemetry').value=String(v.telemetry??0);
 f.namedItem('ssd').checked=Number(v.ssd??0)===1;
+f.namedItem('ssd_update').value=String(Number(v.ssd_update??0)===1?1:0);
 f.namedItem('ssd_mib').value=String(v.ssd_mib??1024);
 f.namedItem('ssd_min_mib').value=String(v.ssd_min_mib??v.ssd_mib??1024);
 f.namedItem('ssd_max_mib').value=String(v.ssd_max_mib??v.ssd_mib??1024);
@@ -1273,6 +1281,7 @@ async function dfLoad(){try{dfApply(await bnReq('dual-free'));}catch(e){$('df-st
 $('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={
 telemetry:Number(f.namedItem('telemetry').value),
 ssd:f.namedItem('ssd').checked?1:0,
+ssd_update:Number(f.namedItem('ssd_update').value),
 ssd_mib:Number(f.namedItem('ssd_mib').value),
 ssd_min_mib:Number(f.namedItem('ssd_min_mib').value),
 ssd_max_mib:Number(f.namedItem('ssd_max_mib').value)

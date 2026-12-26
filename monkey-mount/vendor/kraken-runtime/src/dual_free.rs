@@ -6,7 +6,7 @@ use std::{fs, io, path::Path};
 const PATH: &str = "/data/MonkeyNetwork/dual-free.conf";
 const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 16] = [
+const KEYS: [(&str, u64, u64, u64); 17] = [
     ("free", 1, 0, 1),
     ("lanes", 4, 1, 4),
     ("adaptive", 1, 0, 1),
@@ -22,6 +22,8 @@ const KEYS: [(&str, u64, u64, u64); 16] = [
     ("telemetry", 0, 0, 2),
     // SSD assist and its configured capacity range.
     ("ssd", 0, 0, 1),
+    // 0: outside game only; 1: also permit game-time map updates.
+    ("ssd_update", 0, 0, 1),
     ("ssd_mib", 1024, 64, 16384),
     ("ssd_min_mib", 1024, 64, 16384),
     ("ssd_max_mib", 1024, 64, 16384),
@@ -71,6 +73,11 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         .filter(|(k, ..)| persistent || match *k {
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
+            // Persistent settings retain the preference when SSD is off.
+            // Legacy/default staged configurations omit the new key.
+            "ssd_update" => {
+                get("ssd") != 0 && get(k) == 1
+            }
             "ssd_min_mib" | "ssd_max_mib" => {
                 get("ssd") != 0
                     && get("ssd_min_mib") != get("ssd_max_mib")
@@ -272,6 +279,124 @@ mod persistence_tests {
         assert_eq!(next["ssd_min_mib"], json!(512));
         assert_eq!(next["ssd_mib"], json!(4096));
         assert_eq!(next["ssd_max_mib"], json!(8192));
+    }
+
+
+    #[test]
+    fn legacy_settings_default_to_outside_game() {
+        let v = json!({"ssd": 1, "ssd_mib": 1024});
+
+        let persistent = render_mode(&v, true).unwrap();
+        assert_eq!(values(&persistent)["ssd_update"], json!(0));
+
+        let staged = render(&v).unwrap();
+        assert!(!staged.contains("ssd_update="));
+    }
+
+    #[test]
+    fn game_time_update_requires_explicit_opt_in() {
+        let outside = json!({"ssd": 1, "ssd_update": 0});
+        let during = json!({"ssd": 1, "ssd_update": 1});
+
+        assert!(!render(&outside).unwrap().contains("ssd_update="));
+
+        assert!(render(&during).unwrap().contains("ssd_update=1\n"));
+
+        for bad in [json!(2), json!(-1), json!(1.5), json!(true), json!("1")] {
+            assert!(render_mode(&json!({
+                "ssd": 1,
+                "ssd_update": bad
+            }), true).is_err());
+        }
+    }
+
+    #[test]
+    fn disabled_ssd_preserves_update_preference() {
+        let disabled = json!({"ssd": 0, "ssd_update": 1});
+
+        let stored = render_mode(&disabled, true).unwrap();
+        assert!(stored.contains("ssd_update=1\n"));
+
+        let staged = render(&values(&stored)).unwrap();
+        assert!(!staged.contains("ssd_update="));
+        assert!(!staged.contains("ssd="));
+
+        let enable = json!({"ssd": 1});
+        let merged = merge_settings(
+            values(&stored),
+            enable.as_object().unwrap(),
+        );
+
+        assert!(render(&merged).unwrap().contains("ssd_update=1\n"));
+    }
+
+    #[test]
+    fn changing_learning_does_not_change_map_update_mode() {
+        let stored = render_mode(&json!({
+            "ssd": 1,
+            "ssd_update": 1,
+            "telemetry": 2
+        }), true).unwrap();
+
+        let update = json!({"telemetry": 0});
+
+        let merged = merge_settings(
+            values(&stored),
+            update.as_object().unwrap(),
+        );
+
+        let staged = render(&merged).unwrap();
+
+        assert!(staged.contains("ssd_update=1\n"));
+        assert!(!staged.contains("telemetry="));
+    }
+
+    #[test]
+    fn switching_back_to_outside_game_clears_live_permission() {
+        let stored = render_mode(&json!({
+            "ssd": 1,
+            "ssd_update": 1
+        }), true).unwrap();
+
+        let update = json!({"ssd_update": 0});
+
+        let merged = merge_settings(
+            values(&stored),
+            update.as_object().unwrap(),
+        );
+
+        assert!(!render(&merged).unwrap().contains("ssd_update="));
+
+        assert!(render_mode(&merged, true).unwrap()
+            .contains("ssd_update=0\n"));
+    }
+
+    #[test]
+    fn largest_staged_configuration_fits_runtime_buffer() {
+        let v = json!({
+            "free": 1,
+            "lanes": 4,
+            "adaptive": 1,
+            "initial": 8388608,
+            "min": 8388608,
+            "max": 8388608,
+            "grow_ms": 9999,
+            "shrink_ms": 10000,
+            "fill": 100,
+            "gap_mib": 4096,
+            "meter": 1,
+            "telemetry": 2,
+            "ssd": 1,
+            "ssd_update": 1,
+            "ssd_min_mib": 16382,
+            "ssd_mib": 16383,
+            "ssd_max_mib": 16384
+        });
+
+        let staged = render(&v).unwrap();
+
+        assert!(staged.len() < 256, "length={}", staged.len());
+        assert!(staged.contains("ssd_update=1\n"));
     }
 
     #[test]
