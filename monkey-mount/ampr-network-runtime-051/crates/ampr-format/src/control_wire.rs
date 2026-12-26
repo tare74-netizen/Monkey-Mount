@@ -279,8 +279,44 @@ pub fn decode_reply(b: &[u8]) -> Option<SyncReply> {
 }
 
 
+/// Validate a logical capacity change without removing map records.
+pub fn capacity_target_allowed(
+    used_blocks: u32,
+    min_mib: u32,
+    current_mib: u32,
+    max_mib: u32,
+    free_bytes: u64,
+    requested_mib: u32,
+) -> bool {
+    const MAX_MAP_MIB: u32 = 16384;
+    const BLOCK_BYTES: u64 = 256 * 1024;
+    const FREE_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
+
+    if used_blocks == UNKNOWN_U32
+        || free_bytes == UNKNOWN_U64
+        || max_mib > MAX_MAP_MIB
+        || min_mib > current_mib
+        || current_mib > max_mib
+        || requested_mib < min_mib
+        || requested_mib > max_mib
+    {
+        return false;
+    }
+
+    let target_blocks = requested_mib * 4;
+
+    let Some(remaining) = target_blocks.checked_sub(used_blocks) else {
+        // This would require removing published records.
+        return false;
+    };
+
+    let required = u64::from(remaining) * BLOCK_BYTES;
+
+    required <= free_bytes.saturating_sub(FREE_RESERVE_BYTES)
+}
+
 /// Client-side sequence and command acknowledgement.
-/// This stage deliberately rejects unimplemented execution commands.
+/// Unknown commands remain rejected; supported executors are called once.
 #[derive(Default)]
 pub struct ClientCursor {
     sequence: u64,
@@ -303,6 +339,15 @@ impl ClientCursor {
         session: u64,
         reply: &SyncReply,
     ) -> bool {
+        self.observe_with(session, reply, |_, _| ACK_REJECTED)
+    }
+
+    pub fn observe_with(
+        &mut self,
+        session: u64,
+        reply: &SyncReply,
+        execute: impl FnOnce(u8, u64) -> u8,
+    ) -> bool {
         if !reply.valid()
             || reply.session != session
             || reply.sequence != self.sequence
@@ -322,9 +367,14 @@ impl ClientCursor {
             return true;
         }
 
-        // Do not execute a command before its executor is implemented.
         self.ack_id = reply.command_id;
-        self.ack_state = ACK_REJECTED;
+
+        let result = execute(reply.command, reply.argument);
+
+        self.ack_state = match result {
+            ACK_DONE | ACK_REJECTED | ACK_FAILED => result,
+            _ => ACK_REJECTED,
+        };
 
         true
     }
@@ -333,6 +383,86 @@ impl ClientCursor {
 #[cfg(test)]
 mod client_tests {
     use super::*;
+
+    #[test]
+    fn logical_capacity_requires_known_space_and_preserves_records() {
+        let gib = 1024u64 * 1024 * 1024;
+
+        assert!(capacity_target_allowed(
+            256, 64, 256, 1024, 2 * gib, 512
+        ));
+
+        assert!(capacity_target_allowed(
+            256, 64, 512, 1024, 2 * gib, 128
+        ));
+
+        assert!(!capacity_target_allowed(
+            1024, 64, 512, 1024, 2 * gib, 128
+        ));
+
+        assert!(!capacity_target_allowed(
+            0, 64, 256, 1024, UNKNOWN_U64, 512
+        ));
+
+        assert!(!capacity_target_allowed(
+            0, 64, 256, 1024, 1024 * 1024, 512
+        ));
+
+        assert!(!capacity_target_allowed(
+            0, 64, 256, 1024, 2 * gib, 2048
+        ));
+    }
+
+    #[test]
+    fn client_executes_current_command_exactly_once() {
+        let mut c = ClientCursor::default();
+        assert_eq!(c.advance(), Some(1));
+
+        let mut r = SyncReply {
+            session: 11,
+            sequence: 1,
+            command_id: 7,
+            lease_ms: 1000,
+            command: CMD_SSD_CAPACITY,
+            argument: 1024,
+        };
+
+        let mut calls = 0;
+
+        assert!(c.observe_with(11, &r, |command, argument| {
+            calls += 1;
+            assert_eq!(command, CMD_SSD_CAPACITY);
+            assert_eq!(argument, 1024);
+            ACK_DONE
+        }));
+
+        assert_eq!(c.ack(), (7, ACK_DONE));
+
+        assert!(c.observe_with(11, &r, |_, _| {
+            calls += 1;
+            ACK_FAILED
+        }));
+
+        assert_eq!(calls, 1);
+        assert_eq!(c.ack(), (7, ACK_DONE));
+
+        assert_eq!(c.advance(), Some(2));
+
+        assert!(!c.observe_with(11, &r, |_, _| {
+            panic!("stale command executed")
+        }));
+
+        r.sequence = 2;
+
+        assert!(!c.observe_with(12, &r, |_, _| {
+            panic!("foreign session executed")
+        }));
+
+        r.command_id = 8;
+
+        assert!(c.observe_with(11, &r, |_, _| ACK_REJECTED));
+        assert_eq!(c.ack(), (8, ACK_REJECTED));
+    }
 
     #[test]
     fn client_rejects_unimplemented_commands_once() {

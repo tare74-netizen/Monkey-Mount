@@ -202,7 +202,7 @@ impl ControlDispatcher {
 
                 let now = std::time::Instant::now();
 
-                let result = state.exchange(
+                let mut result = state.exchange(
                     peer, &request.payload, now,
                 );
 
@@ -218,11 +218,34 @@ impl ControlDispatcher {
                 // Never hold both CONTROL and planner locks together.
                 drop(state);
 
-                if let (Some(planner), Some(reported)) =
+                let target = if let (Some(planner), Some(reported)) =
                     (self.planner.as_ref(), reported)
                 {
                     if let Ok(mut engine) = planner.try_lock() {
-                        engine.ssd_sync(&reported, now);
+                        engine.ssd_sync(&reported, now)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                // The planner lock has been released before re-locking
+                // the registry. Never replace an already pending command.
+                if result.as_ref().is_ok_and(|reply| {
+                    reply.command == crate::control_wire::CMD_NONE
+                }) {
+                    if let Some(target) = target {
+                        if let Ok(mut registry) = self.sync.try_lock() {
+                            if let Some(reply) = registry.issue_capacity_for_report(
+                                peer,
+                                &request.payload,
+                                target,
+                                std::time::Instant::now(),
+                            ) {
+                                result = Ok(reply);
+                            }
+                        }
                     }
                 }
 
@@ -488,6 +511,111 @@ mod ssd_live_tests {
         }
 
         b
+    }
+
+    #[test]
+    fn ssd_capacity_command_roundtrip_and_terminal_ack() {
+        use crate::control_wire::{
+            decode_reply, ClientCursor, ACK_DONE, CMD_SSD_CAPACITY,
+        };
+
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Learn)
+        ));
+
+        {
+            let mut s = engine.lock().unwrap();
+            s.process(&mtl3(1, 0)).unwrap();
+            s.process(&mtl3(2, 20_000)).unwrap();
+        }
+
+        let (tx, _rx) = channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(Arc::clone(&engine));
+
+        let mut cursor = ClientCursor::default();
+
+        let mut status = SyncRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: cursor.advance().unwrap(),
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 0,
+            min_mib: 64,
+            target_mib: 1024,
+            max_mib: 2048,
+            free_bytes: 384 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        };
+
+        let mut body = [0; MAX_BODY];
+
+        let n = status.encode(&mut body).unwrap();
+        let first = body[..n].to_vec();
+
+        let reply = dispatcher.execute(
+            request(OP_CONTROL_SYNC, first.clone())
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        let command = decode_reply(&reply.body).unwrap();
+
+        assert_eq!(command.command, CMD_SSD_CAPACITY);
+        assert_eq!(command.argument, 128);
+
+        assert!(cursor.observe_with(11, &command, |op, arg| {
+            assert_eq!(op, CMD_SSD_CAPACITY);
+            assert_eq!(arg, 128);
+            ACK_DONE
+        }));
+
+        let retry = dispatcher.execute(
+            request(OP_CONTROL_SYNC, first.clone())
+        );
+
+        let repeated = decode_reply(&retry.body).unwrap();
+
+        assert_eq!(repeated.command_id, command.command_id);
+
+        assert!(cursor.observe_with(11, &repeated, |_, _| {
+            panic!("duplicate capacity command executed")
+        }));
+
+        status.sequence = cursor.advance().unwrap();
+        (status.ack_id, status.ack_state) = cursor.ack();
+        status.target_mib = 128;
+
+        let n = status.encode(&mut body).unwrap();
+
+        let reply = dispatcher.execute(
+            request(OP_CONTROL_SYNC, body[..n].to_vec())
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+        assert_eq!(decode_reply(&reply.body).unwrap().command, CMD_NONE);
+
+        let stale = dispatcher.execute(
+            request(OP_CONTROL_SYNC, first)
+        );
+
+        assert_eq!(stale.status, STATUS_INVALID);
+
+        let summary = engine.lock().unwrap().learning_summary();
+
+        assert_eq!(summary["ssd_planner"]["current_mib"], 128);
+        assert_eq!(
+            summary["ssd_planner"]["capacity_commands_enabled"],
+            true
+        );
+        assert_eq!(summary["ssd_planner"]["execution_enabled"], false);
     }
 
     #[test]

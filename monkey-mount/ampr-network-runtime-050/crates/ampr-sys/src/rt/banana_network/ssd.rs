@@ -5,7 +5,7 @@ use super::{dual_config, read_usb_locked_for_dual, sys};
 use crate::rt::pack::zstd::ZstdIndex;
 use ampr_format::{banana_wire, crc32_seeded, Error, Result};
 use core::ffi::{c_int, CStr};
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 const PAGE_BYTES: usize = 16 * 1024;
 const CHUNK: usize = 64 * 1024;
@@ -13,6 +13,19 @@ static MAP: Map = Map::new();
 /// Data file descriptor; negative until the map is loaded.
 static DATA: AtomicI32 = AtomicI32::new(-1);
 static META: AtomicI32 = AtomicI32::new(-1);
+
+/// Zero means the configured initial target. Updated by CONTROL only.
+static RUN_TARGET_MIB: AtomicU32 = AtomicU32::new(0);
+
+fn target_mib() -> u32 {
+    let current = RUN_TARGET_MIB.load(Ordering::Acquire);
+
+    if current == 0 {
+        dual_config().ssd_mib
+    } else {
+        current
+    }
+}
 struct Buffers {
     chunk: [u8; CHUNK],
     page: [u8; PAGE_BYTES],
@@ -138,8 +151,8 @@ fn control_free_bytes(data: c_int, meta: c_int) -> Option<u64> {
 }
 
 /// CONTROL-only state. Never called by the DATA readers.
-/// Report configured bounds and the current initial target.
-/// Runtime target changes and map resizing are not enabled yet.
+/// Report configured bounds and the current runtime target.
+/// Physical map resizing and record eviction remain disabled.
 pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
     use ampr_format::control_wire::{UNKNOWN_U32, UNKNOWN_U64};
 
@@ -160,7 +173,8 @@ pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
         );
     }
 
-    let (min, target, max) = dual_config().ssd_bounds();
+    let (min, _, max) = dual_config().ssd_bounds();
+    let target = target_mib();
     let map_limit = MAX_SLOTS / 4;
     let free_bytes = control_free_bytes(data, meta).unwrap_or(UNKNOWN_U64);
 
@@ -171,6 +185,39 @@ pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
         max.min(map_limit),
         free_bytes,
     )
+}
+
+/// Apply only a logical target update with a live command lease.
+pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
+    let Ok(requested) = u32::try_from(argument) else {
+        return false;
+    };
+
+    if requested == 0 || !dual_config().ssd {
+        return false;
+    }
+
+    let now = sys::monotonic_ns();
+    if now == 0 || now >= deadline_ns {
+        return false;
+    }
+
+    // Re-measure immediately rather than trusting a cached server value.
+    let (used, min, current, max, free) = control_status();
+
+    if !ampr_format::control_wire::capacity_target_allowed(
+        used, min, current, max, free, requested,
+    ) {
+        return false;
+    }
+
+    let now = sys::monotonic_ns();
+    if now == 0 || now >= deadline_ns {
+        return false;
+    }
+
+    RUN_TARGET_MIB.store(requested, Ordering::Release);
+    true
 }
 
 /// Copies one block, reads it back from the SSD, then publishes it.
@@ -246,7 +293,7 @@ pub(crate) fn update(
     if DATA.load(Ordering::Acquire) < 0 {
         return Ok(());
     }
-    let budget = (u64::from(dual_config().ssd_mib) * 4).min(u64::from(MAX_SLOTS)) as u32;
+    let budget = (u64::from(target_mib()) * 4).min(u64::from(MAX_SLOTS)) as u32;
     let buffers = unsafe { &mut *BUFFERS.get() };
     let (mut start, mut taken, mut failed) = (0u32, false, false);
     while !failed && MAP.count() < budget && !(usb.stop)() {

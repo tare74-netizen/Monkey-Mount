@@ -252,6 +252,58 @@ impl SyncRegistry {
         })
     }
 
+    /// Issue a logical target against exactly the report the planner used.
+    /// No command is issued against a replaced or ambiguous session.
+    pub fn issue_capacity_for_report(
+        &mut self,
+        peer: IpAddr,
+        payload: &[u8],
+        requested: u32,
+        now: Instant,
+    ) -> Option<SyncReply> {
+        let r = decode_request(payload)?;
+        let key = SyncKey::from_request(peer, &r);
+
+        if self.plan_session(peer, &r.archive, r.root, now)?
+            != key.session
+        {
+            return None;
+        }
+
+        let s = self.sessions.get(&key)?;
+
+        if s.payload.as_slice() != payload
+            || now.saturating_duration_since(s.touched) >= ACTIVE_TIMEOUT
+            || s.pending.is_some_and(|p| p.expires > now)
+            || r.active_mode != 2
+            || r.usb_state != 2
+            || !matches!(r.learning_mode, 1 | 2)
+            || r.build_done != 0
+            || r.build_total != 0
+            || requested == r.target_mib
+            || !capacity_target_allowed(
+                r.used_blocks,
+                r.min_mib,
+                r.target_mib,
+                r.max_mib,
+                r.free_bytes,
+                requested,
+            )
+        {
+            return None;
+        }
+
+        self.issue(
+            &key,
+            CMD_SSD_CAPACITY,
+            u64::from(requested),
+            3000,
+            now,
+        )?;
+
+        self.exchange(peer, payload, now).ok()
+    }
+
     /// Internal server API only. No client can issue a command.
     pub fn issue(
         &mut self,

@@ -548,6 +548,8 @@ pub(crate) fn telemetry_run(
 
                 id = id.wrapping_add(1);
 
+                let sent_at = sys::monotonic_ns();
+
                 let response = banana_wire::fetch(
                     c,
                     id,
@@ -562,7 +564,34 @@ pub(crate) fn telemetry_run(
                         &reply_body[..size]
                     ).ok_or(Error::Invalid)?;
 
-                    if !cursor.observe(session, &reply) {
+                    if !cursor.observe_with(session, &reply, |command, argument| {
+                        if command != cw::CMD_SSD_CAPACITY
+                            || sent_at == 0
+                            || stop()
+                        {
+                            return cw::ACK_REJECTED;
+                        }
+
+                        let (mode, usb) = status();
+
+                        if mode != 2
+                            || usb != 2
+                            || !matches!(dual_config().telemetry, 1 | 2)
+                        {
+                            return cw::ACK_REJECTED;
+                        }
+
+                        // Conservatively include the complete request RTT.
+                        let deadline = sent_at.saturating_add(
+                            u64::from(reply.lease_ms) * 1_000_000
+                        );
+
+                        if ssd::apply_capacity(argument, deadline) {
+                            cw::ACK_DONE
+                        } else {
+                            cw::ACK_REJECTED
+                        }
+                    }) {
                         return Err(Error::Invalid);
                     }
                 }

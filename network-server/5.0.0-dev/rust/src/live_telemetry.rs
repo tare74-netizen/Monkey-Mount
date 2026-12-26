@@ -174,9 +174,11 @@ impl LiveTelemetry {
         &mut self,
         request: &crate::control_wire::SyncRequest<'_>,
         now: std::time::Instant,
-    ) {
+    ) -> Option<u32> {
         if self.mode.enabled() {
-            self.ssd_plans.sync(request, now);
+            self.ssd_plans.sync(request, now)
+        } else {
+            None
         }
     }
 

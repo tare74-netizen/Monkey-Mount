@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only SSD plan service on CONTROL. No builder commands.
+//! SSD planning and logical capacity recommendations. No builder commands.
 
 use crate::config::TelemetryMode;
 use crate::control_sync::ACTIVE_TIMEOUT;
@@ -18,6 +18,7 @@ pub const PAGE_ROWS: usize = 64;
 pub const PLAN_TTL: Duration = Duration::from_secs(30);
 pub const BUILD_LEASE: Duration = Duration::from_secs(10);
 const REFRESH: Duration = Duration::from_secs(5);
+const CAPACITY_COOLDOWN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlanRequest<'a> {
@@ -140,6 +141,7 @@ struct Console {
     touched: Instant,
     state: ConsoleState,
     decision: Option<(Instant, CapacityDecision)>,
+    last_capacity_attempt: Option<Instant>,
     plan: Option<FrozenPlan>,
     build: Option<BuildLease>,
     reported_done: Option<u32>,
@@ -164,7 +166,11 @@ impl SsdPlanService {
         self.planner.observe(mode, batch, now);
     }
 
-    pub fn sync(&mut self, r: &SyncRequest<'_>, now: Instant) {
+    pub fn sync(
+        &mut self,
+        r: &SyncRequest<'_>,
+        now: Instant,
+    ) -> Option<u32> {
         let key = SessionKey {
             archive: r.archive,
             root: r.root.to_vec(),
@@ -174,7 +180,7 @@ impl SsdPlanService {
         if self.consoles.get(&key)
             .is_some_and(|c| r.sequence <= c.sequence)
         {
-            return;
+            return None;
         }
 
         if !self.consoles.contains_key(&key)
@@ -194,7 +200,7 @@ impl SsdPlanService {
                 self.consoles.remove(&victim);
             } else {
                 // Never evict a live reserved build for another session.
-                return;
+                return None;
             }
         }
 
@@ -206,6 +212,7 @@ impl SsdPlanService {
                 touched: now,
                 state,
                 decision: None,
+                last_capacity_attempt: None,
                 plan: None,
                 build: None,
                 reported_done: None,
@@ -261,7 +268,60 @@ impl SsdPlanService {
                 .then(|| (now, self.planner.capacity(&key, state, now)));
         }
 
+        let candidate = (|| {
+            if r.active_mode != 2
+                || r.usb_state != 2
+                || !matches!(r.learning_mode, 1 | 2)
+                || r.build_done != 0
+                || r.build_total != 0
+                || c.build.is_some()
+            {
+                return None;
+            }
+
+            if c.last_capacity_attempt.is_some_and(|last| {
+                now.saturating_duration_since(last) < CAPACITY_COOLDOWN
+            }) {
+                return None;
+            }
+
+            let (at, decision) = c.decision.as_ref()?;
+
+            if now.saturating_duration_since(*at) >= REFRESH
+                || !self.planner.has_recent_evidence(&key, now)
+                || decision.pressure != pressure
+                || !matches!(
+                    decision.reason,
+                    "grow_hot_set" | "shrink_quiet" | "disk_pressure"
+                )
+            {
+                return None;
+            }
+
+            let requested = decision.recommended_mib?;
+
+            if requested == r.target_mib
+                || !crate::control_wire::capacity_target_allowed(
+                    r.used_blocks,
+                    r.min_mib,
+                    r.target_mib,
+                    r.max_mib,
+                    r.free_bytes,
+                    requested,
+                )
+            {
+                return None;
+            }
+
+            Some(requested)
+        })();
+
+        if candidate.is_some() {
+            c.last_capacity_attempt = Some(now);
+        }
+
         self.latest = Some(key);
+        candidate
     }
 
     pub fn summary(&self, mode: TelemetryMode, now: Instant)
@@ -272,6 +332,7 @@ impl SsdPlanService {
                 "available": false,
                 "enabled": mode.enabled(),
                 "execution_enabled": false,
+                "capacity_commands_enabled": false,
                 "reason": reason
             })
         };
@@ -306,6 +367,7 @@ impl SsdPlanService {
             "available": true,
             "enabled": true,
             "execution_enabled": false,
+            "capacity_commands_enabled": true,
             "session": key.session.to_string(),
             "evidence_available": evidence,
             "pressure": self.planner.current_pressure(key, now),
@@ -641,6 +703,62 @@ mod tests {
                 single_reads: 0,
             }),
         }
+    }
+
+    #[test]
+    fn logical_capacity_reacts_to_measured_disk_pressure() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let at = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), at);
+
+        let mut r = status();
+        r.min_mib = 64;
+        r.target_mib = 1024;
+        r.max_mib = 2048;
+        r.free_bytes = 384 * 1024 * 1024;
+
+        assert_eq!(s.sync(&r, at), Some(128));
+        assert_eq!(s.sync(&r, at), None);
+
+        r.sequence = 2;
+
+        let next = at + Duration::from_secs(1);
+
+        assert_eq!(s.sync(&r, next), None);
+    }
+
+    #[test]
+    fn logical_capacity_refuses_unknown_space_and_active_builder() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let at = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), at);
+
+        let mut r = status();
+        r.min_mib = 64;
+        r.target_mib = 1024;
+        r.max_mib = 2048;
+        r.free_bytes = UNKNOWN_U64;
+
+        assert_eq!(s.sync(&r, at), None);
+
+        r.sequence = 2;
+        r.free_bytes = 384 * 1024 * 1024;
+        r.usb_state = 4;
+        r.build_total = 10;
+
+        assert_eq!(s.sync(
+            &r, at + Duration::from_secs(1)
+        ), None);
     }
 
     #[test]
