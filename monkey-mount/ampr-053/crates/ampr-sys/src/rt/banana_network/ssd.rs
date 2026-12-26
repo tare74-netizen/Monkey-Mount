@@ -106,6 +106,29 @@ pub(crate) fn read(volume: u16, offset: u64, out: &mut [u8]) -> bool {
     })
 }
 
+/// CONTROL-only state. Never called by the DATA readers.
+/// Dynamic capacity is not enabled yet: report the current fixed limit.
+pub(crate) fn control_status() -> (u32, u32, u32, u32) {
+    use ampr_format::control_wire::UNKNOWN_U32;
+
+    if !dual_config().ssd {
+        return (UNKNOWN_U32, 0, 0, 0);
+    }
+
+    if DATA.load(Ordering::Acquire) < 0 {
+        return (
+            UNKNOWN_U32,
+            UNKNOWN_U32,
+            UNKNOWN_U32,
+            UNKNOWN_U32,
+        );
+    }
+
+    let limit = dual_config().ssd_mib.min(MAX_SLOTS / 4);
+
+    (MAP.count(), limit, limit, limit)
+}
+
 /// Copies one block, reads it back from the SSD, then publishes it.
 fn copy(index: &ZstdIndex, volume: u16, block: u32, chunk: &mut [u8; CHUNK]) -> Result<()> {
     let slot = MAP.count();

@@ -99,6 +99,10 @@ impl SyncRegistry {
 
         let s = self.sessions.get_mut(&key).ok_or(SyncError::Invalid)?;
 
+        if now.saturating_duration_since(s.touched) >= ACTIVE_TIMEOUT {
+            s.pending = None;
+        }
+
         let old = decode_request(&s.payload).ok_or(SyncError::Invalid)?;
 
         if r.sequence < old.sequence {
@@ -157,6 +161,59 @@ impl SyncRegistry {
         }
 
         Ok(SyncReply::idle(r.session, r.sequence))
+    }
+
+    /// Management snapshot only. Stale and unknown data stay explicit.
+    pub fn snapshot(&self, now: Instant) -> serde_json::Value {
+        let retained = self.sessions.values()
+            .filter(|s| {
+                now.saturating_duration_since(s.touched) < RETENTION
+            });
+
+        let active_sessions = retained.clone()
+            .filter(|s| {
+                now.saturating_duration_since(s.touched) < ACTIVE_TIMEOUT
+            })
+            .count();
+
+        let latest = retained.max_by_key(|s| s.touched)
+            .and_then(|s| {
+                let r = decode_request(&s.payload)?;
+                let age = now.saturating_duration_since(s.touched);
+
+                let known = |n: u32| {
+                    (n != UNKNOWN_U32).then_some(n)
+                };
+
+                Some(serde_json::json!({
+                    "active": age < ACTIVE_TIMEOUT,
+                    "age_ms": age.as_millis() as u64,
+                    "session": r.session.to_string(),
+                    "active_mode": (r.active_mode != 0)
+                        .then_some(r.active_mode),
+                    "usb_state": (r.usb_state != 0)
+                        .then_some(r.usb_state),
+                    "learning_mode": (r.learning_mode != 255)
+                        .then_some(r.learning_mode),
+                    "used_blocks": known(r.used_blocks),
+                    "min_mib": known(r.min_mib),
+                    "target_mib": known(r.target_mib),
+                    "max_mib": known(r.max_mib),
+                    "free_bytes": (r.free_bytes != UNKNOWN_U64)
+                        .then_some(r.free_bytes),
+                    "build_done": known(r.build_done),
+                    "build_total": known(r.build_total),
+                    "ack_id": (r.ack_id != 0)
+                        .then(|| r.ack_id.to_string()),
+                    "ack_state": r.ack_state
+                }))
+            });
+
+        serde_json::json!({
+            "available": true,
+            "active_sessions": active_sessions,
+            "latest": latest
+        })
     }
 
     /// Internal server API only. No client can issue a command.
@@ -373,6 +430,36 @@ mod tests {
             engine.exchange(peer(), &body(&r), now),
             Err(SyncError::Invalid)
         );
+    }
+
+    #[test]
+    fn reconnect_does_not_restore_stale_command() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+        let key = SyncKey::from_request(peer(), &r);
+
+        engine.exchange(peer(), &body(&r), now).unwrap();
+
+        engine.issue(
+            &key, CMD_SINGLE, 0, 10000, now
+        ).unwrap();
+
+        r.sequence += 1;
+
+        let after = now + ACTIVE_TIMEOUT;
+
+        let reply = engine.exchange(
+            peer(), &body(&r), after
+        ).unwrap();
+
+        assert_eq!(reply.command, CMD_NONE);
+
+        let snap = engine.snapshot(after);
+
+        assert_eq!(snap["active_sessions"], 1);
+        assert_eq!(snap["latest"]["target_mib"], 256);
+        assert!(snap["latest"]["free_bytes"].is_null());
     }
 
     #[test]

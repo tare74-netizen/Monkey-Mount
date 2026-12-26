@@ -1164,6 +1164,34 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  <div class="panel">
   <h3>SSD Assist</h3>
   <div class="line">
+   <span>PS5 CONTROL heartbeat</span>
+   <span id="intSyncStatus">—</span>
+  </div>
+  <div class="line">
+   <span>Active FREE mode</span>
+   <span id="intSyncMode">—</span>
+  </div>
+  <div class="line">
+   <span>USB assignment</span>
+   <span id="intSyncUsb">—</span>
+  </div>
+  <div class="line">
+   <span>SSD map used</span>
+   <span id="intSyncUsed">—</span>
+  </div>
+  <div class="line">
+   <span>SSD current capacity limit</span>
+   <span id="intSyncTarget">—</span>
+  </div>
+  <div class="line">
+   <span>SSD maximum capacity</span>
+   <span id="intSyncMax">—</span>
+  </div>
+  <div class="line">
+   <span>Last command acknowledgement</span>
+   <span id="intSyncAck">—</span>
+  </div>
+  <div class="line">
    <span>CONTROL plan service</span>
    <span>Not implemented</span>
   </div>
@@ -2603,7 +2631,51 @@ function renderTimingStatistics(d){
 // END KABOOM 10H3
 
 
+function renderControlSync(d){
+ const registry=d.control_sync || {};
+ const reported=registry.latest;
+
+ const live=registry.available===true &&
+     reported && reported.active===true;
+
+ const s=live ? reported : {};
+
+ show('intSyncStatus',registry.available!==true
+   ? 'Unavailable'
+   : !reported
+     ? 'Waiting for PS5 heartbeat'
+     : !live
+       ? 'Heartbeat stale'
+       : 'Connected · '+registry.active_sessions+' active');
+
+ show('intSyncMode',
+   ({1:'Single FREE',2:'Dual FREE'})[s.active_mode] || '—');
+
+ show('intSyncUsb',
+   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[
+      s.usb_state
+   ] || '—');
+
+ show('intSyncUsed',valid(s.used_blocks)
+   ? (s.used_blocks/4).toFixed(2)+' MiB' : null);
+
+ show('intSyncTarget',valid(s.target_mib)
+   ? s.target_mib.toLocaleString()+' MiB' : null);
+
+ show('intSyncMax',valid(s.max_mib)
+   ? s.max_mib.toLocaleString()+' MiB' : null);
+
+ const ack=({
+   1:'Accepted',2:'Running',3:'Done',
+   4:'Rejected',5:'Failed',6:'Cancelled'
+ })[s.ack_state];
+
+ show('intSyncAck',ack && s.ack_id
+   ? '#'+s.ack_id+' · '+ack : null);
+}
+
 function renderIntelligence(d){
+ renderControlSync(d);
  renderLearningStatistics(d);
  renderTimingStatistics(d);
  const c=d.running || {};
@@ -3198,6 +3270,7 @@ async function poll(){
  }catch(error){
   previous = null;
   monitorHistory.disconnect(performance.now());
+  renderControlSync({});
   renderIoMonitor();
   renderServerMonitor();
   renderStorageSources();

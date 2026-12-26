@@ -278,6 +278,97 @@ pub fn decode_reply(b: &[u8]) -> Option<SyncReply> {
     r.valid().then_some(r)
 }
 
+
+/// Client-side sequence and command acknowledgement.
+/// This stage deliberately rejects unimplemented execution commands.
+#[derive(Default)]
+pub struct ClientCursor {
+    sequence: u64,
+    ack_id: u64,
+    ack_state: u8,
+}
+
+impl ClientCursor {
+    pub fn advance(&mut self) -> Option<u64> {
+        self.sequence = self.sequence.checked_add(1)?;
+        Some(self.sequence)
+    }
+
+    pub fn ack(&self) -> (u64, u8) {
+        (self.ack_id, self.ack_state)
+    }
+
+    pub fn observe(
+        &mut self,
+        session: u64,
+        reply: &SyncReply,
+    ) -> bool {
+        if !reply.valid()
+            || reply.session != session
+            || reply.sequence != self.sequence
+        {
+            return false;
+        }
+
+        if reply.command == CMD_NONE {
+            return true;
+        }
+
+        if reply.command_id < self.ack_id {
+            return false;
+        }
+
+        if reply.command_id == self.ack_id {
+            return true;
+        }
+
+        // Do not execute a command before its executor is implemented.
+        self.ack_id = reply.command_id;
+        self.ack_state = ACK_REJECTED;
+
+        true
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+
+    #[test]
+    fn client_rejects_unimplemented_commands_once() {
+        let mut c = ClientCursor::default();
+
+        assert_eq!(c.advance(), Some(1));
+
+        let mut r = SyncReply {
+            session: 11,
+            sequence: 1,
+            command_id: 7,
+            lease_ms: 1000,
+            command: CMD_SSD_CAPACITY,
+            argument: 1024,
+        };
+
+        assert!(c.observe(11, &r));
+        assert_eq!(c.ack(), (7, ACK_REJECTED));
+
+        assert!(c.observe(11, &r));
+        assert_eq!(c.ack(), (7, ACK_REJECTED));
+
+        assert_eq!(c.advance(), Some(2));
+
+        assert!(!c.observe(11, &r));
+
+        r.sequence = 2;
+        r.command_id = 6;
+
+        assert!(!c.observe(11, &r));
+
+        assert!(c.observe(11, &SyncReply::idle(11, 2)));
+        assert_eq!(c.ack(), (7, ACK_REJECTED));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

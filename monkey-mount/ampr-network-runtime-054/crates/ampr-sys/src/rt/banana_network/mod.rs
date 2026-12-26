@@ -412,43 +412,229 @@ pub(crate) fn usb_release(){
     }
 }
 
-/// The metadata sender thread's body: its own connection, its own buffers.
-/// Returns when `stop` does. `pause_ms` must sleep.
+/// Dedicated CONTROL sender. DATA connections are unchanged.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),_park:&dyn Fn()->bool,_resume:&dyn Fn()){
-    let (Ok(cfg),Some(index))=(config(),super::pack::zstd::zstd_index()) else{return};
-    let root=&cfg.root[..cfg.root_len];
-    let limit=telemetry::batch_limit(root.len());
-    if limit==0{return}
-    let archive=*index.archive_id();
-    let session=sys::monotonic_ns();
-    let mut events=[telemetry::Event::EMPTY;telemetry::BATCH];
-    let mut body=[0u8;telemetry::BODY_MAX];
-    let (mut conn,mut id,mut wait)=(None,0u32,0u32);
-    TELEMETRY.enabled.store(true,Ordering::Release);
-    while !stop(){
-        // Back-off in short steps so shutdown is not held up.
-        if wait>0{pause_ms(100);wait-=1;continue}
-        let mut n=0;
-        while n<limit{match TELEMETRY.pop(){Some(e)=>{events[n]=e;n+=1}None=>break}}
-        if n==0{pause_ms(100);continue}
-        let Some(len)=telemetry::encode(&mut body,&archive,session,TELEMETRY.dropped(),root,&events[..n],&mut |v,out|{
-            ampr_format::zstd::volume_name(u32::from(v),out).ok().map(str::len)
-        }) else{TELEMETRY.lose(n as u64);continue};
-        let len=if dual_config().telemetry==2{
-            telemetry::append_meter(&mut body,len,&meter_snapshot()).unwrap_or(len)
-        }else{len};
-        let sent=(||->Result<bool>{
-            if conn.is_none(){conn=Some(Conn::open(cfg.ip,18775,2)?);}
-            let c=conn.as_mut().ok_or(Error::Io)?;
-            c.reset()?;id=id.wrapping_add(1);
-            banana_wire::post(c,id,&body[..len])
+pub(crate) fn telemetry_run(
+    stop: &dyn Fn() -> bool,
+    pause_ms: &dyn Fn(u32),
+    status: &dyn Fn() -> (u8, u8),
+) {
+    use ampr_format::control_wire as cw;
+
+    const SYNC_NS: u64 = 1_000_000_000;
+
+    let (Ok(cfg), Some(index)) =
+        (config(), super::pack::zstd::zstd_index())
+    else {
+        return;
+    };
+
+    let root = &cfg.root[..cfg.root_len];
+    let limit = telemetry::batch_limit(root.len());
+    let archive = *index.archive_id();
+    let session = sys::monotonic_ns();
+
+    if session == 0 {
+        return;
+    }
+
+    let mut events =
+        [telemetry::Event::EMPTY; telemetry::BATCH];
+
+    let mut body = [0u8; telemetry::BODY_MAX];
+    let mut reply_body = [0u8; cw::REPLY_LEN];
+
+    let mut cursor = cw::ClientCursor::default();
+
+    let mut conn: Option<Conn> = None;
+    let mut id = 0u32;
+
+    let mut next_sync = 0u64;
+    let mut reconnect_at = 0u64;
+    let mut telemetry_retry_at = 0u64;
+
+    TELEMETRY.enabled.store(limit > 0, Ordering::Release);
+
+    while !stop() {
+        let now = sys::monotonic_ns();
+
+        if now < reconnect_at {
+            pause_ms(100);
+            continue;
+        }
+
+        // Schedule heartbeat before draining metadata, even if the ring
+        // is empty or continuously full.
+        if now >= next_sync {
+            next_sync = now.saturating_add(SYNC_NS);
+
+            let Some(sequence) = cursor.advance() else {
+                break;
+            };
+
+            let (ack_id, ack_state) = cursor.ack();
+            let (active_mode, usb_state) = status();
+
+            let (used_blocks, min_mib, target_mib, max_mib) =
+                ssd::control_status();
+
+            let request = cw::SyncRequest {
+                archive,
+                session,
+                sequence,
+                ack_id,
+                ack_state,
+                active_mode,
+                usb_state,
+                learning_mode: dual_config().telemetry,
+                used_blocks,
+                min_mib,
+                target_mib,
+                max_mib,
+
+                // No disk-space measurement is available yet.
+                free_bytes: cw::UNKNOWN_U64,
+
+                // The builder is not enabled in this integration stage.
+                build_done: 0,
+                build_total: 0,
+                root,
+            };
+
+            let Some(n) = request.encode(&mut body) else {
+                break;
+            };
+
+            let synced = (|| -> Result<()> {
+                if conn.is_none() {
+                    conn = Some(Conn::open(cfg.ip, 18775, 2)?);
+                }
+
+                let c = conn.as_mut().ok_or(Error::Io)?;
+                c.reset()?;
+
+                id = id.wrapping_add(1);
+
+                let response = banana_wire::fetch(
+                    c,
+                    id,
+                    cw::OP_CONTROL_SYNC,
+                    &body[..n],
+                    &mut reply_body,
+                )?;
+
+                // A server without OP11 does not disable OP9.
+                if let Some(size) = response {
+                    let reply = cw::decode_reply(
+                        &reply_body[..size]
+                    ).ok_or(Error::Invalid)?;
+
+                    if !cursor.observe(session, &reply) {
+                        return Err(Error::Invalid);
+                    }
+                }
+
+                Ok(())
+            })();
+
+            if synced.is_err() {
+                conn = None;
+
+                reconnect_at = sys::monotonic_ns()
+                    .saturating_add(SYNC_NS);
+
+                continue;
+            }
+        }
+
+        if stop() {
+            break;
+        }
+
+        if sys::monotonic_ns() < telemetry_retry_at {
+            pause_ms(100);
+            continue;
+        }
+
+        let mut n = 0;
+
+        while n < limit {
+            match TELEMETRY.pop() {
+                Some(e) => {
+                    events[n] = e;
+                    n += 1;
+                }
+                None => break,
+            }
+        }
+
+        if n == 0 {
+            pause_ms(100);
+            continue;
+        }
+
+        let Some(len) = telemetry::encode(
+            &mut body,
+            &archive,
+            session,
+            TELEMETRY.dropped(),
+            root,
+            &events[..n],
+            &mut |v, out| {
+                ampr_format::zstd::volume_name(
+                    u32::from(v), out
+                ).ok().map(str::len)
+            },
+        ) else {
+            TELEMETRY.lose(n as u64);
+            continue;
+        };
+
+        let len = if dual_config().telemetry == 2 {
+            telemetry::append_meter(
+                &mut body,
+                len,
+                &meter_snapshot(),
+            ).unwrap_or(len)
+        } else {
+            len
+        };
+
+        let sent = (|| -> Result<bool> {
+            if conn.is_none() {
+                conn = Some(Conn::open(cfg.ip, 18775, 2)?);
+            }
+
+            let c = conn.as_mut().ok_or(Error::Io)?;
+            c.reset()?;
+
+            id = id.wrapping_add(1);
+
+            banana_wire::post(c, id, &body[..len])
         })();
-        match sent{
-            Ok(true)=>{}
-            Ok(false)=>{TELEMETRY.lose(n as u64);wait=10;}
-            Err(_)=>{TELEMETRY.lose(n as u64);conn=None;wait=20;}
+
+        match sent {
+            Ok(true) => {}
+
+            Ok(false) => {
+                TELEMETRY.lose(n as u64);
+
+                // Only telemetry is backed off after queue rejection.
+                // Heartbeat continues.
+                telemetry_retry_at = sys::monotonic_ns()
+                    .saturating_add(SYNC_NS);
+            }
+
+            Err(_) => {
+                // Ambiguous delivery must not cause duplicate learning.
+                TELEMETRY.lose(n as u64);
+                conn = None;
+
+                reconnect_at = sys::monotonic_ns()
+                    .saturating_add(SYNC_NS);
+            }
         }
     }
-    TELEMETRY.enabled.store(false,Ordering::Release);
+
+    TELEMETRY.enabled.store(false, Ordering::Release);
 }

@@ -27,6 +27,9 @@ struct ControlService {
     runtime: ControlRuntime,
     worker: TelemetryWorker,
     telemetry: std::sync::Arc<std::sync::Mutex<LiveTelemetry>>,
+    sync: std::sync::Arc<std::sync::Mutex<
+        monkey_network_server::control_sync::SyncRegistry
+    >>,
 }
 
 impl ControlService {
@@ -62,13 +65,17 @@ impl ControlService {
             state.process(payload)
         })?;
 
+        let dispatcher = ControlDispatcher::new(sender);
+        let sync = dispatcher.sync_registry();
+
         let runtime =
-            ControlRuntime::start(listener, config.clone(), ControlDispatcher::new(sender))?;
+            ControlRuntime::start(listener, config.clone(), dispatcher)?;
 
         Ok(Some(Self {
             runtime,
             worker,
             telemetry,
+            sync,
         }))
     }
 
@@ -206,6 +213,10 @@ fn run() -> io::Result<()> {
             .as_ref()
             .map(|service| Arc::clone(&service.telemetry));
 
+        let sync = control
+            .as_ref()
+            .map(|service| Arc::clone(&service.sync));
+
         let library = Arc::new(
             monkey_network_server::management_library::LibraryManagement::new(Arc::clone(
                 &dispatcher,
@@ -272,6 +283,16 @@ fn run() -> io::Result<()> {
 
                 state["timing"] = timing;
                 state["learning"] = learning;
+
+                state["control_sync"] = sync.as_ref()
+                    .and_then(|registry| {
+                        registry.try_lock().ok().map(|state| {
+                            state.snapshot(std::time::Instant::now())
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        serde_json::json!({"available": false})
+                    });
                 state["control_available"] = serde_json::json!(pending.control_available());
 
                 Ok(state)

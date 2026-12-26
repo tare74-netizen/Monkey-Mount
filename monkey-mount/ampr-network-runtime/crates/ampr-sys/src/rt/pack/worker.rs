@@ -1269,24 +1269,36 @@ pub(crate) mod dual_readers {
 
     unsafe extern "C" fn telemetry(_: *mut c_void) -> *mut c_void {
         let stop = || WORKER_STOP_REQUESTED.load(Ordering::Acquire);
+
         let sleep = |ms: u32| {
             unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
         };
-        // Waits for the USB reader to finish its claimed windows.
-        let park = || {
-            pause_usb();
-            for _ in 0..300 {
-                if usb_parked() {
-                    return true;
-                }
-                if stop() {
-                    break;
-                }
-                sleep(100);
-            }
-            false
+
+        let status = || {
+            let ready = STATE.load(Ordering::Acquire) == READY;
+
+            let mode = if !crate::rt::banana_network::split_enabled() {
+                1
+            } else if ready {
+                2
+            } else {
+                0
+            };
+
+            // USB state describes the reader assignment, not a physical
+            // device health check. Unknown when not established.
+            let usb = if ready && USB_GATE.parked() {
+                3
+            } else if ready && USB_GATE.running() {
+                2
+            } else {
+                0
+            };
+
+            (mode, usb)
         };
-        telemetry_run(&stop, &sleep, &park, &resume_usb);
+
+        telemetry_run(&stop, &sleep, &status);
         core::ptr::null_mut()
     }
 
