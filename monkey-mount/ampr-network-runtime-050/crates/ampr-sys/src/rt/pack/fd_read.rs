@@ -1326,8 +1326,6 @@ pub(crate) unsafe fn dual_drain_usb(
         return 0;
     }
     let jobs = &jobs[..count];
-    let total: usize = jobs.iter().map(|j| j.4).sum();
-    let (volume, begin) = (jobs[0].2, jobs[0].3);
     let mut iov = [SceKernelIovec { iov_base: core::ptr::null_mut(), iov_len: 0 }; MAX_BATCH];
     let mut usable = true;
     for (v, job) in iov.iter_mut().zip(jobs) {
@@ -1336,53 +1334,199 @@ pub(crate) unsafe fn dual_drain_usb(
     }
 
     let meter = net::dual_config().metering();
-    let started = if meter || observed || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
-    let usb_ok = usable && net::read_usb_vectored_for_dual(volume, begin, &mut iov[..count]).is_ok();
-    let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
-    if usb_ok {
-        if let Some(a) = adaptive {
-            let elapsed = super::super::sys::monotonic_ns().saturating_sub(started);
-            a.completed(volume, begin + total as u64, total as u32, elapsed);
-        }
-        if meter {
-            net::sample(started, true, total, true);
-        }
-        if observed {
-            // Preserve each logical block event, but identify one physical group.
-            let request_id = net::telemetry::next_request_id();
-            for job in jobs {
-                net::telemetry_record_at(
-                    job.2, job.3, job.4, started, finished,
-                    net::telemetry::SOURCE_USB, true, request_id, job.6,
+
+    let mut ssd_hits = [false; MAX_BATCH];
+    let mut ssd_times = [(0u64, 0u64); MAX_BATCH];
+
+    // No disk or map traversal when SSD assist has no published blocks.
+    if net::ssd::has_blocks() {
+        for (i, job) in jobs.iter().enumerate() {
+            if job.5.is_null() || job.4 == 0 {
+                continue;
+            }
+
+            let started = if observed {
+                super::super::sys::monotonic_ns()
+            } else {
+                0
+            };
+
+            let dst = unsafe {
+                core::slice::from_raw_parts_mut(job.5, job.4)
+            };
+
+            if net::ssd::read(job.2, job.3, dst) {
+                ssd_hits[i] = true;
+
+                ssd_times[i] = (
+                    started,
+                    if observed {
+                        super::super::sys::monotonic_ns()
+                    } else {
+                        0
+                    },
                 );
             }
         }
     }
-    for &(pipeline_index, owner, pack_id, offset, length, scratch, dispatch) in jobs {
-        let mut result = length as i64;
-        if !usb_ok {
-            let fallback = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
-            let ok = !scratch.is_null() && length != 0 && {
-                let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
-                net::read_zstd(pack_id, offset, dst).is_ok()
-            };
-            let fallback_finished = if observed {
-                super::super::sys::monotonic_ns()
-            } else { 0 };
-            if !ok {
-                result = SCE_KERNEL_ERROR_EIO as i64;
-            }
-            if meter {
-                net::sample(fallback, false, length, ok);
-            }
+
+    let mut first = 0usize;
+
+    while first < count {
+        if ssd_hits[first] {
+            let (
+                pipeline_index, owner, pack_id, offset,
+                length, _, dispatch,
+            ) = jobs[first];
+
             if observed {
+                let (started, finished) = ssd_times[first];
+
                 net::telemetry_record_at(
-                    pack_id, offset, length, fallback, fallback_finished,
-                    net::telemetry::SOURCE_LAN, ok, 0, dispatch,
+                    pack_id,
+                    offset,
+                    length,
+                    started,
+                    finished,
+                    net::telemetry::SOURCE_SSD,
+                    true,
+                    0,
+                    dispatch,
                 );
             }
+
+            // Do not count SSD bytes as USB or LAN throughput.
+            unsafe {
+                complete_dual_window(
+                    state, pipeline_index, owner, 3, length as i64,
+                )
+            };
+
+            first += 1;
+            continue;
         }
-        unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };
+
+        let end = crate::rt::ssd_copy::miss_end(
+            &ssd_hits[..count], first,
+        );
+
+        let group = &jobs[first..end];
+
+        let total: usize = group.iter().map(|j| j.4).sum();
+        let (volume, begin) = (group[0].2, group[0].3);
+
+        if first != 0 {
+            if let Some(a) = adaptive.as_deref_mut() {
+                a.before_read(volume, begin);
+            }
+        }
+
+        let started = if meter || observed || adaptive.is_some() {
+            super::super::sys::monotonic_ns()
+        } else {
+            0
+        };
+
+        // With no SSD hits this is exactly one original contiguous group.
+        // Mixed SSD hits split only the remaining USB ranges.
+        let usb_ok = usable
+            && net::read_usb_vectored_for_dual(
+                volume, begin, &mut iov[first..end],
+            ).is_ok();
+
+        let finished = if observed {
+            super::super::sys::monotonic_ns()
+        } else {
+            0
+        };
+
+        if usb_ok {
+            if let Some(a) = adaptive.as_deref_mut() {
+                let elapsed = super::super::sys::monotonic_ns()
+                    .saturating_sub(started);
+
+                a.completed(
+                    volume,
+                    begin + total as u64,
+                    total as u32,
+                    elapsed,
+                );
+            }
+
+            if meter {
+                net::sample(started, true, total, true);
+            }
+
+            if observed {
+                // Each physical USB request has its own group identifier.
+                let request_id = net::telemetry::next_request_id();
+
+                for job in group {
+                    net::telemetry_record_at(
+                        job.2, job.3, job.4,
+                        started, finished,
+                        net::telemetry::SOURCE_USB,
+                        true, request_id, job.6,
+                    );
+                }
+            }
+        }
+
+        for &(
+            pipeline_index, owner, pack_id, offset,
+            length, scratch, dispatch,
+        ) in group {
+            let mut result = length as i64;
+
+            if !usb_ok {
+                let fallback = if meter || observed {
+                    super::super::sys::monotonic_ns()
+                } else {
+                    0
+                };
+
+                // Even a partially read SSD/USB window is fully overwritten
+                // by the original LAN fallback before reporting success.
+                let ok = !scratch.is_null() && length != 0 && {
+                    let dst = unsafe {
+                        core::slice::from_raw_parts_mut(scratch, length)
+                    };
+
+                    net::read_zstd(pack_id, offset, dst).is_ok()
+                };
+
+                let fallback_finished = if observed {
+                    super::super::sys::monotonic_ns()
+                } else {
+                    0
+                };
+
+                if !ok {
+                    result = SCE_KERNEL_ERROR_EIO as i64;
+                }
+
+                if meter {
+                    net::sample(fallback, false, length, ok);
+                }
+
+                if observed {
+                    net::telemetry_record_at(
+                        pack_id, offset, length,
+                        fallback, fallback_finished,
+                        net::telemetry::SOURCE_LAN,
+                        ok, 0, dispatch,
+                    );
+                }
+            }
+
+            unsafe {
+                complete_dual_window(
+                    state, pipeline_index, owner, 3, result,
+                )
+            };
+        }
+
+        first = end;
     }
     count
 }

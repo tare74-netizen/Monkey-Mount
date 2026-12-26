@@ -1349,8 +1349,9 @@ pub(crate) mod dual_readers {
     use crate::rt::banana_network::{dual_config, dual_report_active, telemetry_run, usb_release, UsbAdaptive};
     use core::sync::atomic::AtomicPtr;
 
-    const COUNT: usize = 6;
+    const COUNT: usize = 7;
     const TELEMETRY_SLOT: usize = 5;
+    const SSD_COPY_SLOT: usize = 6;
     static USB_GATE: UsbGate = UsbGate::new();
     static CONTROL_STARTED: AtomicU32 = AtomicU32::new(0);
     const NONE: u32 = 0;
@@ -1380,8 +1381,11 @@ pub(crate) mod dual_readers {
     /// LAN readers go on claiming windows meanwhile.
     unsafe fn wait_for_usb_work(sp: *mut PackState) -> bool {
         loop {
-            if USB_GATE.acknowledge() {
+            if USB_GATE.pause_requested() {
+                // Finish releasing physical USB descriptors before
+                // allowing the builder to observe PARKED.
                 usb_release();
+                let _ = USB_GATE.acknowledge();
             }
             let mut g = PACK_M.lock();
             if USB_GATE.running()
@@ -1416,6 +1420,69 @@ pub(crate) mod dual_readers {
         DUAL_CV.notify_all();
     }
 
+    unsafe extern "C" fn ssd_copy_worker(_: *mut c_void) -> *mut c_void {
+        let Some(index) = crate::rt::pack::zstd::zstd_index() else {
+            return core::ptr::null_mut();
+        };
+
+        let stop = || WORKER_STOP_REQUESTED.load(Ordering::Acquire);
+
+        let sleep = |ms: u32| {
+            unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
+        };
+
+        let take = || {
+            if stop()
+                || STATE.load(Ordering::Acquire) != READY
+                || !USB_GATE.running()
+            {
+                return false;
+            }
+
+            pause_usb();
+            true
+        };
+
+        crate::rt::banana_network::ssd::run_copy_worker(
+            index,
+            &stop,
+            &sleep,
+            &take,
+            &usb_parked,
+            &resume_usb,
+        );
+
+        core::ptr::null_mut()
+    }
+
+    fn ensure_ssd_copy_worker() {
+        let config = dual_config();
+
+        if !config.ssd
+            || !config.ssd_update_during_game
+            || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            || !crate::rt::thread_hooks::reserve(false)
+        {
+            return;
+        }
+
+        let mut thread: *mut c_void = core::ptr::null_mut();
+
+        let rc = unsafe {
+            crate::rt::thread_hooks::create_counted(
+                &mut thread,
+                ssd_copy_worker,
+                core::ptr::null_mut(),
+                c"ampr_ssd_copy".as_ptr(),
+                worker_stack(),
+            )
+        };
+
+        if rc == 0 {
+            THREADS[SSD_COPY_SLOT].store(thread, Ordering::Release);
+        }
+    }
+
     unsafe extern "C" fn telemetry(_: *mut c_void) -> *mut c_void {
         let stop = || WORKER_STOP_REQUESTED.load(Ordering::Acquire);
 
@@ -1436,7 +1503,13 @@ pub(crate) mod dual_readers {
 
             // USB state describes the reader assignment, not a physical
             // device health check. Unknown when not established.
-            let usb = if ready && USB_GATE.parked() {
+            let usb = if ready
+                && !USB_GATE.running()
+                && crate::rt::banana_network::ssd::control_worker_active()
+            {
+                // Builder owns the USB reservation, including parking.
+                4
+            } else if ready && USB_GATE.parked() {
                 3
             } else if ready && USB_GATE.running() {
                 2
@@ -1545,6 +1618,7 @@ pub(crate) mod dual_readers {
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
         if ready {
             ensure_control();
+            ensure_ssd_copy_worker();
         }
         dual_report_active(&config, usb_count, lan_count);
         ready

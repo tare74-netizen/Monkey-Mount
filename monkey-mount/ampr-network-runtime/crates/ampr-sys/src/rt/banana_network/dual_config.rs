@@ -11,6 +11,8 @@ pub struct DualConfig {
     pub telemetry: u8,
     /// Serve the SSD block map when enabled.
     pub ssd: bool,
+    /// Explicit opt-in. Default false means outside-game updates only.
+    pub ssd_update_during_game: bool,
     /// Initial target; retains the legacy capacity setting name.
     pub ssd_mib: u32,
     pub ssd_min_mib: u32,
@@ -24,7 +26,7 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_mib: 1024, ssd_min_mib: 1024, ssd_max_mib: 1024, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 1024, ssd_min_mib: 1024, ssd_max_mib: 1024, usb: FreeSettings::default() }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -54,6 +56,7 @@ impl DualConfig {
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
+                "ssd_update" => c.ssd_update_during_game = flag()?,
                 "ssd_mib" => c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?,
                 "ssd_min_mib" => {
                     ssd_min = Some(u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?);
@@ -125,6 +128,23 @@ mod tests {
         ] {
             assert!(DualConfig::parse(bad).is_none());
         }
+    }
+
+    #[test]
+    fn ssd_update_requires_explicit_opt_in() {
+        let legacy = DualConfig::parse(b"ssd=1\nssd_mib=1024\n").unwrap();
+
+        assert!(!legacy.ssd_update_during_game);
+
+        let outside = DualConfig::parse(b"ssd=1\nssd_update=0\n").unwrap();
+
+        assert!(!outside.ssd_update_during_game);
+
+        let during = DualConfig::parse(b"ssd=1\nssd_update=1\n").unwrap();
+
+        assert!(during.ssd_update_during_game);
+
+        assert!(DualConfig::parse(b"ssd_update=2\n").is_none());
     }
 
     #[test]

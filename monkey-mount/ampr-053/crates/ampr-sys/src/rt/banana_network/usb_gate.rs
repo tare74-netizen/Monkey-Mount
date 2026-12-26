@@ -19,6 +19,10 @@ impl UsbGate {
     pub(crate) fn resume(&self) {
         self.0.store(RUN, Ordering::Release);
     }
+    pub(crate) fn pause_requested(&self) -> bool {
+        self.0.load(Ordering::Acquire) == PAUSE
+    }
+
     pub(crate) fn parked(&self) -> bool {
         self.0.load(Ordering::Acquire) == PARKED
     }
@@ -34,6 +38,22 @@ impl UsbGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_pause_cannot_be_acknowledged_late() {
+        let g = UsbGate::new();
+
+        g.request();
+
+        assert!(g.pause_requested());
+        assert!(!g.parked());
+
+        g.resume();
+
+        assert!(!g.acknowledge());
+        assert!(g.running());
+        assert!(!g.parked());
+    }
 
     #[test]
     fn parks_only_when_asked_and_resumes() {

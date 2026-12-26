@@ -3,11 +3,11 @@
 use super::ssd_map::{Map, Record, BLOCK, HEADER, MAX_SLOTS, RECORD};
 use super::{dual_config, read_usb_locked_for_dual, sys};
 use crate::rt::pack::zstd::ZstdIndex;
-use ampr_format::{banana_wire, crc32_seeded, Error, Result};
+use ampr_format::{Error, Result};
+use crate::rt::ssd_copy::{CopyIo, CopyJob, CopyMailbox, copy_verified};
 use core::ffi::{c_int, CStr};
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
-const PAGE_BYTES: usize = 16 * 1024;
 const CHUNK: usize = 64 * 1024;
 static MAP: Map = Map::new();
 /// Data file descriptor; negative until the map is loaded.
@@ -26,13 +26,15 @@ fn target_mib() -> u32 {
         current
     }
 }
-struct Buffers {
-    chunk: [u8; CHUNK],
-    page: [u8; PAGE_BYTES],
-}
-// Only the single control thread uses these.
-static BUFFERS: crate::rt::sync::SyncCell<Buffers> =
-    crate::rt::sync::SyncCell::new(Buffers { chunk: [0; CHUNK], page: [0; PAGE_BYTES] });
+// Only the physical SSD copy worker accesses COPY_CHUNK.
+static COPY_CHUNK: crate::rt::sync::SyncCell<[u8; CHUNK]> =
+    crate::rt::sync::SyncCell::new([0; CHUNK]);
+
+static COPY: CopyMailbox = CopyMailbox::new();
+
+/// A failed metadata publication disables new writes until the next load.
+/// Already published reader mappings remain available.
+static WRITES_DISABLED: AtomicBool = AtomicBool::new(false);
 
 type Pwrite = unsafe extern "C" fn(c_int, *const u8, usize, i64) -> isize;
 type Fsync = unsafe extern "C" fn(c_int) -> c_int;
@@ -219,6 +221,15 @@ pub(crate) fn control_inventory_page(
     )
 }
 
+/// No payload access or filesystem call.
+pub(crate) fn has_blocks() -> bool {
+    DATA.load(Ordering::Acquire) >= 0 && MAP.count() != 0
+}
+
+pub(crate) fn control_used_blocks() -> Option<u32> {
+    (DATA.load(Ordering::Acquire) >= 0).then(|| MAP.count())
+}
+
 /// LAN lanes. One load when SSD assist is off; false means "read it from LAN".
 pub(crate) fn read(volume: u16, offset: u64, out: &mut [u8]) -> bool {
     let fd = DATA.load(Ordering::Acquire);
@@ -335,115 +346,255 @@ pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
     true
 }
 
-/// Copies one block, reads it back from the SSD, then publishes it.
-fn copy(index: &ZstdIndex, volume: u16, block: u32, chunk: &mut [u8; CHUNK]) -> Result<()> {
-    let slot = MAP.count();
-    let (data, meta) = (DATA.load(Ordering::Acquire), META.load(Ordering::Acquire));
-    let start = u64::from(block) * BLOCK;
-    let length = index.volume_size(u32::from(volume))?.checked_sub(start).ok_or(Error::OutOfRange)?.min(BLOCK);
-    if length == 0 || data < 0 {
+/// CONTROL owns reservation state; the worker owns physical disk writes.
+pub(crate) fn control_worker_ready() -> bool {
+    COPY.ready() && !WRITES_DISABLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn control_worker_idle() -> bool {
+    COPY.idle()
+}
+
+pub(crate) fn control_worker_active() -> bool {
+    COPY.active()
+}
+
+pub(crate) fn control_submit(job: CopyJob, deadline: u64) -> bool {
+    dual_config().ssd
+        && dual_config().ssd_update_during_game
+        && control_worker_ready()
+        && COPY.submit(job, deadline)
+}
+
+pub(crate) fn control_renew_copy(deadline: u64) -> bool {
+    COPY.renew(deadline)
+}
+
+pub(crate) fn control_cancel_copy() {
+    COPY.cancel();
+}
+
+pub(crate) fn control_take_copy_result() -> Option<bool> {
+    COPY.take_result()
+}
+
+struct PhysicalCopy {
+    data: c_int,
+    meta: c_int,
+    job: CopyJob,
+    length: u32,
+}
+
+impl CopyIo for PhysicalCopy {
+    fn read_source(
+        &mut self,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
+        // Builder reads are deliberately excluded from telemetry learning.
+        read_usb_locked_for_dual(
+            self.job.volume,
+            u64::from(self.job.block) * BLOCK + offset,
+            out,
+        )
+    }
+
+    fn write_data(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        if write_at(
+            self.data,
+            data,
+            u64::from(self.job.slot) * BLOCK + offset,
+        ) {
+            Ok(())
+        } else {
+            Err(Error::Io)
+        }
+    }
+
+    fn sync_data(&mut self) -> Result<()> {
+        if sync(self.data) {
+            Ok(())
+        } else {
+            Err(Error::Io)
+        }
+    }
+
+    fn read_data(
+        &mut self,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
+        if read_at(
+            self.data,
+            out,
+            u64::from(self.job.slot) * BLOCK + offset,
+        ) {
+            Ok(())
+        } else {
+            Err(Error::Io)
+        }
+    }
+
+    fn commit(&mut self, length: u32, crc: u32) -> Result<()> {
+        if length != self.length
+            || MAP.count() != self.job.slot
+            || MAP.get(self.job.volume, self.job.block).is_some()
+        {
+            return Err(Error::Invalid);
+        }
+
+        let record = Record {
+            volume: self.job.volume,
+            block: self.job.block,
+            length,
+            crc,
+        };
+
+        let at = HEADER as u64
+            + u64::from(self.job.slot) * RECORD as u64;
+
+        if !write_at(self.meta, &record.encode(), at)
+            || !sync(self.meta)
+            || !MAP.push(&record)
+        {
+            // Do not continue writing after uncertain metadata publication.
+            // Remove the uncommitted record tail if the device permits it.
+            WRITES_DISABLED.store(true, Ordering::Release);
+
+            let _ = resize_synced(self.meta, at);
+
+            return Err(Error::Io);
+        }
+
+        Ok(())
+    }
+}
+
+fn copy_job(
+    index: &ZstdIndex,
+    job: CopyJob,
+    allowed: &dyn Fn() -> bool,
+) -> Result<()> {
+    const RESERVE: u64 = 256 * 1024 * 1024;
+
+    if !allowed() || WRITES_DISABLED.load(Ordering::Acquire) {
+        return Err(Error::Io);
+    }
+
+    let (used, _, target, max, free) = control_status();
+
+    if used != job.slot
+        || target != job.target_mib
+        || target > max
+        || target == 0
+        || used >= target.saturating_mul(4).min(MAX_SLOTS)
+        || free == ampr_format::control_wire::UNKNOWN_U64
+        || free < RESERVE + BLOCK + RECORD as u64
+        || MAP.get(job.volume, job.block).is_some()
+    {
         return Err(Error::Invalid);
     }
-    let target = u64::from(slot) * BLOCK;
-    let (mut crc, mut check, mut done) = (0u32, 0u32, 0u64);
-    while done < length {
-        let part = &mut chunk[..(length - done).min(CHUNK as u64) as usize];
-        read_usb_locked_for_dual(volume, start + done, part)?;
-        crc = crc32_seeded(part, crc);
-        if !write_at(data, part, target + done) {
-            return Err(Error::Io);
-        }
-        done += part.len() as u64;
+
+    let data = DATA.load(Ordering::Acquire);
+    let meta = META.load(Ordering::Acquire);
+
+    if data < 0 || meta < 0 {
+        return Err(Error::Invalid);
     }
-    if !sync(data) {
-        return Err(Error::Io);
+
+    let start = u64::from(job.block) * BLOCK;
+
+    let length = index.volume_size(u32::from(job.volume))?
+        .checked_sub(start)
+        .ok_or(Error::OutOfRange)?
+        .min(BLOCK);
+
+    if length == 0 {
+        return Err(Error::Invalid);
     }
-    done = 0;
-    while done < length {
-        let part = &mut chunk[..(length - done).min(CHUNK as u64) as usize];
-        if !read_at(data, part, target + done) {
-            return Err(Error::Io);
-        }
-        check = crc32_seeded(part, check);
-        done += part.len() as u64;
-    }
-    let record = Record { volume, block, length: length as u32, crc };
-    if check != crc
-        || !write_at(meta, &record.encode(), (HEADER + slot as usize * RECORD) as u64)
-        || !sync(meta)
-        || !MAP.push(&record)
-    {
-        return Err(Error::Io);
-    }
-    Ok(())
+
+    let mut io = PhysicalCopy {
+        data,
+        meta,
+        job,
+        length: length as u32,
+    };
+
+    let chunk = unsafe { &mut *COPY_CHUNK.get() };
+
+    copy_verified(
+        &mut io,
+        length as u32,
+        chunk,
+        allowed,
+    )
 }
 
-fn volume_id(index: &ZstdIndex, name: &[u8]) -> Option<u16> {
-    let mut text = [0u8; 32];
-    (0..index.volume_count()).find_map(|v| {
-        let n = ampr_format::zstd::volume_name(v, &mut text).ok()?;
-        (n.as_bytes() == name).then(|| u16::try_from(v).ok()).flatten()
-    })
+/// Ensures the USB reader is returned on every normal exit path,
+/// including lease expiry, cancellation and I/O failure.
+struct UsbReturn<'a>(&'a dyn Fn());
+
+impl Drop for UsbReturn<'_> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
-pub(crate) const PLAN: u8 = 0;
-pub(crate) const BUILDING: u8 = 1;
-pub(crate) const DONE: u8 = 2;
-
-/// Resources the builder borrows from the FREE readers.
-pub(crate) struct Usb<'a> {
-    /// Parks the USB reader and stops telemetry; false if it did not park.
-    pub take: &'a dyn Fn() -> bool,
-    pub give_back: &'a dyn Fn(),
-    pub stop: &'a dyn Fn() -> bool,
-}
-
-/// One control-plane round: page through the server's plan and copy what is
-/// missing. `send(state, start, out)` performs the request.
-pub(crate) fn update(
+/// Separate counted worker. No CONTROL socket access and no telemetry lock.
+///
+/// One block per transfer of ownership keeps game-time USB pauses bounded
+/// between actual physical I/O operations.
+pub(crate) fn run_copy_worker(
     index: &ZstdIndex,
-    usb: &Usb<'_>,
-    send: &mut dyn FnMut(u8, u32, u32, &mut [u8]) -> Result<Option<usize>>,
-) -> Result<()> {
-    if DATA.load(Ordering::Acquire) < 0 {
-        return Ok(());
-    }
-    let budget = (u64::from(target_mib()) * 4).min(u64::from(MAX_SLOTS)) as u32;
-    let buffers = unsafe { &mut *BUFFERS.get() };
-    let (mut start, mut taken, mut failed) = (0u32, false, false);
-    while !failed && MAP.count() < budget && !(usb.stop)() {
-        let state = if taken { BUILDING } else { PLAN };
-        let Ok(Some(n)) = send(state, start, MAP.count(), &mut buffers.page) else { break };
-        let mut rows = 0u32;
-        for (name, block) in banana_wire::plan_entries(&buffers.page[..n]) {
-            rows += 1;
-            let Some(volume) = volume_id(index, name) else { continue };
-            if MAP.get(volume, block).is_some() || MAP.count() >= budget || (usb.stop)() {
-                continue;
+    stop: &dyn Fn() -> bool,
+    pause_ms: &dyn Fn(u32),
+    take_usb: &dyn Fn() -> bool,
+    usb_parked: &dyn Fn() -> bool,
+    return_usb: &dyn Fn(),
+) {
+    COPY.set_ready(true);
+
+    while !stop() {
+        let Some(job) = COPY.take() else {
+            pause_ms(10);
+            continue;
+        };
+
+        let allowed = || {
+            !stop()
+                && COPY.allowed(sys::monotonic_ns())
+                && !WRITES_DISABLED.load(Ordering::Acquire)
+        };
+
+        let success = if allowed() && take_usb() {
+            let guard = UsbReturn(return_usb);
+
+            while !usb_parked() && allowed() {
+                pause_ms(5);
             }
-            if !taken {
-                taken = true;
-                if !(usb.take)() {
-                    failed = true;
-                    break;
-                }
-                let mut none = [0u8; PAGE_BYTES / 64];
-                // Tell the server to stop learning before the first copy.
-                let _ = send(BUILDING, u32::MAX, MAP.count(), &mut none);
-            }
-            if copy(index, volume, block, &mut buffers.chunk).is_err() {
-                failed = true;
-                break;
-            }
-        }
-        if rows == 0 {
-            break;
-        }
-        start = start.saturating_add(rows);
+
+            let result = if usb_parked() && allowed() {
+                copy_job(index, job, &allowed).is_ok()
+            } else {
+                false
+            };
+
+            // USB must be back before CONTROL observes completion.
+            drop(guard);
+
+            result
+        } else {
+            false
+        };
+
+        let _ = COPY.finish(success);
     }
-    if taken {
-        (usb.give_back)();
-        let _ = send(DONE, u32::MAX, MAP.count(), &mut buffers.page);
+
+    COPY.set_ready(false);
+    COPY.cancel();
+
+    // A queued job at shutdown must not start a new physical copy.
+    if COPY.take().is_some() {
+        let _ = COPY.finish(false);
     }
-    Ok(())
 }
