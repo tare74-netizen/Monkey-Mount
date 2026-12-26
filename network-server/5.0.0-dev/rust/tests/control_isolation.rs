@@ -516,3 +516,72 @@ fn benchmark_data_control_isolation() {
 
     println!("=== DATA CONTROL BENCHMARK COMPLETE ===");
 }
+
+
+#[test]
+fn control_sync_is_control_only() {
+    use monkey_network_server::control_wire::{
+        SyncRequest, decode_reply, CMD_NONE,
+        ACK_NONE, UNKNOWN_U64, MAX_BODY,
+    };
+
+    let fixture = Fixture::new();
+    let data = DataRuntime::start(fixture.config());
+
+    let (tx, rx) = channel(8);
+
+    let dispatcher = ControlDispatcher::new(tx);
+
+    let mut control = ControlRuntime::start(
+        ControlServer::bind("127.0.0.1:0", 2).unwrap(),
+        fixture.config(),
+        dispatcher,
+    ).unwrap();
+
+    let mut c = connect(control.local_addr().unwrap());
+    let mut d = data.connect();
+
+    let status = SyncRequest {
+        archive: [7; 16],
+        session: 1,
+        sequence: 1,
+        ack_id: 0,
+        ack_state: ACK_NONE,
+        active_mode: 1,
+        usb_state: 1,
+        learning_mode: 1,
+        used_blocks: 0,
+        min_mib: 256,
+        target_mib: 256,
+        max_mib: 32768,
+        free_bytes: UNKNOWN_U64,
+        build_done: 0,
+        build_total: 0,
+        root: b"fixture",
+    };
+
+    let mut bytes = [0; MAX_BODY];
+    let length = status.encode(&mut bytes).unwrap();
+
+    let (code, reply) = request(
+        &mut c, OP_CONTROL_SYNC, 1, 0, 0, &bytes[..length]
+    );
+
+    assert_eq!(code, STATUS_OK);
+    assert_eq!(decode_reply(&reply).unwrap().command, CMD_NONE);
+
+    let (code, reply) = request(
+        &mut d, OP_CONTROL_SYNC, 2, 0, 0, &bytes[..length]
+    );
+
+    assert_eq!(code, STATUS_INVALID);
+    assert!(reply.is_empty());
+
+    assert!(rx.try_receive().is_err());
+
+    verify_read(&mut d, &fixture.data, 3);
+
+    control.stop().unwrap();
+
+    verify_read(&mut d, &fixture.data, 4);
+}

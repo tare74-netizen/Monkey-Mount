@@ -7,9 +7,21 @@ use crate::protocol::Request;
 pub enum ControlOperation {
     Telemetry,
     SsdPlan,
+    Sync,
 }
 
 pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u32> {
+    if request.op == crate::protocol::OP_CONTROL_SYNC {
+        return if request.offset == 0
+            && request.length == 0
+            && crate::control_wire::decode_request(&request.payload).is_some()
+        {
+            Ok(Some(ControlOperation::Sync))
+        } else {
+            Err(crate::protocol::STATUS_INVALID)
+        };
+    }
+
     match classify(request)? {
         Operation::Telemetry => Ok(Some(ControlOperation::Telemetry)),
         Operation::SsdPlan => Ok(Some(ControlOperation::SsdPlan)),
@@ -86,14 +98,35 @@ use crate::telemetry_queue::{MAX_EVENT_BYTES, SubmitResult, TelemetrySender};
 #[derive(Clone)]
 pub struct ControlDispatcher {
     telemetry: TelemetrySender,
+    sync: std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>>,
 }
 
 impl ControlDispatcher {
     pub fn new(telemetry: TelemetrySender) -> Self {
-        Self { telemetry }
+        Self {
+            telemetry,
+            sync: Default::default(),
+        }
+    }
+
+    pub fn sync_registry(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>> {
+        std::sync::Arc::clone(&self.sync)
     }
 
     pub fn execute(&self, request: Request) -> Reply {
+        self.execute_from(
+            request,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        )
+    }
+
+    pub fn execute_from(
+        &self,
+        request: Request,
+        peer: std::net::IpAddr,
+    ) -> Reply {
         match classify_control(&request) {
             Ok(Some(ControlOperation::Telemetry)) => {
                 if request.payload.len() > MAX_EVENT_BYTES {
@@ -113,6 +146,29 @@ impl ControlDispatcher {
 
             // OP10 is reserved for the SSD Assist worker.
             Ok(Some(ControlOperation::SsdPlan)) => Reply::error(STATUS_INVALID),
+
+            Ok(Some(ControlOperation::Sync)) => {
+                let Ok(mut state) = self.sync.lock() else {
+                    return Reply::error(STATUS_IO);
+                };
+
+                match state.exchange(
+                    peer,
+                    &request.payload,
+                    std::time::Instant::now(),
+                ) {
+                    Ok(reply) => match reply.encode() {
+                        Some(body) => Reply::ok(0, body.to_vec()),
+                        None => Reply::error(STATUS_IO),
+                    },
+                    Err(crate::control_sync::SyncError::Invalid) => {
+                        Reply::error(STATUS_INVALID)
+                    }
+                    Err(crate::control_sync::SyncError::Capacity) => {
+                        Reply::error(STATUS_OVERFLOW)
+                    }
+                }
+            }
 
             // DATA operations are never executed here.
             Ok(None) => Reply::error(STATUS_INVALID),

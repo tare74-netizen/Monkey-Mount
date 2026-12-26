@@ -24,6 +24,7 @@ pub const OP_PACKAGES: u32 = 7;
 pub const OP_PACKAGE_READ: u32 = 8;
 pub const OP_TELEMETRY: u32 = 9;
 pub const OP_SSD_PLAN: u32 = 10;
+pub use crate::control_wire::OP_CONTROL_SYNC;
 
 pub const STATUS_OK: u32 = 0;
 pub const STATUS_NOT_FOUND: u32 = 2;
@@ -76,7 +77,7 @@ impl Request {
     }
 
     pub fn is_control(&self) -> bool {
-        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN)
+        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN | OP_CONTROL_SYNC)
     }
 }
 
@@ -134,7 +135,7 @@ mod tests {
 
     #[test]
     fn control_operations() {
-        for op in [OP_TELEMETRY, OP_SSD_PLAN] {
+        for op in [OP_TELEMETRY, OP_SSD_PLAN, OP_CONTROL_SYNC] {
             let r = Request::read_from(&mut Cursor::new(frame(op, 0, 0))).unwrap();
             assert!(r.is_control());
         }

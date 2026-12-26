@@ -64,6 +64,7 @@ fn handle_with_timeout(
     timeout: Duration,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
+    let peer = stream.peer_addr()?.ip();
 
     loop {
         let request = {
@@ -85,7 +86,7 @@ fn handle_with_timeout(
 
         let id = request.id;
 
-        let reply = dispatcher.execute(request);
+        let reply = dispatcher.execute_from(request, peer);
 
         let mut writer = ControlWriter {
             stream: &mut stream,

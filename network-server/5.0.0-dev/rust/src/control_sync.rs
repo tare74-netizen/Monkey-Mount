@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Bounded CONTROL state. No access to DATA workers.
+
+use crate::control_wire::*;
+use crate::learning_session::SessionKey;
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+pub const MAX_SESSIONS: usize = 64;
+pub const ACTIVE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const RETENTION: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SyncKey {
+    pub peer: IpAddr,
+    pub session: SessionKey,
+}
+
+impl SyncKey {
+    pub fn from_request(peer: IpAddr, r: &SyncRequest<'_>) -> Self {
+        Self {
+            peer,
+            session: SessionKey {
+                archive: r.archive,
+                root: r.root.to_vec(),
+                session: r.session,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncError {
+    Invalid,
+    Capacity,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    id: u64,
+    command: u8,
+    argument: u64,
+    expires: Instant,
+}
+
+struct Session {
+    payload: Vec<u8>,
+    touched: Instant,
+    highest_id: u64,
+    pending: Option<Pending>,
+}
+
+#[derive(Default)]
+pub struct SyncRegistry {
+    sessions: BTreeMap<SyncKey, Session>,
+}
+
+fn terminal(ack: u8) -> bool {
+    matches!(ack, ACK_DONE | ACK_REJECTED | ACK_FAILED | ACK_CANCELLED)
+}
+
+impl SyncRegistry {
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    pub fn exchange(
+        &mut self,
+        peer: IpAddr,
+        payload: &[u8],
+        now: Instant,
+    ) -> Result<SyncReply, SyncError> {
+        let r = decode_request(payload).ok_or(SyncError::Invalid)?;
+        let key = SyncKey::from_request(peer, &r);
+
+        self.sessions
+            .retain(|_, s| now.saturating_duration_since(s.touched) < RETENTION);
+
+        if !self.sessions.contains_key(&key) {
+            if self.sessions.len() >= MAX_SESSIONS {
+                return Err(SyncError::Capacity);
+            }
+
+            self.sessions.insert(
+                key.clone(),
+                Session {
+                    payload: payload.to_vec(),
+                    touched: now,
+                    highest_id: r.ack_id,
+                    pending: None,
+                },
+            );
+        }
+
+        let s = self.sessions.get_mut(&key).ok_or(SyncError::Invalid)?;
+
+        let old = decode_request(&s.payload).ok_or(SyncError::Invalid)?;
+
+        if r.sequence < old.sequence {
+            return Err(SyncError::Invalid);
+        }
+
+        if r.sequence == old.sequence {
+            // Identical retries do not refresh activity or leases.
+            if payload != s.payload.as_slice() {
+                return Err(SyncError::Invalid);
+            }
+        } else {
+            if r.ack_id < old.ack_id || r.ack_id > s.highest_id {
+                return Err(SyncError::Invalid);
+            }
+
+            if r.ack_id == old.ack_id {
+                if terminal(old.ack_state) && r.ack_state != old.ack_state {
+                    return Err(SyncError::Invalid);
+                }
+
+                if old.ack_state == ACK_RUNNING && r.ack_state == ACK_ACCEPTED {
+                    return Err(SyncError::Invalid);
+                }
+            }
+
+            if s.pending
+                .is_some_and(|p| p.id == r.ack_id && terminal(r.ack_state))
+            {
+                s.pending = None;
+            }
+
+            s.payload = payload.to_vec();
+            s.touched = now;
+        }
+
+        if now.saturating_duration_since(s.touched) >= ACTIVE_TIMEOUT {
+            s.pending = None;
+        }
+
+        if let Some(p) = s.pending {
+            let remaining = p.expires.saturating_duration_since(now).as_millis();
+
+            if remaining > 0 {
+                return Ok(SyncReply {
+                    session: r.session,
+                    sequence: r.sequence,
+                    command_id: p.id,
+                    lease_ms: remaining.min(u128::from(MAX_LEASE_MS)) as u32,
+                    command: p.command,
+                    argument: p.argument,
+                });
+            }
+
+            s.pending = None;
+        }
+
+        Ok(SyncReply::idle(r.session, r.sequence))
+    }
+
+    /// Internal server API only. No client can issue a command.
+    pub fn issue(
+        &mut self,
+        key: &SyncKey,
+        command: u8,
+        argument: u64,
+        lease_ms: u32,
+        now: Instant,
+    ) -> Option<u64> {
+        if command == CMD_NONE {
+            return None;
+        }
+
+        let s = self.sessions.get_mut(key)?;
+
+        if now.saturating_duration_since(s.touched) >= ACTIVE_TIMEOUT {
+            return None;
+        }
+
+        let r = decode_request(&s.payload)?;
+
+        if command == CMD_SSD_CAPACITY {
+            if r.max_mib == UNKNOWN_U32
+                || r.min_mib == UNKNOWN_U32
+                || argument < u64::from(r.min_mib)
+                || argument > u64::from(r.max_mib)
+            {
+                return None;
+            }
+        }
+
+        // Cancellation/USB return may supersede an active operation.
+        if s.pending.is_some_and(|p| p.expires > now)
+            && !matches!(command, CMD_CANCEL_BUILD | CMD_RETURN_USB)
+        {
+            return None;
+        }
+
+        let id = s.highest_id.checked_add(1)?;
+
+        let validated = SyncReply {
+            session: r.session,
+            sequence: r.sequence,
+            command_id: id,
+            lease_ms,
+            command,
+            argument,
+        };
+
+        // Reject unsupported commands and invalid leases.
+        validated.encode()?;
+
+        let expires = now.checked_add(Duration::from_millis(u64::from(lease_ms)))?;
+
+        s.highest_id = id;
+        s.pending = Some(Pending {
+            id,
+            command,
+            argument,
+            expires,
+        });
+
+        Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer() -> IpAddr {
+        "127.0.0.1".parse().unwrap()
+    }
+
+    fn status() -> SyncRequest<'static> {
+        SyncRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 512,
+            min_mib: 256,
+            target_mib: 256,
+            max_mib: 32768,
+            free_bytes: UNKNOWN_U64,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        }
+    }
+
+    fn body(r: &SyncRequest<'_>) -> Vec<u8> {
+        let mut b = [0; MAX_BODY];
+        let n = r.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    }
+
+    #[test]
+    fn idle_capacity_command_ack_and_next_id() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+        let key = SyncKey::from_request(peer(), &r);
+
+        assert_eq!(
+            engine.exchange(peer(), &body(&r), now).unwrap().command,
+            CMD_NONE
+        );
+
+        assert!(
+            engine
+                .issue(&key, CMD_SSD_CAPACITY, 32769, 3000, now)
+                .is_none()
+        );
+
+        assert!(
+            engine
+                .issue(&key, CMD_SSD_CAPACITY, 128, 3000, now)
+                .is_none()
+        );
+
+        let id = engine
+            .issue(&key, CMD_SSD_CAPACITY, 2048, 3000, now)
+            .unwrap();
+
+        r.sequence += 1;
+
+        let reply = engine.exchange(peer(), &body(&r), now).unwrap();
+
+        assert_eq!(reply.command_id, id);
+        assert_eq!(reply.argument, 2048);
+
+        let retry = engine
+            .exchange(peer(), &body(&r), now + Duration::from_millis(500))
+            .unwrap();
+
+        assert_eq!(retry.command_id, id);
+        assert_eq!(retry.lease_ms, 2500);
+
+        r.sequence += 1;
+        r.ack_id = id;
+        r.ack_state = ACK_DONE;
+
+        assert_eq!(
+            engine.exchange(peer(), &body(&r), now).unwrap().command,
+            CMD_NONE
+        );
+
+        let next = engine
+            .issue(&key, CMD_SSD_CAPACITY, 1024, 3000, now)
+            .unwrap();
+
+        assert!(next > id);
+    }
+
+    #[test]
+    fn expiry_and_peer_isolation() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let r = status();
+        let b = body(&r);
+        let key = SyncKey::from_request(peer(), &r);
+
+        engine.exchange(peer(), &b, now).unwrap();
+
+        let id = engine.issue(&key, CMD_SINGLE, 0, 1000, now).unwrap();
+
+        let other: IpAddr = "127.0.0.2".parse().unwrap();
+
+        assert_eq!(engine.exchange(other, &b, now).unwrap().command, CMD_NONE);
+
+        assert_eq!(engine.exchange(peer(), &b, now).unwrap().command_id, id);
+
+        assert_eq!(
+            engine
+                .exchange(peer(), &b, now + Duration::from_secs(2))
+                .unwrap()
+                .command,
+            CMD_NONE
+        );
+
+        assert!(
+            engine
+                .issue(&key, CMD_DUAL, 0, 1000, now + ACTIVE_TIMEOUT)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn older_sequence_and_changed_duplicate_rejected() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+
+        r.sequence = 2;
+        engine.exchange(peer(), &body(&r), now).unwrap();
+
+        r.active_mode = 1;
+
+        assert_eq!(
+            engine.exchange(peer(), &body(&r), now),
+            Err(SyncError::Invalid)
+        );
+
+        r.sequence = 1;
+
+        assert_eq!(
+            engine.exchange(peer(), &body(&r), now),
+            Err(SyncError::Invalid)
+        );
+    }
+
+    #[test]
+    fn bounded_sessions() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+
+        for i in 1..=MAX_SESSIONS {
+            r.session = i as u64;
+            engine.exchange(peer(), &body(&r), now).unwrap();
+        }
+
+        r.session = MAX_SESSIONS as u64 + 1;
+
+        assert_eq!(
+            engine.exchange(peer(), &body(&r), now),
+            Err(SyncError::Capacity)
+        );
+
+        assert_eq!(engine.len(), MAX_SESSIONS);
+
+        engine.exchange(peer(), &body(&r), now + RETENTION).unwrap();
+
+        assert_eq!(engine.len(), 1);
+    }
+}
