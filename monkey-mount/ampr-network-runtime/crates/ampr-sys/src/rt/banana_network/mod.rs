@@ -415,7 +415,7 @@ pub(crate) fn usb_release(){
 /// The metadata sender thread's body: its own connection, its own buffers.
 /// Returns when `stop` does. `pause_ms` must sleep.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn Fn()->bool,resume:&dyn Fn()){
+pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),_park:&dyn Fn()->bool,_resume:&dyn Fn()){
     let (Ok(cfg),Some(index))=(config(),super::pack::zstd::zstd_index()) else{return};
     let root=&cfg.root[..cfg.root_len];
     let limit=telemetry::batch_limit(root.len());
@@ -426,34 +426,7 @@ pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn
     let mut body=[0u8;telemetry::BODY_MAX];
     let (mut conn,mut id,mut wait)=(None,0u32,0u32);
     TELEMETRY.enabled.store(true,Ordering::Release);
-    let mut next_plan=session.saturating_add(PLAN_EVERY_NS);
     while !stop(){
-        if wait==0&&dual_config().ssd&&cfg.flags&0x40!=0&&sys::monotonic_ns()>=next_plan{
-            let take=||{
-                // Copy-time load is not demand: stop sampling and drop what is queued.
-                TELEMETRY.enabled.store(false,Ordering::Release);
-                while TELEMETRY.pop().is_some(){}
-                park()
-            };
-            let give_back=||{
-                usb_release();
-                resume();
-                while TELEMETRY.pop().is_some(){}
-                TELEMETRY.enabled.store(true,Ordering::Release);
-            };
-            let mut send=|state:u8,start:u32,blocks:u32,out:&mut[u8]|->Result<Option<usize>>{
-                let mut q=[0u8;MAX_ROOT+64];
-                let n=banana_wire::plan_request(&mut q,&archive,root,state,start,blocks).ok_or(Error::Invalid)?;
-                if conn.is_none(){conn=Some(Conn::open(cfg.ip,cfg.port,2)?);}
-                let c=conn.as_mut().ok_or(Error::Io)?;
-                c.reset()?;id=id.wrapping_add(1);
-                let r=banana_wire::fetch(c,id,banana_wire::OP_SSD_PLAN,&q[..n],out);
-                if r.is_err(){conn=None;}
-                r
-            };
-            let _=ssd::update(index,&ssd::Usb{take:&take,give_back:&give_back,stop},&mut send);
-            next_plan=sys::monotonic_ns().saturating_add(PLAN_EVERY_NS);
-        }
         // Back-off in short steps so shutdown is not held up.
         if wait>0{pause_ms(100);wait-=1;continue}
         let mut n=0;
@@ -461,20 +434,20 @@ pub(crate) fn telemetry_run(stop:&dyn Fn()->bool,pause_ms:&dyn Fn(u32),park:&dyn
         if n==0{pause_ms(100);continue}
         let Some(len)=telemetry::encode(&mut body,&archive,session,TELEMETRY.dropped(),root,&events[..n],&mut |v,out|{
             ampr_format::zstd::volume_name(u32::from(v),out).ok().map(str::len)
-        }) else{continue};
+        }) else{TELEMETRY.lose(n as u64);continue};
         let len=if dual_config().telemetry==2{
             telemetry::append_meter(&mut body,len,&meter_snapshot()).unwrap_or(len)
         }else{len};
         let sent=(||->Result<bool>{
-            if conn.is_none(){conn=Some(Conn::open(cfg.ip,cfg.port,2)?);}
+            if conn.is_none(){conn=Some(Conn::open(cfg.ip,18775,2)?);}
             let c=conn.as_mut().ok_or(Error::Io)?;
             c.reset()?;id=id.wrapping_add(1);
             banana_wire::post(c,id,&body[..len])
         })();
         match sent{
             Ok(true)=>{}
-            Ok(false)=>wait=600,
-            Err(_)=>{conn=None;wait=50;}
+            Ok(false)=>{TELEMETRY.lose(n as u64);wait=10;}
+            Err(_)=>{TELEMETRY.lose(n as u64);conn=None;wait=20;}
         }
     }
     TELEMETRY.enabled.store(false,Ordering::Release);

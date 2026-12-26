@@ -99,6 +99,11 @@ impl Ring {
         Some(event)
     }
 
+    /// Account for drained but unconfirmed metadata.
+    pub(crate) fn lose(&self, n: u64) {
+        self.dropped.fetch_add(n, Ordering::Relaxed);
+    }
+
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -197,6 +202,8 @@ mod tests {
         assert!(r.pop().is_none());
         r.push(event(9));
         assert_eq!(r.pop().unwrap().offset, 9);
+        r.lose(3);
+        assert_eq!(r.dropped(), 8);
     }
 
     #[test]
