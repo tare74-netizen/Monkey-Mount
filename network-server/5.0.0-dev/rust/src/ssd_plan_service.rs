@@ -170,6 +170,49 @@ impl SsdPlanService {
         }
     }
 
+    /// Live candidates require measured current pressure.
+    /// Historical candidates support preparation independently of pressure.
+    /// Neither source changes the identity of the verified profile.
+    pub fn desired_evidence(
+        &self,
+        key: &SessionKey,
+        now: Instant,
+    ) -> Option<crate::persistent_learning::DesiredEvidence> {
+        let history = self.planner.history(key)?;
+
+        let mut candidates = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+
+        for row in self.planner.ranked(key, now) {
+            if candidates.len() >= MAX_MAP_BLOCKS as usize {
+                break;
+            }
+
+            if seen.insert(row.block.clone()) {
+                candidates.push(row.block);
+            }
+        }
+
+        for block in self.planner.historical_candidates(
+            key,
+            crate::ssd_planner::MAX_HISTORY_ROWS,
+        ) {
+            if candidates.len() >= MAX_MAP_BLOCKS as usize {
+                break;
+            }
+
+            if seen.insert(block.clone()) {
+                candidates.push(block);
+            }
+        }
+
+        Some(crate::persistent_learning::DesiredEvidence {
+            title_id: history.title_id.clone(),
+            revision: history.revision.clone(),
+            candidates,
+        })
+    }
+
     /// Read-only preparation list for the future outside-game builder.
     pub fn historical_candidates(
         &self,

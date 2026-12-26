@@ -180,6 +180,18 @@ impl LiveTelemetry {
         }
     }
 
+    pub fn ssd_desired_evidence(
+        &self,
+        key: &SessionKey,
+        now: std::time::Instant,
+    ) -> Option<crate::persistent_learning::DesiredEvidence> {
+        if !self.mode.enabled() {
+            return None;
+        }
+
+        self.ssd_plans.desired_evidence(key, now)
+    }
+
     pub fn ssd_sync(
         &mut self,
         request: &crate::control_wire::SyncRequest<'_>,

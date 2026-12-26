@@ -908,6 +908,266 @@ impl PersistentLearning {
 // A received inventory is an observation of a console's published map.
 // It is not the desired SSD plan and never authorizes a future read.
 
+
+// Server-owned desired map, independent of any console's observed map.
+//
+// Existing rows retain their order and are never removed by this stage.
+// Future replacement/eviction policy must explicitly authorize changes.
+
+const DESIRED_MAGIC: &[u8; 8] = b"MSDDM001";
+const DESIRED_HEAD: usize = 8 + 32 + 64 + 4;
+const DESIRED_RECORD: usize = 8;
+const DESIRED_MAX: usize = crate::ssd_planner::MAX_MAP_BLOCKS as usize;
+const DESIRED_LIMIT: usize =
+    DESIRED_HEAD + DESIRED_MAX * DESIRED_RECORD + 32;
+
+const DESIRED_REFRESH: Duration = Duration::from_secs(10);
+
+/// Ranking evidence must belong to the same verified title revision.
+/// Ordered candidates are recommendations, not measured SSD savings.
+pub struct DesiredEvidence {
+    pub title_id: String,
+    pub revision: String,
+    pub candidates: Vec<Block>,
+}
+
+type DesiredBlock = (u16, u32);
+type DesiredCapacity = (Option<u32>, Option<u32>);
+
+fn desired_path(base: &Path, id: &ProfileId) -> PathBuf {
+    id.directory(base).join("ssd-map").join("desired.bin")
+}
+
+fn volume_sizes(resolved: &Resolved) -> BTreeMap<u32, u64> {
+    resolved.volumes.values()
+        .map(|(number, size)| (*number, *size))
+        .collect()
+}
+
+fn valid_desired_block(
+    sizes: &BTreeMap<u32, u64>,
+    row: DesiredBlock,
+) -> bool {
+    row.1 < 1 << 24
+        && sizes.get(&u32::from(row.0)).is_some_and(|size| {
+            u64::from(row.1) * BLOCK_BYTES < *size
+        })
+}
+
+fn read_desired(
+    base: &Path,
+    resolved: &Resolved,
+) -> io::Result<Option<Vec<DesiredBlock>>> {
+    let path = desired_path(base, &resolved.id);
+
+    let file = match File::open(&path) {
+        Ok(file) => file,
+
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+
+        Err(e) => return Err(e),
+    };
+
+    let mut bytes = Vec::new();
+
+    file.take(DESIRED_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+
+    if bytes.len() < DESIRED_HEAD + 32
+        || bytes.len() > DESIRED_LIMIT
+        || &bytes[..8] != DESIRED_MAGIC
+        || &bytes[8..40] != resolved.id.archive.as_bytes()
+        || &bytes[40..104] != resolved.id.revision.as_bytes()
+    {
+        return Err(invalid("Invalid desired map identity"));
+    }
+
+    let count = u32::from_be_bytes(
+        bytes[104..108].try_into().unwrap()
+    ) as usize;
+
+    if count > DESIRED_MAX
+        || bytes.len() != DESIRED_HEAD + count * DESIRED_RECORD + 32
+    {
+        return Err(invalid("Invalid desired map size"));
+    }
+
+    let end = bytes.len() - 32;
+
+    if Sha256::digest(&bytes[..end]).as_slice() != &bytes[end..] {
+        return Err(invalid("Desired map checksum mismatch"));
+    }
+
+    let sizes = volume_sizes(resolved);
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::with_capacity(count);
+
+    for raw in bytes[DESIRED_HEAD..end].chunks_exact(DESIRED_RECORD) {
+        let volume = u16::from_le_bytes(
+            raw[..2].try_into().unwrap()
+        );
+
+        let block = le32(raw, 4);
+        let row = (volume, block);
+
+        if raw[2..4] != [0; 2]
+            || !valid_desired_block(&sizes, row)
+            || !seen.insert(row)
+        {
+            return Err(invalid("Invalid or duplicate desired map record"));
+        }
+
+        rows.push(row);
+    }
+
+    Ok(Some(rows))
+}
+
+fn write_desired(
+    base: &Path,
+    resolved: &Resolved,
+    rows: &[DesiredBlock],
+) -> io::Result<()> {
+    if rows.len() > DESIRED_MAX
+        || resolved.id.archive.len() != 32
+        || resolved.id.revision.len() != 64
+    {
+        return Err(invalid("Invalid desired map size or identity"));
+    }
+
+    let sizes = volume_sizes(resolved);
+    let mut seen = BTreeSet::new();
+
+    let mut bytes = DESIRED_MAGIC.to_vec();
+
+    bytes.extend_from_slice(resolved.id.archive.as_bytes());
+    bytes.extend_from_slice(resolved.id.revision.as_bytes());
+    bytes.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+
+    for &row in rows {
+        if !valid_desired_block(&sizes, row) || !seen.insert(row) {
+            return Err(invalid("Invalid desired map row"));
+        }
+
+        bytes.extend_from_slice(&row.0.to_le_bytes());
+        bytes.extend_from_slice(&[0; 2]);
+        bytes.extend_from_slice(&row.1.to_le_bytes());
+    }
+
+    let checksum = Sha256::digest(&bytes);
+
+    bytes.extend_from_slice(&checksum);
+
+    ensure_manifest(base, &resolved.id)?;
+    atomic_write(&desired_path(base, &resolved.id), &bytes)
+}
+
+struct DesiredReconciliation {
+    desired: usize,
+    resident: usize,
+    outside_desired: usize,
+    missing: Vec<DesiredBlock>,
+    copyable: Vec<DesiredBlock>,
+    capacity: DesiredCapacity,
+}
+
+fn reconcile_desired(
+    base: &Path,
+    resolved: &Resolved,
+    observed: &BTreeSet<DesiredBlock>,
+    state: crate::ssd_planner::ConsoleState,
+    evidence: Option<&DesiredEvidence>,
+) -> io::Result<Option<DesiredReconciliation>> {
+    let capacity = (
+        state.target_mib,
+        state.copy_room_blocks(),
+    );
+
+    let target_slots = state.target_mib
+        .filter(|mib| *mib <= crate::ssd_planner::MAX_MAP_MIB)
+        .map(|mib| mib as usize * 4);
+
+    let evidence = evidence.filter(|evidence| {
+        evidence.title_id == resolved.id.title_id
+            && evidence.revision == resolved.id.revision
+    });
+
+    // A corrupted existing file is an error, not an empty map to replace.
+    let loaded = read_desired(base, resolved)?;
+    let existed = loaded.is_some();
+
+    if !existed && (evidence.is_none() || target_slots.is_none()) {
+        return Ok(None);
+    }
+
+    let mut desired = loaded.unwrap_or_default();
+    let before = desired.len();
+
+    let mut seen: BTreeSet<_> = desired.iter().copied().collect();
+    let sizes = volume_sizes(resolved);
+
+    if let (Some(limit), Some(evidence)) = (target_slots, evidence) {
+        // Conservative initial policy: grow within target capacity, but
+        // never reorder or delete previously selected rows.
+        for candidate in evidence.candidates.iter().take(DESIRED_MAX) {
+            if desired.len() >= limit.min(DESIRED_MAX) {
+                break;
+            }
+
+            let Some(&(volume, _)) =
+                resolved.volumes.get(&candidate.volume)
+            else {
+                continue;
+            };
+
+            let Ok(volume) = u16::try_from(volume) else {
+                continue;
+            };
+
+            let row = (volume, candidate.block);
+
+            if valid_desired_block(&sizes, row) && seen.insert(row) {
+                desired.push(row);
+            }
+        }
+    }
+
+    if !existed || desired.len() != before {
+        write_desired(base, resolved, &desired)?;
+    }
+
+    let missing: Vec<_> = desired.iter().copied()
+        .filter(|row| !observed.contains(row))
+        .collect();
+
+    let resident = desired.len() - missing.len();
+
+    // Missing and immediately copyable are deliberately different.
+    // Unknown free space never authorizes or estimates write room.
+    let copyable = match (target_slots, capacity.1) {
+        (Some(limit), Some(room)) => {
+            desired.iter().copied()
+                .take(limit)
+                .filter(|row| !observed.contains(row))
+                .take(room as usize)
+                .collect()
+        }
+
+        _ => Vec::new(),
+    };
+
+    Ok(Some(DesiredReconciliation {
+        desired: desired.len(),
+        resident,
+        outside_desired: observed.len().saturating_sub(resident),
+        missing,
+        copyable,
+        capacity,
+    }))
+}
+
 const INVENTORY_UPLOADS: usize = 4;
 const INVENTORY_TTL: Duration = Duration::from_secs(30);
 
@@ -919,6 +1179,12 @@ struct InventoryUpload {
     keys: BTreeSet<(u16, u32)>,
     touched: Instant,
     committed: bool,
+    current: bool,
+    last_report_sequence: u64,
+    capacity: Option<DesiredCapacity>,
+    last_reconcile: Option<Instant>,
+    reconciliation: Option<DesiredReconciliation>,
+    plan_error: Option<String>,
 }
 
 pub struct InventoryStore {
@@ -1019,6 +1285,12 @@ impl InventoryStore {
                     keys: BTreeSet::new(),
                     touched: now,
                     committed: false,
+                    current: false,
+                    last_report_sequence: 0,
+                    capacity: None,
+                    last_reconcile: None,
+                    reconciliation: None,
+                    plan_error: None,
                 },
             );
         }
@@ -1126,6 +1398,8 @@ impl InventoryStore {
             atomic_write(&path, &bytes)?;
 
             upload.committed = true;
+            upload.current = true;
+            upload.last_report_sequence = page.sequence;
 
             self.latest = Some(serde_json::json!({
                 "title_id": verified.id.title_id,
@@ -1148,6 +1422,197 @@ impl InventoryStore {
         Ok(page.end())
     }
 
+
+    /// A matching new heartbeat keeps a complete inventory current.
+    /// A changed slot count invalidates it until a new full upload.
+    ///
+    /// Reconciliation is rate-limited independently of CONTROL_SYNC.
+    pub fn reconcile_due(
+        &mut self,
+        key: &crate::control_sync::SyncKey,
+        report: &crate::control_wire::SyncRequest<'_>,
+        now: Instant,
+    ) -> bool {
+        let Some(upload) = self.uploads.get_mut(key) else {
+            return false;
+        };
+
+        if !upload.committed
+            || !upload.current
+            || report.sequence <= upload.last_report_sequence
+        {
+            return false;
+        }
+
+        upload.last_report_sequence = report.sequence;
+
+        if key.session.archive != report.archive
+            || key.session.session != report.session
+            || key.session.root.as_slice() != report.root
+            || upload.total != report.used_blocks
+        {
+            upload.current = false;
+            upload.reconciliation = None;
+            upload.capacity = None;
+
+            return false;
+        }
+
+        upload.touched = now;
+
+        let state = crate::ssd_planner::ConsoleState::from_sync(report);
+
+        upload.capacity = Some((
+            state.target_mib,
+            state.copy_room_blocks(),
+        ));
+
+        if upload.last_reconcile.is_some_and(|at| {
+            now.saturating_duration_since(at) < DESIRED_REFRESH
+        }) {
+            return false;
+        }
+
+        upload.last_reconcile = Some(now);
+        true
+    }
+
+    /// Build a read-only comparison. Never issues copy or eviction commands.
+    pub fn reconcile(
+        &mut self,
+        catalogue: &Catalogue,
+        key: &crate::control_sync::SyncKey,
+        report: &crate::control_wire::SyncRequest<'_>,
+        evidence: Option<&DesiredEvidence>,
+    ) -> io::Result<()> {
+        let upload = self.uploads.get_mut(key)
+            .ok_or_else(|| invalid("Missing inventory for desired map"))?;
+
+        if !upload.committed
+            || !upload.current
+            || upload.total != report.used_blocks
+            || upload.last_report_sequence != report.sequence
+            || key.session.archive != report.archive
+            || key.session.session != report.session
+            || key.session.root.as_slice() != report.root
+        {
+            return Err(invalid("Desired map report is no longer current"));
+        }
+
+        let result = (|| {
+            let verified = resolve_identity(
+                catalogue,
+                &key.session.root,
+                &key.session.archive,
+            )?;
+
+            if verified.id != upload.resolved.id
+                || verified.volumes != upload.resolved.volumes
+            {
+                upload.current = false;
+
+                return Err(invalid("Desired map archive revision changed"));
+            }
+
+            let state =
+                crate::ssd_planner::ConsoleState::from_sync(report);
+
+            reconcile_desired(
+                &self.base,
+                &verified,
+                &upload.keys,
+                state,
+                evidence,
+            )
+        })();
+
+        match result {
+            Ok(plan) => {
+                upload.reconciliation = plan;
+                upload.plan_error = None;
+                Ok(())
+            }
+
+            Err(error) => {
+                upload.reconciliation = None;
+                upload.plan_error = Some(error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    fn comparison_current(
+        upload: &InventoryUpload,
+        now: Instant,
+    ) -> bool {
+        upload.committed
+            && upload.current
+            && now.saturating_duration_since(upload.touched)
+                < crate::control_sync::ACTIVE_TIMEOUT
+            && upload.reconciliation.as_ref().is_some_and(|plan| {
+                upload.capacity == Some(plan.capacity)
+            })
+    }
+
+    /// Future builder input. The caller must still acquire a build lease
+    /// and revalidate actual device capacity before performing writes.
+    pub fn preparation_copy_list(
+        &self,
+        key: &crate::control_sync::SyncKey,
+        now: Instant,
+    ) -> Option<Vec<Block>> {
+        let upload = self.uploads.get(key)?;
+
+        if !Self::comparison_current(upload, now) {
+            return None;
+        }
+
+        let plan = upload.reconciliation.as_ref()?;
+
+        Some(plan.copyable.iter().map(|&(volume, block)| {
+            Block {
+                volume: format!("ampr_zstd-{volume:03}.pak").into_bytes(),
+                block,
+            }
+        }).collect())
+    }
+
+    fn desired_summary(&self, now: Instant) -> serde_json::Value {
+        let Some((key, upload)) = self.uploads.iter()
+            .filter(|(_, upload)| upload.committed)
+            .max_by_key(|(_, upload)| upload.touched)
+        else {
+            return serde_json::json!({
+                "available": false,
+                "reason": "waiting_for_complete_inventory"
+            });
+        };
+
+        let fresh = Self::comparison_current(upload, now);
+        let plan = upload.reconciliation.as_ref();
+
+        serde_json::json!({
+            "available": plan.is_some(),
+            "fresh": fresh,
+            "title_id": upload.resolved.id.title_id,
+            "revision": upload.resolved.id.revision,
+            "session": key.session.session.to_string(),
+            "inventory_epoch": upload.epoch.to_string(),
+            "desired_blocks": plan.map(|p| p.desired),
+            "resident_desired_blocks": plan.map(|p| p.resident),
+            "missing_blocks": plan.map(|p| p.missing.len()),
+            "observed_outside_desired": plan.map(|p| p.outside_desired),
+            "copy_candidates": plan.filter(|_| fresh)
+                .map(|p| p.copyable.len()),
+            "target_mib": upload.capacity.and_then(|capacity| capacity.0),
+            "copy_room_blocks": upload.capacity.and_then(|capacity| capacity.1),
+            "error": upload.plan_error,
+            "execution_enabled": false,
+            "eviction_enabled": false,
+            "preserve_selected_blocks": true
+        })
+    }
+
     pub fn summary(&self) -> serde_json::Value {
         let now = Instant::now();
 
@@ -1164,7 +1629,8 @@ impl InventoryStore {
             "pending_uploads": pending,
             "last_observed": self.latest,
             "live_residency_authority": false,
-            "desired_map_enabled": false
+            "desired_map_enabled": true,
+            "desired_map": self.desired_summary(now)
         })
     }
 }
@@ -1710,6 +2176,319 @@ mod tests {
         assert_eq!(saved.len(), 8 + 16 + 64 + 8 + 8 + 4 + 32);
         assert_eq!(store.summary()["last_observed"]["published_blocks"], 0);
         assert_eq!(store.summary()["live_residency_authority"], false);
+    }
+
+
+    #[test]
+    fn desired_map_survives_restart_and_smaller_capacity() {
+        use crate::control_sync::SyncKey;
+        use crate::control_wire::{
+            InventoryPage, SyncRequest, UNKNOWN_U64,
+        };
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        let path = desired_path(&base, &resolved.id);
+
+        let key = SyncKey {
+            peer: "127.0.0.1".parse().unwrap(),
+            session: SessionKey {
+                archive: fixture.batch.archive,
+                root: fixture.batch.root.clone(),
+                session: fixture.batch.session,
+            },
+        };
+
+        let mut row = [0u8; 16];
+
+        row[8..12].copy_from_slice(
+            &(BLOCK_BYTES as u32).to_le_bytes()
+        );
+
+        let page = InventoryPage {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            epoch: 1,
+            total: 1,
+            start: 0,
+            records: &row,
+        };
+
+        let candidate = |block| Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block,
+        };
+
+        let evidence = DesiredEvidence {
+            title_id: resolved.id.title_id.clone(),
+            revision: resolved.id.revision.clone(),
+            candidates: vec![
+                candidate(0),
+                candidate(1),
+                candidate(2),
+            ],
+        };
+
+        let mut report = SyncRequest {
+            archive: page.archive,
+            session: page.session,
+            sequence: 2,
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 1,
+            min_mib: 0,
+            target_mib: 64,
+            max_mib: 128,
+            free_bytes: 1024 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let now = Instant::now();
+
+        {
+            let mut store = InventoryStore::new(base.clone());
+
+            store.accept(
+                &fixture.catalogue,
+                &key,
+                &page,
+                now,
+            ).unwrap();
+
+            assert!(store.reconcile_due(&key, &report, now));
+
+            store.reconcile(
+                &fixture.catalogue,
+                &key,
+                &report,
+                Some(&evidence),
+            ).unwrap();
+
+            let copy = store.preparation_copy_list(&key, now).unwrap();
+
+            assert_eq!(copy, vec![candidate(1), candidate(2)]);
+
+            let summary = store.summary();
+
+            assert_eq!(summary["desired_map"]["desired_blocks"], 3);
+            assert_eq!(summary["desired_map"]["resident_desired_blocks"], 1);
+            assert_eq!(summary["desired_map"]["missing_blocks"], 2);
+            assert_eq!(summary["desired_map"]["eviction_enabled"], false);
+        }
+
+        let original = fs::read(&path).unwrap();
+
+        // Simulate server restart. No live learning/history is supplied.
+        let mut store = InventoryStore::new(base.clone());
+
+        store.accept(
+            &fixture.catalogue,
+            &key,
+            &page,
+            now,
+        ).unwrap();
+
+        report.target_mib = 0;
+        report.learning_mode = 0;
+
+        assert!(store.reconcile_due(&key, &report, now));
+
+        store.reconcile(
+            &fixture.catalogue,
+            &key,
+            &report,
+            None,
+        ).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(store.preparation_copy_list(&key, now).unwrap().is_empty());
+
+        let summary = store.summary();
+
+        assert_eq!(summary["desired_map"]["desired_blocks"], 3);
+        assert_eq!(summary["desired_map"]["missing_blocks"], 2);
+
+        // Unknown free bytes preserve the map but never invent write room.
+        report.sequence += 1;
+        report.target_mib = 64;
+        report.free_bytes = UNKNOWN_U64;
+
+        let later = now + Duration::from_secs(11);
+
+        assert!(store.reconcile_due(&key, &report, later));
+
+        store.reconcile(
+            &fixture.catalogue,
+            &key,
+            &report,
+            None,
+        ).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(store.preparation_copy_list(&key, later).unwrap().is_empty());
+        assert!(
+            store.summary()["desired_map"]["copy_room_blocks"].is_null()
+        );
+
+        // A changed physical count invalidates the previous comparison.
+        report.sequence += 1;
+        report.used_blocks = 2;
+
+        assert!(!store.reconcile_due(
+            &key,
+            &report,
+            later + Duration::from_secs(1),
+        ));
+
+        assert!(store.preparation_copy_list(&key, later).is_none());
+    }
+
+    #[test]
+    fn desired_map_is_identity_scoped_and_corruption_is_preserved() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        let state = crate::ssd_planner::ConsoleState {
+            used_blocks: Some(0),
+            min_mib: Some(64),
+            target_mib: Some(64),
+            max_mib: Some(128),
+            free_bytes: Some(1024 * 1024 * 1024),
+            usb_state: 2,
+            learning_mode: 1,
+        };
+
+        let mut evidence = DesiredEvidence {
+            title_id: "PPSA99999".into(),
+            revision: resolved.id.revision.clone(),
+            candidates: vec![Block {
+                volume: b"ampr_zstd-000.pak".to_vec(),
+                block: 1,
+            }],
+        };
+
+        let observed = BTreeSet::new();
+
+        assert!(
+            reconcile_desired(
+                &base,
+                &resolved,
+                &observed,
+                state,
+                Some(&evidence),
+            ).unwrap().is_none()
+        );
+
+        let path = desired_path(&base, &resolved.id);
+
+        assert!(!path.exists());
+
+        evidence.title_id = resolved.id.title_id.clone();
+
+        let plan = reconcile_desired(
+            &base,
+            &resolved,
+            &observed,
+            state,
+            Some(&evidence),
+        ).unwrap().unwrap();
+
+        assert_eq!(plan.desired, 1);
+        assert_eq!(plan.copyable, vec![(0, 1)]);
+
+        // A reordered ranking may append, but never reorder old choices.
+        evidence.candidates.insert(0, Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block: 2,
+        });
+
+        reconcile_desired(
+            &base,
+            &resolved,
+            &observed,
+            state,
+            Some(&evidence),
+        ).unwrap();
+
+        assert_eq!(
+            read_desired(&base, &resolved).unwrap().unwrap(),
+            vec![(0, 1), (0, 2)]
+        );
+
+        fs::write(&path, b"CORRUPTED").unwrap();
+
+        assert!(
+            reconcile_desired(
+                &base,
+                &resolved,
+                &observed,
+                state,
+                Some(&evidence),
+            ).is_err()
+        );
+
+        assert_eq!(fs::read(&path).unwrap(), b"CORRUPTED");
+    }
+
+    #[test]
+    fn desired_map_excludes_resident_blocks_and_bounds_copy_room() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        let evidence = DesiredEvidence {
+            title_id: resolved.id.title_id.clone(),
+            revision: resolved.id.revision.clone(),
+            candidates: (0..4).map(|block| Block {
+                volume: b"ampr_zstd-000.pak".to_vec(),
+                block,
+            }).collect(),
+        };
+
+        let state = crate::ssd_planner::ConsoleState {
+            used_blocks: Some(1),
+            min_mib: Some(0),
+            target_mib: Some(1),
+            max_mib: Some(4),
+            free_bytes: Some(
+                crate::ssd_planner::FREE_RESERVE_BYTES + BLOCK_BYTES
+            ),
+            usb_state: 2,
+            learning_mode: 1,
+        };
+
+        let observed = BTreeSet::from([(0, 0)]);
+
+        let result = reconcile_desired(
+            &base,
+            &resolved,
+            &observed,
+            state,
+            Some(&evidence),
+        ).unwrap().unwrap();
+
+        assert_eq!(result.desired, 4);
+        assert_eq!(result.resident, 1);
+        assert_eq!(result.missing, vec![(0, 1), (0, 2), (0, 3)]);
+        assert_eq!(result.copyable, vec![(0, 1)]);
     }
 
     #[test]

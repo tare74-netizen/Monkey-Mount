@@ -301,17 +301,74 @@ impl ControlDispatcher {
                 // Never hold both CONTROL and planner locks together.
                 drop(state);
 
-                let target = if let (Some(planner), Some(reported)) =
-                    (self.planner.as_ref(), reported)
-                {
-                    if let Ok(mut engine) = planner.try_lock() {
-                        engine.ssd_sync(&reported, now)
+                // Capture an inventory reconciliation request without
+                // holding the registry or planner lock.
+                let reconcile_key = if let (
+                    Some((store, _)),
+                    Some(report),
+                ) = (self.inventory.as_ref(), reported) {
+                    let key =
+                        crate::control_sync::SyncKey::from_request(peer, &report);
+
+                    if let Ok(mut store) = store.try_lock() {
+                        store.reconcile_due(&key, &report, now)
+                            .then_some(key)
                     } else {
                         None
                     }
                 } else {
                     None
                 };
+
+                let mut desired = None;
+
+                let target = if let (Some(planner), Some(reported)) =
+                    (self.planner.as_ref(), reported)
+                {
+                    if let Ok(mut engine) = planner.try_lock() {
+                        let target = engine.ssd_sync(&reported, now);
+
+                        if let Some(key) = reconcile_key.as_ref() {
+                            desired = engine.ssd_desired_evidence(
+                                &key.session, now,
+                            );
+                        }
+
+                        target
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                // All planner locks have been released. Only the isolated
+                // CONTROL inventory store performs the bounded disk work.
+                //
+                // Existing desired maps can be compared even with learning
+                // off or without a currently loaded history.
+                if let (
+                    Some((store, snapshot)),
+                    Some(key),
+                    Some(report),
+                ) = (
+                    self.inventory.as_ref(),
+                    reconcile_key.as_ref(),
+                    reported,
+                ) {
+                    if let Ok(mut store) = store.try_lock() {
+                        let catalogue = snapshot();
+
+                        // A storage error is recorded in management status.
+                        // It must not invalidate an ordinary heartbeat.
+                        let _ = store.reconcile(
+                            &catalogue,
+                            key,
+                            &report,
+                            desired.as_ref(),
+                        );
+                    }
+                }
 
                 // The planner lock has been released before re-locking
                 // the registry. Never replace an already pending command.
