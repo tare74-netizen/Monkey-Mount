@@ -456,3 +456,4 @@ mod tests {
 }
 
 pub mod banana_wire;
+pub mod control_wire;

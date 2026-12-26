@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Shared CONTROL_SYNC wire format. No allocation, I/O or platform hooks.
+
+pub const OP_CONTROL_SYNC: u32 = 11;
+pub const MAX_BODY: usize = 4096;
+pub const REQUEST_HEAD: usize = 82;
+pub const REPLY_LEN: usize = 41;
+pub const MAX_LEASE_MS: u32 = 10_000;
+
+pub const UNKNOWN_U32: u32 = u32::MAX;
+pub const UNKNOWN_U64: u64 = u64::MAX;
+
+pub const CMD_NONE: u8 = 0;
+pub const CMD_START_BUILD: u8 = 1;
+pub const CMD_CANCEL_BUILD: u8 = 2;
+pub const CMD_RETURN_USB: u8 = 3;
+pub const CMD_SINGLE: u8 = 4;
+pub const CMD_DUAL: u8 = 5;
+pub const CMD_LEARNING: u8 = 6;
+pub const CMD_SSD_CAPACITY: u8 = 7;
+
+pub const ACK_NONE: u8 = 0;
+pub const ACK_ACCEPTED: u8 = 1;
+pub const ACK_RUNNING: u8 = 2;
+pub const ACK_DONE: u8 = 3;
+pub const ACK_REJECTED: u8 = 4;
+pub const ACK_FAILED: u8 = 5;
+pub const ACK_CANCELLED: u8 = 6;
+
+fn get32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(
+        b.get(at..at + 4)?.try_into().ok()?,
+    ))
+}
+
+fn get64(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(
+        b.get(at..at + 8)?.try_into().ok()?,
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncRequest<'a> {
+    pub archive: [u8; 16],
+    pub session: u64,
+    pub sequence: u64,
+    pub ack_id: u64,
+    pub ack_state: u8,
+
+    // 0 unknown, 1 Single, 2 Dual.
+    pub active_mode: u8,
+
+    // 0 unknown, 1 unavailable, 2 reader, 3 parked, 4 copying.
+    pub usb_state: u8,
+
+    // 0 off, 1 LEARN, 2 DEEP LEARN, 255 unknown.
+    pub learning_mode: u8,
+
+    // SSD slots are 256 KiB. Capacity limits are MiB.
+    pub used_blocks: u32,
+    pub min_mib: u32,
+    pub target_mib: u32,
+    pub max_mib: u32,
+    pub free_bytes: u64,
+
+    pub build_done: u32,
+    pub build_total: u32,
+
+    pub root: &'a [u8],
+}
+
+impl SyncRequest<'_> {
+    fn valid(&self) -> bool {
+        if self.session == 0
+            || self.sequence == 0
+            || self.ack_state > ACK_CANCELLED
+            || (self.ack_id == 0) != (self.ack_state == ACK_NONE)
+            || self.active_mode > 2
+            || self.usb_state > 4
+            || !matches!(self.learning_mode, 0..=2 | 255)
+            || self.root.len() > MAX_BODY - REQUEST_HEAD
+        {
+            return false;
+        }
+
+        let all_known = [
+            self.min_mib,
+            self.target_mib,
+            self.max_mib,
+        ].iter().all(|v| *v != UNKNOWN_U32);
+
+        let all_unknown = [
+            self.min_mib,
+            self.target_mib,
+            self.max_mib,
+        ].iter().all(|v| *v == UNKNOWN_U32);
+
+        if !all_known && !all_unknown {
+            return false;
+        }
+
+        if all_known
+            && !(self.min_mib <= self.target_mib
+                && self.target_mib <= self.max_mib)
+        {
+            return false;
+        }
+
+        if self.build_done != UNKNOWN_U32
+            && self.build_total != UNKNOWN_U32
+            && self.build_done > self.build_total
+        {
+            return false;
+        }
+
+        true
+    }
+
+    pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+        if !self.valid() {
+            return None;
+        }
+
+        let n = REQUEST_HEAD + self.root.len();
+        let b = out.get_mut(..n)?;
+
+        b[..4].copy_from_slice(b"MCS1");
+        b[4..20].copy_from_slice(&self.archive);
+        b[20..28].copy_from_slice(&self.session.to_be_bytes());
+        b[28..36].copy_from_slice(&self.sequence.to_be_bytes());
+        b[36..44].copy_from_slice(&self.ack_id.to_be_bytes());
+
+        b[44] = self.ack_state;
+        b[45] = self.active_mode;
+        b[46] = self.usb_state;
+        b[47] = self.learning_mode;
+
+        b[48..52].copy_from_slice(&self.used_blocks.to_be_bytes());
+        b[52..56].copy_from_slice(&self.min_mib.to_be_bytes());
+        b[56..60].copy_from_slice(&self.target_mib.to_be_bytes());
+        b[60..64].copy_from_slice(&self.max_mib.to_be_bytes());
+        b[64..72].copy_from_slice(&self.free_bytes.to_be_bytes());
+        b[72..76].copy_from_slice(&self.build_done.to_be_bytes());
+        b[76..80].copy_from_slice(&self.build_total.to_be_bytes());
+
+        b[80..82].copy_from_slice(
+            &(self.root.len() as u16).to_be_bytes(),
+        );
+
+        b[82..].copy_from_slice(self.root);
+
+        Some(n)
+    }
+}
+
+pub fn decode_request(b: &[u8]) -> Option<SyncRequest<'_>> {
+    if b.len() < REQUEST_HEAD
+        || b.len() > MAX_BODY
+        || &b[..4] != b"MCS1"
+    {
+        return None;
+    }
+
+    let root_len =
+        u16::from_be_bytes(b[80..82].try_into().ok()?) as usize;
+
+    if root_len != b.len() - REQUEST_HEAD {
+        return None;
+    }
+
+    let r = SyncRequest {
+        archive: b[4..20].try_into().ok()?,
+        session: get64(b, 20)?,
+        sequence: get64(b, 28)?,
+        ack_id: get64(b, 36)?,
+        ack_state: b[44],
+        active_mode: b[45],
+        usb_state: b[46],
+        learning_mode: b[47],
+        used_blocks: get32(b, 48)?,
+        min_mib: get32(b, 52)?,
+        target_mib: get32(b, 56)?,
+        max_mib: get32(b, 60)?,
+        free_bytes: get64(b, 64)?,
+        build_done: get32(b, 72)?,
+        build_total: get32(b, 76)?,
+        root: &b[82..],
+    };
+
+    r.valid().then_some(r)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncReply {
+    pub session: u64,
+    pub sequence: u64,
+    pub command_id: u64,
+    pub lease_ms: u32,
+    pub command: u8,
+    pub argument: u64,
+}
+
+impl SyncReply {
+    pub fn idle(session: u64, sequence: u64) -> Self {
+        Self {
+            session,
+            sequence,
+            command_id: 0,
+            lease_ms: 0,
+            command: CMD_NONE,
+            argument: 0,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        if self.session == 0 || self.sequence == 0 {
+            return false;
+        }
+
+        if self.command == CMD_NONE {
+            return self.command_id == 0
+                && self.lease_ms == 0
+                && self.argument == 0;
+        }
+
+        if self.command_id == 0
+            || self.lease_ms == 0
+            || self.lease_ms > MAX_LEASE_MS
+        {
+            return false;
+        }
+
+        match self.command {
+            CMD_START_BUILD => self.argument != 0,
+            CMD_CANCEL_BUILD | CMD_RETURN_USB
+                | CMD_SINGLE | CMD_DUAL => self.argument == 0,
+            CMD_LEARNING => self.argument <= 2,
+            CMD_SSD_CAPACITY => {
+                self.argument < u64::from(UNKNOWN_U32)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn encode(&self) -> Option<[u8; REPLY_LEN]> {
+        if !self.valid() {
+            return None;
+        }
+
+        let mut b = [0; REPLY_LEN];
+
+        b[..4].copy_from_slice(b"MCR1");
+        b[4..12].copy_from_slice(&self.session.to_be_bytes());
+        b[12..20].copy_from_slice(&self.sequence.to_be_bytes());
+        b[20..28].copy_from_slice(&self.command_id.to_be_bytes());
+        b[28..32].copy_from_slice(&self.lease_ms.to_be_bytes());
+        b[32] = self.command;
+        b[33..41].copy_from_slice(&self.argument.to_be_bytes());
+
+        Some(b)
+    }
+}
+
+pub fn decode_reply(b: &[u8]) -> Option<SyncReply> {
+    if b.len() != REPLY_LEN || &b[..4] != b"MCR1" {
+        return None;
+    }
+
+    let r = SyncReply {
+        session: get64(b, 4)?,
+        sequence: get64(b, 12)?,
+        command_id: get64(b, 20)?,
+        lease_ms: get32(b, 28)?,
+        command: b[32],
+        argument: get64(b, 33)?,
+    };
+
+    r.valid().then_some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> SyncRequest<'static> {
+        SyncRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 512,
+            min_mib: 256,
+            target_mib: 256,
+            max_mib: 32768,
+            free_bytes: UNKNOWN_U64,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        }
+    }
+
+    #[test]
+    fn request_round_trip() {
+        let r = status();
+        let mut b = [0; MAX_BODY];
+
+        let n = r.encode(&mut b).unwrap();
+
+        assert_eq!(decode_request(&b[..n]), Some(r));
+        assert_eq!(&b[..4], b"MCS1");
+
+        for i in 0..n {
+            assert!(decode_request(&b[..i]).is_none());
+        }
+
+        assert!(decode_request(&b[..n + 1]).is_none());
+    }
+
+    #[test]
+    fn capacity_bounds() {
+        let mut r = status();
+        let mut b = [0; MAX_BODY];
+
+        r.target_mib = 32769;
+        assert!(r.encode(&mut b).is_none());
+
+        r.target_mib = 128;
+        assert!(r.encode(&mut b).is_none());
+
+        r.target_mib = 2048;
+
+        let n = r.encode(&mut b).unwrap();
+        assert_eq!(decode_request(&b[..n]), Some(r));
+    }
+
+    #[test]
+    fn unknown_values_stay_unknown() {
+        let mut r = status();
+
+        r.used_blocks = UNKNOWN_U32;
+        r.min_mib = UNKNOWN_U32;
+        r.target_mib = UNKNOWN_U32;
+        r.max_mib = UNKNOWN_U32;
+
+        let mut b = [0; MAX_BODY];
+        let n = r.encode(&mut b).unwrap();
+
+        assert_eq!(decode_request(&b[..n]), Some(r));
+    }
+
+    #[test]
+    fn command_round_trip() {
+        let mut r = SyncReply::idle(11, 1);
+
+        r.command_id = 42;
+        r.command = CMD_SSD_CAPACITY;
+        r.lease_ms = 3000;
+        r.argument = 2048;
+
+        let b = r.encode().unwrap();
+
+        assert_eq!(decode_reply(&b), Some(r));
+
+        r.lease_ms = 0;
+        assert!(r.encode().is_none());
+
+        r.lease_ms = MAX_LEASE_MS + 1;
+        assert!(r.encode().is_none());
+    }
+
+    #[test]
+    fn idle_reply_cannot_carry_command() {
+        let mut r = SyncReply::idle(11, 1);
+
+        assert_eq!(decode_reply(&r.encode().unwrap()), Some(r));
+
+        r.command_id = 1;
+        assert!(r.encode().is_none());
+    }
+
+    #[test]
+    fn invalid_ack_is_rejected() {
+        let mut r = status();
+
+        r.ack_state = ACK_DONE;
+
+        assert!(r.encode(&mut [0; MAX_BODY]).is_none());
+
+        r.ack_id = 42;
+
+        assert!(r.encode(&mut [0; MAX_BODY]).is_some());
+    }
+}

@@ -1,4 +1,5 @@
 pub mod protocol;
+pub mod control_wire;
 
 pub mod config;
 
