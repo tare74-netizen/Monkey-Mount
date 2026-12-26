@@ -1176,16 +1176,43 @@ pub(crate) unsafe fn complete_dual_window(
     true
 }
 
+/// Read-only snapshot under PACK_M, only when telemetry is enabled.
+#[cfg(all(not(test), target_os = "freebsd"))]
+unsafe fn dual_claim_snapshot(state: *mut PackState, observed: bool) -> (u64, u16, u16) {
+    if !observed {
+        return (0, u16::MAX, u16::MAX);
+    }
+
+    let now = super::super::sys::monotonic_ns();
+    let mut queued = 0u16;
+    let mut claimed = 0u16;
+
+    unsafe {
+        for i in 0..(*state).pipeline_capacity as usize {
+            match (*state).pipelines[i].dual_claim {
+                1 => queued = queued.saturating_add(1),
+                2 | 3 => claimed = claimed.saturating_add(1),
+                _ => {}
+            }
+        }
+    }
+
+    (now, queued, claimed)
+}
+
 /// Claims one available Dual pipeline for LAN under PACK_M,
 /// releases PACK_M before the network read, and completes it exactly once.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
-    let (pipeline_index, owner, pack_id, offset, length, scratch) = {
+    use super::super::banana_network as net;
+    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let (pipeline_index, owner, pack_id, offset, length, scratch, dispatch) = {
         let _lock = PACK_M.lock();
         unsafe {
             let Some(index) = claim_dual_lan_locked(state) else {
                 return false;
             };
+            let (now, queued, claimed) = dual_claim_snapshot(state, observed);
             let p = &(*state).pipelines[index as usize];
             (
                 index,
@@ -1194,14 +1221,17 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
                 p.io_range.offset,
                 p.io_range.length as usize,
                 p.io_scratch,
+                net::telemetry::DispatchTiming::from_claim(
+                    p.dual_queued_ns, now, queued, claimed,
+                ),
             )
         }
     };
 
     let meter = super::super::banana_network::dual_config().metering();
-    let observed = super::super::banana_network::TELEMETRY.enabled.load(Ordering::Relaxed);
     let started = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
     let mut source = super::super::banana_network::telemetry::SOURCE_LAN;
+    let mut io_started = started;
     let result = if scratch.is_null() || length == 0 {
         SCE_KERNEL_ERROR_EIO as i64
     } else {
@@ -1210,6 +1240,9 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
             source = super::super::banana_network::telemetry::SOURCE_SSD;
             length as i64
         } else {
+            if observed {
+                io_started = super::super::sys::monotonic_ns();
+            }
             match super::super::banana_network::read_zstd(pack_id, offset, dst) {
                 Ok(()) => length as i64,
                 Err(_) => SCE_KERNEL_ERROR_EIO as i64,
@@ -1217,14 +1250,15 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
         }
     };
 
+    let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
     // The meter counts LAN and USB only.
     if meter && source == super::super::banana_network::telemetry::SOURCE_LAN {
         super::super::banana_network::sample(started, false, length, result >= 0);
     }
     if observed {
-        super::super::banana_network::telemetry_record(
-            pack_id, offset, length, started,
-            source, result >= 0,
+        net::telemetry_record_at(
+            pack_id, offset, length, io_started, finished,
+            source, result >= 0, 0, dispatch,
         );
     }
     unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };
@@ -1249,7 +1283,11 @@ pub(crate) unsafe fn dual_drain_usb(
     use super::super::banana_network as net;
     const MAX_BATCH: usize = 8;
     let mut claimed = [INVALID_INDEX; MAX_BATCH];
-    let mut jobs = [(0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>()); MAX_BATCH];
+    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let mut jobs = [(
+        0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>(),
+        net::telemetry::DispatchTiming::UNKNOWN,
+    ); MAX_BATCH];
 
     let count = {
         let _lock = PACK_M.lock();
@@ -1266,6 +1304,7 @@ pub(crate) unsafe fn dual_drain_usb(
                 None => fixed_limit,
             };
             let n = claim_dual_usb_locked(state, limit, &mut claimed);
+            let (now, queued, inflight) = dual_claim_snapshot(state, observed);
             for i in 0..n {
                 let p = &(*state).pipelines[claimed[i] as usize];
                 jobs[i] = (
@@ -1275,6 +1314,9 @@ pub(crate) unsafe fn dual_drain_usb(
                     p.io_range.offset,
                     p.io_range.length as usize,
                     p.io_scratch,
+                    net::telemetry::DispatchTiming::from_claim(
+                        p.dual_queued_ns, now, queued, inflight,
+                    ),
                 );
             }
             n
@@ -1294,9 +1336,9 @@ pub(crate) unsafe fn dual_drain_usb(
     }
 
     let meter = net::dual_config().metering();
-    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
     let started = if meter || observed || adaptive.is_some() { super::super::sys::monotonic_ns() } else { 0 };
     let usb_ok = usable && net::read_usb_vectored_for_dual(volume, begin, &mut iov[..count]).is_ok();
+    let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
     if usb_ok {
         if let Some(a) = adaptive {
             let elapsed = super::super::sys::monotonic_ns().saturating_sub(started);
@@ -1306,13 +1348,17 @@ pub(crate) unsafe fn dual_drain_usb(
             net::sample(started, true, total, true);
         }
         if observed {
-            // Merged windows share the request's latency.
+            // Preserve each logical block event, but identify one physical group.
+            let request_id = net::telemetry::next_request_id();
             for job in jobs {
-                net::telemetry_record(job.2, job.3, job.4, started, net::telemetry::SOURCE_USB, true);
+                net::telemetry_record_at(
+                    job.2, job.3, job.4, started, finished,
+                    net::telemetry::SOURCE_USB, true, request_id, job.6,
+                );
             }
         }
     }
-    for &(pipeline_index, owner, pack_id, offset, length, scratch) in jobs {
+    for &(pipeline_index, owner, pack_id, offset, length, scratch, dispatch) in jobs {
         let mut result = length as i64;
         if !usb_ok {
             let fallback = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
@@ -1320,6 +1366,9 @@ pub(crate) unsafe fn dual_drain_usb(
                 let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
                 net::read_zstd(pack_id, offset, dst).is_ok()
             };
+            let fallback_finished = if observed {
+                super::super::sys::monotonic_ns()
+            } else { 0 };
             if !ok {
                 result = SCE_KERNEL_ERROR_EIO as i64;
             }
@@ -1327,7 +1376,10 @@ pub(crate) unsafe fn dual_drain_usb(
                 net::sample(fallback, false, length, ok);
             }
             if observed {
-                net::telemetry_record(pack_id, offset, length, fallback, net::telemetry::SOURCE_LAN, ok);
+                net::telemetry_record_at(
+                    pack_id, offset, length, fallback, fallback_finished,
+                    net::telemetry::SOURCE_LAN, ok, 0, dispatch,
+                );
             }
         }
         unsafe { complete_dual_window(state, pipeline_index, owner, 3, result) };

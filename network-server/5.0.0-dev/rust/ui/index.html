@@ -1150,6 +1150,30 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="intTimeInvalid">—</span>
   </div>
   <div class="line">
+   <span>Grouped read windows (session)</span>
+   <span id="intTimeGrouped">—</span>
+  </div>
+  <div class="line">
+   <span>Dual dispatch samples (session)</span>
+   <span id="intTimeQueueSamples">—</span>
+  </div>
+  <div class="line">
+   <span>Average Dual dispatch wait</span>
+   <span id="intTimeQueueAvg">—</span>
+  </div>
+  <div class="line">
+   <span>Peak Dual dispatch wait</span>
+   <span id="intTimeQueuePeak">—</span>
+  </div>
+  <div class="line">
+   <span>Peak waiting Dual windows</span>
+   <span id="intTimeQueued">—</span>
+  </div>
+  <div class="line">
+   <span>Peak claimed Dual windows</span>
+   <span id="intTimeClaimed">—</span>
+  </div>
+  <div class="line">
    <span>Snapshot age</span>
    <span id="intTimeAge">—</span>
   </div>
@@ -1157,6 +1181,8 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    Latest observed session, up to five seconds of read history.
    Live timing is independent of learning mode.
    Idle time is not a measurement of decoder starvation.
+   Dual dispatch statistics are cumulative for the observed session.
+   Claimed windows are not a count of physical concurrent reads.
    Snapshot age is not client telemetry age.
   </p>
  </div>
@@ -2585,7 +2611,9 @@ function renderTimingStatistics(d){
   intTimeLanUsb:'lan_usb_overlap_us',
   intTimeLanSsd:'lan_ssd_overlap_us',
   intTimeUsbSsd:'usb_ssd_overlap_us',
-  intTimeAll:'all_sources_overlap_us'
+  intTimeAll:'all_sources_overlap_us',
+  intTimeQueueAvg:'queue_average_us',
+  intTimeQueuePeak:'queue_peak_us'
  };
 
  for(const [id,key] of Object.entries(times)){
@@ -2601,7 +2629,11 @@ function renderTimingStatistics(d){
   intTimePeakSsd:'peak_ssd',
   intTimeIntervals:'retained_intervals',
   intTimeDropped:'dropped_intervals',
-  intTimeInvalid:'invalid_events'
+  intTimeInvalid:'invalid_events',
+  intTimeGrouped:'grouped_windows',
+  intTimeQueueSamples:'queue_samples',
+  intTimeQueued:'peak_queued_windows',
+  intTimeClaimed:'peak_claimed_windows'
  };
 
  for(const [id,key] of Object.entries(counts)){

@@ -123,7 +123,14 @@ impl LiveTelemetry {
             "peak_ssd": t.peak_ssd,
             "retained_intervals": t.retained_intervals,
             "dropped_intervals": t.dropped_intervals,
-            "invalid_events": t.invalid_events
+            "invalid_events": t.invalid_events,
+            "identified_events": t.identified_events,
+            "grouped_windows": (t.identified_events != 0).then_some(t.grouped_windows),
+            "queue_samples": t.queue_samples,
+            "queue_average_us": t.queue_total_us.checked_div(t.queue_samples),
+            "queue_peak_us": (t.queue_samples != 0).then_some(t.queue_peak_us),
+            "peak_queued_windows": (t.depth_samples != 0).then_some(t.peak_queued_windows),
+            "peak_claimed_windows": (t.depth_samples != 0).then_some(t.peak_claimed_windows)
         })
     }
 
@@ -230,6 +237,7 @@ mod tests {
                 volume: 1,
                 source,
                 ok: true,
+                timing: None,
             }],
             meter: None,
         }

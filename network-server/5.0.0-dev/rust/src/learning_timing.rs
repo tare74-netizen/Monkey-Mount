@@ -31,10 +31,19 @@ pub struct TimingStats {
     pub retained_intervals: usize,
     pub dropped_intervals: u64,
     pub invalid_events: u64,
+    pub identified_events: u64,
+    pub grouped_windows: u64,
+    pub queue_samples: u64,
+    pub queue_total_us: u64,
+    pub queue_peak_us: u64,
+    pub depth_samples: u64,
+    pub peak_queued_windows: u16,
+    pub peak_claimed_windows: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Interval {
+    request_id: u64,
     start: u64,
     end: u64,
     source: usize,
@@ -54,6 +63,14 @@ struct Timeline {
     touched: u64,
     dropped: u64,
     invalid: u64,
+    identified_events: u64,
+    grouped_windows: u64,
+    queue_samples: u64,
+    queue_total_us: u64,
+    queue_peak_us: u64,
+    depth_samples: u64,
+    peak_queued_windows: u16,
+    peak_claimed_windows: u16,
 }
 
 pub struct TimingEngine {
@@ -130,6 +147,12 @@ impl TimingEngine {
         let state = self.sessions.entry(key.clone()).or_default();
         state.touched = self.clock;
 
+        // Bounded by retained intervals; also deduplicates between batches.
+        let mut seen: BTreeMap<u64, (u64, u64, usize)> = state.intervals.iter()
+            .filter(|row| row.request_id != 0)
+            .map(|row| (row.request_id, (row.start, row.end, row.source)))
+            .collect();
+
         for event in &batch.events {
             if !event.ok {
                 continue;
@@ -153,10 +176,56 @@ impl TimingEngine {
 
             state.latest = state.latest.max(event.end_us);
 
+            let source = source_index(event.source);
+            let request_id = event.timing.map_or(0, |t| t.request_id);
+            let signature = (start, event.end_us, source);
+
+            let duplicate = if request_id != 0 {
+                match seen.get(&request_id) {
+                    Some(previous) if *previous != signature => {
+                        state.invalid = state.invalid.saturating_add(1);
+                        continue;
+                    }
+                    Some(_) => true,
+                    None => {
+                        seen.insert(request_id, signature);
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+
+            // Window-level dispatch measurements remain independent of
+            // physical operation grouping.
+            if let Some(t) = event.timing {
+                if request_id != 0 {
+                    state.identified_events = state.identified_events.saturating_add(1);
+                }
+
+                if let Some(wait) = t.queue_us() {
+                    state.queue_samples = state.queue_samples.saturating_add(1);
+                    state.queue_total_us = state.queue_total_us.saturating_add(wait);
+                    state.queue_peak_us = state.queue_peak_us.max(wait);
+                }
+
+                if let (Some(q), Some(c)) = (t.queued_windows, t.claimed_windows) {
+                    state.depth_samples = state.depth_samples.saturating_add(1);
+                    state.peak_queued_windows = state.peak_queued_windows.max(q);
+                    state.peak_claimed_windows = state.peak_claimed_windows.max(c);
+                }
+            }
+
+            if duplicate {
+                state.grouped_windows = state.grouped_windows.saturating_add(1);
+                continue;
+            }
+
             state.intervals.push(Interval {
+                request_id,
                 start,
                 end: event.end_us,
-                source: source_index(event.source),
+                source,
             });
         }
 
@@ -186,6 +255,14 @@ impl TimingEngine {
             retained_intervals: state.intervals.len(),
             dropped_intervals: state.dropped,
             invalid_events: state.invalid,
+            identified_events: state.identified_events,
+            grouped_windows: state.grouped_windows,
+            queue_samples: state.queue_samples,
+            queue_total_us: state.queue_total_us,
+            queue_peak_us: state.queue_peak_us,
+            depth_samples: state.depth_samples,
+            peak_queued_windows: state.peak_queued_windows,
+            peak_claimed_windows: state.peak_claimed_windows,
             ..TimingStats::default()
         };
 
@@ -312,6 +389,7 @@ mod tests {
             volume: 1,
             source,
             ok: true,
+            timing: None,
         }
     }
 
@@ -331,6 +409,40 @@ mod tests {
         engine
             .observe(TelemetryMode::DeepLearn, &batch(session, events))
             .unwrap()
+    }
+
+    #[test]
+    fn merged_usb_windows_count_as_one_operation_across_batches() {
+        use crate::telemetry_decode::ReadTiming;
+
+        let mut engine = TimingEngine::default();
+        let mut first = event(Source::Usb, 300, 500);
+        first.timing = Some(ReadTiming {
+            request_id: 7,
+            queued_at_us: Some(100),
+            claimed_at_us: Some(200),
+            queued_windows: Some(3),
+            claimed_windows: Some(2),
+        });
+
+        let mut second = first.clone();
+        second.offset = 262144;
+        second.timing.as_mut().unwrap().queued_at_us = Some(120);
+
+        let key = observe(&mut engine, 1, vec![first]);
+        observe(&mut engine, 1, vec![second]);
+
+        let s = engine.snapshot(&key).unwrap();
+        assert_eq!(s.retained_intervals, 1);
+        assert_eq!(s.peak_usb, 1);
+        assert_eq!(s.peak_parallel, 1);
+        assert_eq!(s.identified_events, 2);
+        assert_eq!(s.grouped_windows, 1);
+        assert_eq!(s.queue_samples, 2);
+        assert_eq!(s.queue_total_us, 180);
+        assert_eq!(s.queue_peak_us, 100);
+        assert_eq!(s.peak_queued_windows, 3);
+        assert_eq!(s.peak_claimed_windows, 2);
     }
 
     #[test]

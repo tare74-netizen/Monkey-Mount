@@ -10,10 +10,58 @@ pub(crate) const BATCH: usize = 64;
 pub(crate) const BODY_MAX: usize = 4096;
 const CAPACITY: usize = 2048;
 const NAME_MAX: usize = 32;
-const EVENT_BYTES: usize = 28;
+const EVENT_BYTES: usize = 56;
 const HEAD_BYTES: usize = 40;
 /// Meter counters appended by DEEP LEARN: seven u64 after the events.
 pub(crate) const METER_BYTES: usize = 56;
+
+// Unknown values are explicit and are never interpreted as zero.
+pub(crate) const UNKNOWN_TIME: u64 = u64::MAX;
+pub(crate) const UNKNOWN_DEPTH: u16 = u16::MAX;
+
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_request_id() -> u64 {
+    NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DispatchTiming {
+    pub queued_at_us: u64,
+    pub claimed_at_us: u64,
+    pub queued_windows: u16,
+    pub claimed_windows: u16,
+}
+
+impl DispatchTiming {
+    pub(crate) const UNKNOWN: Self = Self {
+        queued_at_us: UNKNOWN_TIME,
+        claimed_at_us: UNKNOWN_TIME,
+        queued_windows: UNKNOWN_DEPTH,
+        claimed_windows: UNKNOWN_DEPTH,
+    };
+
+    pub(crate) fn from_claim(
+        queued_ns: u64,
+        claimed_ns: u64,
+        queued_windows: u16,
+        claimed_windows: u16,
+    ) -> Self {
+        if claimed_ns == 0 {
+            return Self::UNKNOWN;
+        }
+        Self {
+            queued_at_us: if queued_ns != 0 && queued_ns <= claimed_ns {
+                queued_ns / 1000
+            } else {
+                UNKNOWN_TIME
+            },
+            claimed_at_us: claimed_ns / 1000,
+            queued_windows,
+            claimed_windows,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Event {
@@ -24,10 +72,13 @@ pub(crate) struct Event {
     pub volume: u16,
     pub source: u8,
     pub ok: bool,
+    pub request_id: u64,
+    pub dispatch: DispatchTiming,
 }
 impl Event {
     pub(crate) const EMPTY: Self =
-        Self { end_us: 0, offset: 0, length: 0, latency_us: 0, volume: 0, source: 0, ok: false };
+        Self { end_us: 0, offset: 0, length: 0, latency_us: 0, volume: 0, source: 0, ok: false,
+            request_id: 0, dispatch: DispatchTiming::UNKNOWN };
 }
 
 /// `turn` is the slot's lap count: 2*lap when free, 2*lap+1 when filled.
@@ -111,7 +162,7 @@ impl Ring {
 
 /// Largest batch that fits one request whatever volumes it names.
 pub(crate) fn batch_limit(root_len: usize) -> usize {
-    (BODY_MAX.saturating_sub(HEAD_BYTES + 1 + root_len + METER_BYTES) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
+    (BODY_MAX.saturating_sub(HEAD_BYTES + 2 + root_len + METER_BYTES) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
 }
 
 struct Out<'a> {
@@ -126,8 +177,10 @@ impl Out<'_> {
     }
 }
 
-/// "MTL1" archive[16] session u64 dropped u64 root_len u16 count u16 root,
-/// nvol u8 {volume u16, len u8, name}, then 28-byte events. Big endian.
+/// MTL3: existing 28-byte event followed by request_id u64,
+/// queued_at_us u64, claimed_at_us u64 and two u16 window counts.
+/// A final meter-present byte optionally precedes seven u64 counters.
+/// Big endian. Merged USB windows share one request_id.
 pub(crate) fn encode(
     buf: &mut [u8; BODY_MAX],
     archive: &[u8; 16],
@@ -141,7 +194,7 @@ pub(crate) fn encode(
         return None;
     }
     let mut o = Out { buf, len: 0 };
-    o.put(b"MTL1")?;
+    o.put(b"MTL3")?;
     o.put(archive)?;
     o.put(&session.to_be_bytes())?;
     o.put(&dropped.to_be_bytes())?;
@@ -164,18 +217,26 @@ pub(crate) fn encode(
         o.put(&e.latency_us.to_be_bytes())?;
         o.put(&e.volume.to_be_bytes())?;
         o.put(&[e.source, u8::from(e.ok)])?;
+        o.put(&e.request_id.to_be_bytes())?;
+        o.put(&e.dispatch.queued_at_us.to_be_bytes())?;
+        o.put(&e.dispatch.claimed_at_us.to_be_bytes())?;
+        o.put(&e.dispatch.queued_windows.to_be_bytes())?;
+        o.put(&e.dispatch.claimed_windows.to_be_bytes())?;
     }
+    o.put(&[0])?;
     Some(o.len)
 }
 
-/// Turns an encoded "MTL1" batch into "MTL2" carrying the meter's cumulative
-/// counters: usb bytes, lan bytes, reads, micros, peak us, slow reads, errors.
+/// Append the optional MTL3 meter counters without changing its magic.
 pub(crate) fn append_meter(buf: &mut [u8; BODY_MAX], len: usize, meter: &[u64; 7]) -> Option<usize> {
+    if len == 0 || buf.get(..4)? != b"MTL3" || *buf.get(len - 1)? != 0 {
+        return None;
+    }
     let tail = buf.get_mut(len..len.checked_add(METER_BYTES)?)?;
     for (out, value) in tail.chunks_exact_mut(8).zip(meter) {
         out.copy_from_slice(&value.to_be_bytes());
     }
-    buf[..4].copy_from_slice(b"MTL2");
+    buf[len - 1] = 1;
     Some(len + METER_BYTES)
 }
 
@@ -231,6 +292,47 @@ mod tests {
             }
         });
         assert_eq!(got + r.dropped(), 250_000);
+    }
+
+    #[test]
+    fn mtl3_wire_layout() {
+        let mut buf = [0; BODY_MAX];
+        let event = Event {
+            end_us: 5000,
+            offset: 262144,
+            length: 262144,
+            latency_us: 200,
+            volume: 9,
+            source: SOURCE_USB,
+            ok: true,
+            request_id: 77,
+            dispatch: DispatchTiming {
+                queued_at_us: 4500,
+                claimed_at_us: 4700,
+                queued_windows: 3,
+                claimed_windows: 2,
+            },
+        };
+
+        let len = encode(
+            &mut buf, &[42; 16], 123, 7, b"root", &[event],
+            &mut |_, name| {
+                name[..8].copy_from_slice(b"data.pak");
+                Some(8)
+            },
+        ).unwrap();
+
+        assert_eq!(&buf[..4], b"MTL3");
+        assert_eq!(len, 113);
+        assert_eq!(&buf[84..92], &77u64.to_be_bytes());
+        assert_eq!(&buf[92..100], &4500u64.to_be_bytes());
+        assert_eq!(&buf[100..108], &4700u64.to_be_bytes());
+        assert_eq!(&buf[108..112], &[0, 3, 0, 2]);
+        assert_eq!(buf[112], 0);
+
+        let deep = append_meter(&mut buf, len, &[1; 7]).unwrap();
+        assert_eq!(deep, len + METER_BYTES);
+        assert_eq!(buf[112], 1);
     }
 
     #[test]

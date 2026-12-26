@@ -1306,6 +1306,8 @@ pub(crate) struct ReadPipelineContext {
     pub(crate) dual_claim: u8,
     /// Submission order while claimable (schedule.rs DUAL_SEQ).
     pub(crate) dual_seq: u64,
+    /// Monotonic time when this window became available to Dual readers.
+    pub(crate) dual_queued_ns: u64,
     pub next_free: u32,
     pub owner: u32,
     pub io_scratch: *mut u8,
@@ -1355,6 +1357,7 @@ impl ReadPipelineContext {
         owner: INVALID_INDEX,
         dual_claim: 0,
         dual_seq: 0,
+        dual_queued_ns: 0,
         io_scratch: null_mut(),
         io_scratch_size: 0,
         io_window_offset: 0,

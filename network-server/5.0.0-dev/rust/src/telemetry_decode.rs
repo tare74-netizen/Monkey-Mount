@@ -11,6 +11,21 @@ pub enum Source {
     Ssd,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTiming {
+    pub request_id: u64,
+    pub queued_at_us: Option<u64>,
+    pub claimed_at_us: Option<u64>,
+    pub queued_windows: Option<u16>,
+    pub claimed_windows: Option<u16>,
+}
+
+impl ReadTiming {
+    pub fn queue_us(&self) -> Option<u64> {
+        self.claimed_at_us?.checked_sub(self.queued_at_us?)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub end_us: u64,
@@ -20,6 +35,7 @@ pub struct Event {
     pub volume: u16,
     pub source: Source,
     pub ok: bool,
+    pub timing: Option<ReadTiming>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,9 +119,10 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
 
     let mut input = Input { remaining: body };
 
-    let deep = match input.take(4)? {
-        b"MTL1" => false,
-        b"MTL2" => true,
+    let version = match input.take(4)? {
+        b"MTL1" => 1,
+        b"MTL2" => 2,
+        b"MTL3" => 3,
         _ => return Err(DecodeError::Magic),
     };
 
@@ -175,6 +192,36 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
             return Err(DecodeError::Range);
         }
 
+        let timing = if version == 3 {
+            let request_id = input.u64()?;
+            let queued_at = input.u64()?;
+            let claimed_at = input.u64()?;
+            let queued_windows = input.u16()?;
+            let claimed_windows = input.u16()?;
+
+            if claimed_at != u64::MAX && claimed_at > end_us {
+                return Err(DecodeError::Range);
+            }
+            if queued_at != u64::MAX
+                && (claimed_at == u64::MAX || queued_at > claimed_at)
+            {
+                return Err(DecodeError::Range);
+            }
+            if (queued_windows == u16::MAX) != (claimed_windows == u16::MAX) {
+                return Err(DecodeError::Range);
+            }
+
+            Some(ReadTiming {
+                request_id,
+                queued_at_us: (queued_at != u64::MAX).then_some(queued_at),
+                claimed_at_us: (claimed_at != u64::MAX).then_some(claimed_at),
+                queued_windows: (queued_windows != u16::MAX).then_some(queued_windows),
+                claimed_windows: (claimed_windows != u16::MAX).then_some(claimed_windows),
+            })
+        } else {
+            None
+        };
+
         events.push(Event {
             end_us,
             offset,
@@ -183,8 +230,19 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
             volume,
             source,
             ok,
+            timing,
         });
     }
+
+    let deep = match version {
+        1 => false,
+        2 => true,
+        _ => match input.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(DecodeError::Flag),
+        },
+    };
 
     let meter = if deep {
         Some(Meter {
@@ -251,6 +309,68 @@ mod tests {
         }
 
         b
+    }
+
+    fn fixture3(deep: bool) -> Vec<u8> {
+        let mut b = fixture(false);
+        b[..4].copy_from_slice(b"MTL3");
+        b.extend_from_slice(&77u64.to_be_bytes());
+        b.extend_from_slice(&4500u64.to_be_bytes());
+        b.extend_from_slice(&4700u64.to_be_bytes());
+        b.extend_from_slice(&3u16.to_be_bytes());
+        b.extend_from_slice(&2u16.to_be_bytes());
+        b.push(u8::from(deep));
+        if deep {
+            for _ in 0..7 {
+                b.extend_from_slice(&1u64.to_be_bytes());
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn decodes_mtl3_with_and_without_meter() {
+        for deep in [false, true] {
+            let b = fixture3(deep);
+            assert_eq!(b.len(), if deep { 169 } else { 113 });
+            let batch = decode(&b).unwrap();
+            let t = batch.events[0].timing.unwrap();
+
+            assert_eq!(t.request_id, 77);
+            assert_eq!(t.queue_us(), Some(200));
+            assert_eq!(t.queued_windows, Some(3));
+            assert_eq!(t.claimed_windows, Some(2));
+            assert_eq!(batch.meter.is_some(), deep);
+
+            for n in 0..b.len() {
+                assert!(decode(&b[..n]).is_err());
+            }
+
+            let mut trailing = b;
+            trailing.push(0);
+            assert_eq!(decode(&trailing), Err(DecodeError::Trailing));
+        }
+    }
+
+    #[test]
+    fn mtl3_unknown_is_not_zero() {
+        let mut b = fixture3(false);
+        b[92..108].fill(255);
+        b[108..112].fill(255);
+
+        let batch = decode(&b).unwrap();
+        let t = batch.events[0].timing.unwrap();
+
+        assert_eq!(t.queue_us(), None);
+        assert_eq!(t.queued_windows, None);
+        assert_eq!(t.claimed_windows, None);
+    }
+
+    #[test]
+    fn mtl3_rejects_reversed_queue_timing() {
+        let mut b = fixture3(false);
+        b[92..100].copy_from_slice(&4800u64.to_be_bytes());
+        assert_eq!(decode(&b), Err(DecodeError::Range));
     }
 
     #[test]

@@ -194,6 +194,7 @@ mod tests {
                 volume: 1,
                 source: Source::Usb,
                 ok: true,
+                timing: None,
             }],
             meter: None,
         }

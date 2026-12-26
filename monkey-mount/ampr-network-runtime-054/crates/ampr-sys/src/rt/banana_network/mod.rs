@@ -397,9 +397,40 @@ pub(crate) static TELEMETRY:telemetry::Ring=telemetry::Ring::new();
 /// Reader threads. One relaxed load when telemetry is off; never waits.
 pub(crate) fn telemetry_record(volume:u16,offset:u64,bytes:usize,started:u64,source:u8,ok:bool){
     if !TELEMETRY.enabled.load(Ordering::Relaxed){return}
-    let now=sys::monotonic_ns();
-    let latency_us=u32::try_from(now.saturating_sub(started)/1000).unwrap_or(u32::MAX);
-    TELEMETRY.push(telemetry::Event{end_us:now/1000,offset,length:bytes as u32,latency_us,volume,source,ok});
+    telemetry_record_at(
+        volume, offset, bytes, started, sys::monotonic_ns(),
+        source, ok, 0, telemetry::DispatchTiming::UNKNOWN,
+    );
+}
+
+/// Completion timestamps and IDs are shared by all windows in one USB read.
+/// No allocation, network I/O or waiting here.
+pub(crate) fn telemetry_record_at(
+    volume: u16, offset: u64, bytes: usize,
+    started: u64, finished: u64, source: u8, ok: bool,
+    request_id: u64, dispatch: telemetry::DispatchTiming,
+) {
+    if !TELEMETRY.enabled.load(Ordering::Relaxed) || started == 0 {
+        return;
+    }
+    let latency_us = u32::try_from(
+        (finished / 1000).saturating_sub(started / 1000)
+    ).unwrap_or(u32::MAX);
+    TELEMETRY.push(telemetry::Event {
+        end_us: finished / 1000,
+        offset,
+        length: bytes as u32,
+        latency_us,
+        volume,
+        source,
+        ok,
+        request_id: if request_id == 0 {
+            telemetry::next_request_id()
+        } else {
+            request_id
+        },
+        dispatch,
+    });
 }
 
 /// Closes the idle local descriptors so the volume can be handed over.

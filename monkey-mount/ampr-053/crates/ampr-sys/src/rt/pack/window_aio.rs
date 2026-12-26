@@ -205,13 +205,25 @@ fn single_read(pack_id: u16, offset: u64, dst: &mut [u8]) -> ampr_format::Result
     let deep = net::dual_config().telemetry == 2;
     let started = if observed || deep { super::super::sys::monotonic_ns() } else { 0 };
     let local = net::ssd::read(pack_id, offset, dst);
-    let result = if local { Ok(()) } else { super::super::banana_network::read_zstd(pack_id, offset, dst) };
+    let mut io_started = started;
+    let result = if local {
+        Ok(())
+    } else {
+        if observed {
+            io_started = super::super::sys::monotonic_ns();
+        }
+        super::super::banana_network::read_zstd(pack_id, offset, dst)
+    };
+    let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
     if deep && !local {
         net::sample(started, false, dst.len(), result.is_ok());
     }
     if observed {
         let source = if local { net::telemetry::SOURCE_SSD } else { net::telemetry::SOURCE_LAN };
-        net::telemetry_record(pack_id, offset, dst.len(), started, source, result.is_ok());
+        net::telemetry_record_at(
+            pack_id, offset, dst.len(), io_started, finished,
+            source, result.is_ok(), 0, net::telemetry::DispatchTiming::UNKNOWN,
+        );
     }
     result
 }

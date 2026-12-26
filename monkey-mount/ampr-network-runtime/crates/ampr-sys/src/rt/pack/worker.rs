@@ -893,6 +893,11 @@ unsafe fn submit_pipeline_io_locked(
         p.native_accepted = true;
         if p.dual_claim == 1 {
             p.dual_seq = super::schedule::DUAL_SEQ.fetch_add(1, Ordering::Relaxed);
+            p.dual_queued_ns = 0;
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            if super::super::banana_network::TELEMETRY.enabled.load(Ordering::Relaxed) {
+                p.dual_queued_ns = super::super::sys::monotonic_ns();
+            }
             #[cfg(all(not(test), target_os = "freebsd"))]
             DUAL_CV.notify_all();
             note_park(&mut (*state).virtual_aio[index as usize], b'i');
