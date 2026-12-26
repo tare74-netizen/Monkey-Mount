@@ -1,0 +1,976 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Persistent, title-specific block observations.
+//! No DATA dispatch, no SSD builder commands and no record eviction.
+
+use crate::catalogue::{Catalogue, open_row, verify_row};
+use crate::config::{TelemetryMode, valid_rel};
+use crate::learning_blocks::{BLOCK_BYTES, MAX_BLOCKS_PER_EVENT};
+use crate::telemetry_decode::{Batch, Source};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const HEADER_BYTES: usize = 128;
+const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PARAM_BYTES: u64 = 1024 * 1024;
+const MAX_VOLUMES: u32 = 4096;
+
+const SHARD_BLOCKS: u32 = 256;
+const COUNTERS: usize = 12;
+const RECORD_BYTES: usize = 4 + COUNTERS * 8;
+const SHARD_LIMIT: usize = 8 + SHARD_BLOCKS as usize * RECORD_BYTES + 32;
+const SHARD_MAGIC: &[u8; 8] = b"MPLRN001";
+
+const MAX_PENDING: usize = 32768;
+const FLUSH_THRESHOLD: usize = 8192;
+const FLUSH_TIME: Duration = Duration::from_secs(5);
+const IDENTITY_TTL: Duration = Duration::from_secs(60);
+const MAX_IDENTITIES: usize = 8;
+
+type Counters = [u64; COUNTERS];
+type Rows = BTreeMap<u32, Counters>;
+
+fn invalid(detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, detail)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+fn le64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb88320 & mask);
+        }
+    }
+
+    !crc
+}
+
+fn valid_title(title: &str) -> bool {
+    let b = title.as_bytes();
+
+    b.len() == 9
+        && b[..4].iter().all(u8::is_ascii_uppercase)
+        && b[4..].iter().all(u8::is_ascii_digit)
+        && !title.starts_with("NPXS")
+}
+
+fn join(root: &str, file: &str) -> String {
+    if root.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{root}/{file}")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct ProfileId {
+    schema: u32,
+    title_id: String,
+    archive: String,
+    revision: String,
+    content_version: Option<String>,
+}
+
+impl ProfileId {
+    fn directory(&self, base: &Path) -> PathBuf {
+        base.join(&self.title_id)
+            .join(&self.archive)
+            .join(&self.revision)
+    }
+}
+
+#[derive(Clone)]
+struct Resolved {
+    id: ProfileId,
+    volumes: BTreeMap<Vec<u8>, (u32, u64)>,
+}
+
+fn resolve(catalogue: &Catalogue, batch: &Batch) -> io::Result<Resolved> {
+    let root = std::str::from_utf8(&batch.root)
+        .map_err(|_| invalid("Invalid telemetry root encoding"))?;
+
+    if !root.is_empty() && !valid_rel(root) {
+        return Err(invalid("Invalid telemetry root"));
+    }
+
+    let param_row = catalogue
+        .lookup(&join(root, "sce_sys/param.json"))
+        .ok_or_else(|| invalid("Title metadata not in catalogue"))?;
+
+    let index_row = catalogue
+        .lookup(&join(root, "ampr_zstd.index"))
+        .ok_or_else(|| invalid("ZSTD index not in catalogue"))?;
+
+    if param_row.root != index_row.root
+        || param_row.size == 0
+        || param_row.size > MAX_PARAM_BYTES
+        || !(128..=MAX_INDEX_BYTES).contains(&index_row.size)
+    {
+        return Err(invalid("Invalid title metadata or index size"));
+    }
+
+    let mut param_file = open_row(param_row)?;
+    let mut param = Vec::new();
+
+    (&mut param_file)
+        .take(MAX_PARAM_BYTES + 1)
+        .read_to_end(&mut param)?;
+
+    verify_row(param_row, &param_file)?;
+
+    if param.len() as u64 != param_row.size {
+        return Err(invalid("Title metadata changed"));
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_slice(&param).map_err(io::Error::other)?;
+
+    let primary = value["titleId"].as_str();
+    let alternate = value["title_id"].as_str();
+
+    if primary.zip(alternate).is_some_and(|(a, b)| a != b) {
+        return Err(invalid("Conflicting Title IDs"));
+    }
+
+    let title = primary
+        .or(alternate)
+        .filter(|s| valid_title(s))
+        .ok_or_else(|| invalid("Missing or invalid Title ID"))?;
+
+    let content_version = value["contentVersion"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if content_version.as_ref().is_some_and(|s| s.len() > 128) {
+        return Err(invalid("Invalid content version"));
+    }
+
+    let mut index = open_row(index_row)?;
+
+    let mut head = [0u8; HEADER_BYTES];
+    index.read_exact(&mut head)?;
+
+    if &head[..8] != b"AMPRZPK1"
+        || le32(&head, 8) != 1
+        || le32(&head, 12) != HEADER_BYTES as u32
+        || head[16] != 18
+        || !(1..=22).contains(&head[17])
+        || head[18..20] != [0; 2]
+        || le64(&head, 104) != 0
+        || le64(&head, 120) != 0
+        || head[24..40] != batch.archive
+    {
+        return Err(invalid("ZSTD archive identity mismatch"));
+    }
+
+    let expected_crc = le32(&head, 116);
+    let mut checked = head;
+    checked[112..120].fill(0);
+
+    if crc32(&checked) != expected_crc {
+        return Err(invalid("ZSTD index header CRC mismatch"));
+    }
+
+    let count = le32(&head, 20);
+    let files = le64(&head, 40);
+    let chunks = le64(&head, 48);
+
+    let fo = le64(&head, 56);
+    let co = le64(&head, 64);
+    let vo = le64(&head, 72);
+    let so = le64(&head, 80);
+    let sl = le64(&head, 88);
+
+    if count == 0
+        || count > MAX_VOLUMES
+        || files == 0
+        || chunks == 0
+        || chunks > u64::from(u32::MAX)
+        || fo != HEADER_BYTES as u64
+        || files.checked_mul(32).and_then(|n| fo.checked_add(n)) != Some(co)
+        || chunks.checked_mul(8).and_then(|n| co.checked_add(n)) != Some(vo)
+        || vo.checked_add(u64::from(count) * 8) != Some(so)
+        || so.checked_add(sl) != Some(index_row.size)
+    {
+        return Err(invalid("Invalid ZSTD index geometry"));
+    }
+
+    // Only the header and bounded volume-size table are needed here.
+    // Full archive validation remains the existing runtime's responsibility.
+    index.seek(SeekFrom::Start(vo))?;
+
+    let mut volumes = BTreeMap::new();
+
+    for number in 0..count {
+        let mut size = [0u8; 8];
+        index.read_exact(&mut size)?;
+
+        let size = u64::from_le_bytes(size);
+
+        if !(65..=4294901760u64).contains(&size) {
+            return Err(invalid("Invalid ZSTD volume size"));
+        }
+
+        let name = format!("ampr_zstd-{number:03}.pak");
+
+        let row = catalogue
+            .lookup(&join(root, &name))
+            .ok_or_else(|| invalid("Archive volume missing from catalogue"))?;
+
+        if row.root != index_row.root || row.size != size {
+            return Err(invalid("Archive volume revision mismatch"));
+        }
+
+        volumes.insert(name.into_bytes(), (number, size));
+    }
+
+    verify_row(index_row, &index)?;
+
+    // Path-independent revision signature based on actual index header,
+    // declared payload CRC, length and the reported content version.
+    let mut digest = Sha256::new();
+    digest.update(b"MonkeyTitleProfile1");
+    digest.update(head);
+    digest.update(index_row.size.to_le_bytes());
+
+    if let Some(version) = content_version.as_ref() {
+        digest.update(version.as_bytes());
+    }
+
+    Ok(Resolved {
+        id: ProfileId {
+            schema: 1,
+            title_id: title.to_owned(),
+            archive: hex(&batch.archive),
+            revision: hex(&digest.finalize()),
+            content_version,
+        },
+        volumes,
+    })
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent()
+        .ok_or_else(|| invalid("Missing profile parent"))?;
+
+    fs::create_dir_all(parent)?;
+
+    for _ in 0..128 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+
+        let temp = parent.join(format!(
+            ".learning-{}-{id}.tmp",
+            std::process::id()
+        ));
+
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        let mut file = match options.open(&temp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+
+        let result = written.and_then(|_| {
+            crate::platform::replace_file(&temp, path)
+        });
+
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+
+        return result;
+    }
+
+    Err(io::Error::other("Unable to allocate learning temporary file"))
+}
+
+fn ensure_manifest(base: &Path, id: &ProfileId) -> io::Result<()> {
+    let path = id.directory(base).join("profile.json");
+
+    match File::open(&path) {
+        Ok(file) => {
+            let mut data = Vec::new();
+            file.take(4097).read_to_end(&mut data)?;
+
+            if data.len() > 4096 {
+                return Err(invalid("Oversized profile manifest"));
+            }
+
+            let existing: ProfileId =
+                serde_json::from_slice(&data).map_err(io::Error::other)?;
+
+            if existing != *id {
+                return Err(invalid("Persistent profile identity mismatch"));
+            }
+
+            Ok(())
+        }
+
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let bytes = serde_json::to_vec_pretty(id)
+                .map_err(io::Error::other)?;
+
+            atomic_write(&path, &bytes)
+        }
+
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ShardKey {
+    id: ProfileId,
+    volume: u32,
+    shard: u32,
+}
+
+impl ShardKey {
+    fn path(&self, base: &Path) -> PathBuf {
+        self.id.directory(base)
+            .join("blocks")
+            .join(format!(
+                "v{:04}-s{:06}.bin",
+                self.volume, self.shard
+            ))
+    }
+}
+
+fn read_shard(path: &Path) -> io::Result<Rows> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Rows::new());
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut b = Vec::new();
+
+    file.take(SHARD_LIMIT as u64 + 1)
+        .read_to_end(&mut b)?;
+
+    if b.len() < 40
+        || b.len() > SHARD_LIMIT
+        || &b[..8] != SHARD_MAGIC
+        || (b.len() - 40) % RECORD_BYTES != 0
+    {
+        return Err(invalid("Invalid learning shard"));
+    }
+
+    let end = b.len() - 32;
+
+    if Sha256::digest(&b[..end]).as_slice() != &b[end..] {
+        return Err(invalid("Learning shard checksum mismatch"));
+    }
+
+    let mut rows = Rows::new();
+
+    for record in b[8..end].chunks_exact(RECORD_BYTES) {
+        let block = le32(record, 0);
+
+        if block >= SHARD_BLOCKS || rows.contains_key(&block) {
+            return Err(invalid("Invalid learning block index"));
+        }
+
+        let mut stats = [0u64; COUNTERS];
+
+        for (i, counter) in stats.iter_mut().enumerate() {
+            *counter = le64(record, 4 + i * 8);
+        }
+
+        rows.insert(block, stats);
+    }
+
+    Ok(rows)
+}
+
+fn write_shard(path: &Path, rows: &Rows) -> io::Result<()> {
+    if rows.len() > SHARD_BLOCKS as usize {
+        return Err(invalid("Learning shard exceeds block limit"));
+    }
+
+    let mut bytes = SHARD_MAGIC.to_vec();
+
+    for (&block, counters) in rows {
+        if block >= SHARD_BLOCKS {
+            return Err(invalid("Invalid learning block index"));
+        }
+
+        bytes.extend_from_slice(&block.to_le_bytes());
+
+        for counter in counters {
+            bytes.extend_from_slice(&counter.to_le_bytes());
+        }
+    }
+
+    let checksum = Sha256::digest(&bytes);
+    bytes.extend_from_slice(&checksum);
+
+    atomic_write(path, &bytes)
+}
+
+// hits, bytes, LAN, USB, SSD,
+// latency samples/sum/peak, queue samples/sum/peak,
+// last observation (Unix seconds; zero if unavailable).
+fn merge(row: &mut Counters, delta: &Counters) {
+    for i in 0..COUNTERS {
+        row[i] = if matches!(i, 7 | 10 | 11) {
+            row[i].max(delta[i])
+        } else {
+            row[i].saturating_add(delta[i])
+        };
+    }
+}
+
+struct CachedIdentity {
+    checked: Instant,
+    resolved: Arc<Resolved>,
+}
+
+pub struct PersistentLearning {
+    base: PathBuf,
+    catalogue: Option<Arc<Catalogue>>,
+    identities: BTreeMap<(Vec<u8>, [u8; 16], u64), CachedIdentity>,
+    pending: BTreeMap<ShardKey, Rows>,
+    latest: Option<ProfileId>,
+    last_flush: Instant,
+    saved_rows: u64,
+    failed_batches: u64,
+}
+
+impl PersistentLearning {
+    pub fn new(base: PathBuf) -> Self {
+        Self {
+            base,
+            catalogue: None,
+            identities: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            latest: None,
+            last_flush: Instant::now(),
+            saved_rows: 0,
+            failed_batches: 0,
+        }
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending.values().map(Rows::len).sum()
+    }
+
+    fn identity(
+        &mut self,
+        catalogue: Arc<Catalogue>,
+        batch: &Batch,
+        now: Instant,
+    ) -> io::Result<Arc<Resolved>> {
+        if !self.catalogue.as_ref().is_some_and(|old| {
+            Arc::ptr_eq(old, &catalogue)
+        }) {
+            self.identities.clear();
+            self.catalogue = Some(Arc::clone(&catalogue));
+        }
+
+        let key = (batch.root.clone(), batch.archive, batch.session);
+
+        if let Some(entry) = self.identities.get(&key) {
+            if now.saturating_duration_since(entry.checked) < IDENTITY_TTL {
+                return Ok(Arc::clone(&entry.resolved));
+            }
+        }
+
+        let resolved = Arc::new(resolve(&catalogue, batch)?);
+        ensure_manifest(&self.base, &resolved.id)?;
+
+        if self.identities.len() >= MAX_IDENTITIES {
+            if let Some(old) = self.identities.iter()
+                .min_by_key(|(_, entry)| entry.checked)
+                .map(|(key, _)| key.clone())
+            {
+                self.identities.remove(&old);
+            }
+        }
+
+        self.identities.insert(
+            key,
+            CachedIdentity {
+                checked: now,
+                resolved: Arc::clone(&resolved),
+            },
+        );
+
+        Ok(resolved)
+    }
+
+    pub fn observe(
+        &mut self,
+        catalogue: Arc<Catalogue>,
+        mode: TelemetryMode,
+        batch: &Batch,
+    ) -> io::Result<()> {
+        if !mode.enabled() {
+            return Ok(());
+        }
+
+        let result = self.observe_inner(catalogue, mode, batch);
+
+        if result.is_err() {
+            self.failed_batches = self.failed_batches.saturating_add(1);
+        }
+
+        result
+    }
+
+    fn observe_inner(
+        &mut self,
+        catalogue: Arc<Catalogue>,
+        mode: TelemetryMode,
+        batch: &Batch,
+    ) -> io::Result<()> {
+        let now = Instant::now();
+
+        self.latest = None;
+
+        let identity = self.identity(catalogue, batch, now)?;
+        self.latest = Some(identity.id.clone());
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut delta: BTreeMap<ShardKey, Rows> = BTreeMap::new();
+
+        for event in &batch.events {
+            if !event.ok || event.length == 0 {
+                continue;
+            }
+
+            let Some(name) = batch.volumes.get(&event.volume) else {
+                continue;
+            };
+
+            let Some(&(volume, volume_bytes)) = identity.volumes.get(name) else {
+                continue;
+            };
+
+            let Some(end) = event.offset.checked_add(u64::from(event.length)) else {
+                continue;
+            };
+
+            if end > volume_bytes {
+                continue;
+            }
+
+            let first = event.offset / BLOCK_BYTES;
+            let last = (end - 1) / BLOCK_BYTES;
+
+            if last - first + 1 > MAX_BLOCKS_PER_EVENT {
+                continue;
+            }
+
+            for block in first..=last {
+                let block: u32 = block.try_into()
+                    .map_err(|_| invalid("Block number overflow"))?;
+
+                let offset = u64::from(block) * BLOCK_BYTES;
+                let bytes = end.min(offset + BLOCK_BYTES)
+                    - event.offset.max(offset);
+
+                let key = ShardKey {
+                    id: identity.id.clone(),
+                    volume,
+                    shard: block / SHARD_BLOCKS,
+                };
+
+                let mut sample = [0u64; COUNTERS];
+
+                sample[0] = 1;
+                sample[1] = bytes;
+
+                sample[match event.source {
+                    Source::Lan => 2,
+                    Source::Usb => 3,
+                    Source::Ssd => 4,
+                }] = 1;
+
+                if mode.deep() {
+                    let latency = u64::from(event.latency_us);
+
+                    sample[5] = 1;
+                    sample[6] = latency;
+                    sample[7] = latency;
+
+                    if let Some(queue) = event.timing.and_then(|t| t.queue_us()) {
+                        sample[8] = 1;
+                        sample[9] = queue;
+                        sample[10] = queue;
+                    }
+                }
+
+                sample[11] = timestamp;
+
+                merge(
+                    delta.entry(key)
+                        .or_default()
+                        .entry(block % SHARD_BLOCKS)
+                        .or_default(),
+                    &sample,
+                );
+            }
+        }
+
+        let additional: usize = delta.values().map(Rows::len).sum();
+
+        if self.pending_count().saturating_add(additional) > MAX_PENDING {
+            // Do not discard dirty rows when storage is unavailable.
+            self.flush()?;
+        }
+
+        if additional > MAX_PENDING {
+            return Err(invalid("Learning batch exceeds pending limit"));
+        }
+
+        for (key, rows) in delta {
+            let target = self.pending.entry(key).or_default();
+
+            for (block, stats) in rows {
+                merge(target.entry(block).or_default(), &stats);
+            }
+        }
+
+        if self.pending_count() >= FLUSH_THRESHOLD
+            || now.saturating_duration_since(self.last_flush) >= FLUSH_TIME
+        {
+            self.flush()?;
+        }
+
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        while let Some(key) = self.pending.keys().next().cloned() {
+            let path = key.path(&self.base);
+            let mut disk = read_shard(&path)?;
+
+            let delta = &self.pending[&key];
+
+            for (&block, stats) in delta {
+                merge(disk.entry(block).or_default(), stats);
+            }
+
+            // Do not remove pending data until the replacement succeeds.
+            write_shard(&path, &disk)?;
+
+            self.saved_rows = self.saved_rows.saturating_add(delta.len() as u64);
+            self.pending.remove(&key);
+        }
+
+        self.last_flush = Instant::now();
+        Ok(())
+    }
+
+    pub fn summary(&self, error: Option<&io::Error>) -> serde_json::Value {
+        serde_json::json!({
+            "available": error.is_none(),
+            "enabled": true,
+            "profile": self.latest,
+            "pending_blocks": self.pending_count(),
+            "saved_row_updates": self.saved_rows,
+            "failed_batches": self.failed_batches,
+            "error": error.map(|e| e.to_string()),
+            "storage": self.base.display().to_string(),
+            "map_synchronized": false,
+            "persistent_eviction_history": false
+        })
+    }
+}
+
+impl Drop for PersistentLearning {
+    fn drop(&mut self) {
+        if let Err(e) = self.flush() {
+            eprintln!("Persistent learning shutdown flush: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, Root};
+    use crate::telemetry_decode::Event;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture {
+        root: PathBuf,
+        catalogue: Arc<Catalogue>,
+        batch: Batch,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "monkey-persistent-learning-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+
+            let game = root.join("source/Game");
+
+            fs::create_dir_all(game.join("sce_sys")).unwrap();
+
+            fs::write(game.join("eboot.bin"), b"fixture").unwrap();
+
+            fs::write(
+                game.join("sce_sys/param.json"),
+                br#"{"titleId":"PPSA12345","contentVersion":"01.000.000"}"#,
+            ).unwrap();
+
+            let archive = [7u8; 16];
+
+            let mut index = vec![0u8; 177];
+
+            index[..8].copy_from_slice(b"AMPRZPK1");
+            index[8..12].copy_from_slice(&1u32.to_le_bytes());
+            index[12..16].copy_from_slice(&128u32.to_le_bytes());
+            index[16] = 18;
+            index[17] = 22;
+            index[20..24].copy_from_slice(&1u32.to_le_bytes());
+            index[24..40].copy_from_slice(&archive);
+
+            for (at, v) in [
+                (40, 1u64),
+                (48, 1),
+                (56, 128),
+                (64, 160),
+                (72, 168),
+                (80, 176),
+                (88, 1),
+            ] {
+                index[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            }
+
+            index[168..176].copy_from_slice(
+                &(1024u64 * 1024).to_le_bytes()
+            );
+
+            let header_crc = crc32(&index[..128]);
+            let payload_crc = crc32(&index[128..]);
+
+            index[112..116].copy_from_slice(&payload_crc.to_le_bytes());
+            index[116..120].copy_from_slice(&header_crc.to_le_bytes());
+
+            fs::write(game.join("ampr_zstd.index"), index).unwrap();
+
+            File::create(game.join("ampr_zstd-000.pak"))
+                .unwrap()
+                .set_len(1024 * 1024)
+                .unwrap();
+
+            let mut cfg = Config::default();
+
+            cfg.roots = vec![Root {
+                path: root.join("source").display().to_string(),
+                alias: "LIB".into(),
+            }];
+
+            let catalogue = Arc::new(Catalogue::scan(&cfg).unwrap());
+
+            let batch = Batch {
+                archive,
+                root: b"LIB/Game".to_vec(),
+                session: 11,
+                dropped: 0,
+                volumes: BTreeMap::from([
+                    (1, b"ampr_zstd-000.pak".to_vec())
+                ]),
+                events: vec![Event {
+                    end_us: 1000,
+                    offset: 0,
+                    length: BLOCK_BYTES as u32,
+                    latency_us: 200,
+                    volume: 1,
+                    source: Source::Usb,
+                    ok: true,
+                    timing: None,
+                }],
+                meter: None,
+                data_wait: None,
+            };
+
+            Self { root, catalogue, batch }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn persistent_history_resumes_after_restart_and_new_session() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let id = resolve(&fixture.catalogue, &fixture.batch).unwrap().id;
+
+        assert_eq!(id.title_id, "PPSA12345");
+
+        {
+            let mut store = PersistentLearning::new(base.clone());
+
+            store.observe(
+                Arc::clone(&fixture.catalogue),
+                TelemetryMode::DeepLearn,
+                &fixture.batch,
+            ).unwrap();
+
+            store.flush().unwrap();
+        }
+
+        let mut next = fixture.batch.clone();
+        next.session = 12;
+        next.events[0].source = Source::Ssd;
+
+        {
+            let mut store = PersistentLearning::new(base.clone());
+
+            store.observe(
+                Arc::clone(&fixture.catalogue),
+                TelemetryMode::DeepLearn,
+                &next,
+            ).unwrap();
+
+            store.flush().unwrap();
+        }
+
+        let key = ShardKey {
+            id,
+            volume: 0,
+            shard: 0,
+        };
+
+        let rows = read_shard(&key.path(&base)).unwrap();
+
+        assert_eq!(rows[&0][0], 2);
+        assert_eq!(rows[&0][1], 2 * BLOCK_BYTES);
+        assert_eq!(rows[&0][3], 1);
+        assert_eq!(rows[&0][4], 1);
+        assert_eq!(rows[&0][5], 2);
+        assert_eq!(rows[&0][6], 400);
+        assert_eq!(rows[&0][8], 0);
+    }
+
+    #[test]
+    fn foreign_archive_must_not_create_profile() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let mut batch = fixture.batch.clone();
+        batch.archive = [8; 16];
+
+        let mut store = PersistentLearning::new(base.clone());
+
+        assert!(store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &batch,
+        ).is_err());
+
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn unknown_volume_and_out_of_bounds_read_are_not_learned() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let mut batch = fixture.batch.clone();
+
+        batch.events[0].offset = 1024 * 1024;
+        batch.volumes.insert(2, b"unknown.pak".to_vec());
+
+        let mut foreign = batch.events[0].clone();
+        foreign.volume = 2;
+        foreign.offset = 0;
+        batch.events.push(foreign);
+
+        let mut store = PersistentLearning::new(base);
+
+        store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &batch,
+        ).unwrap();
+
+        assert_eq!(store.pending_count(), 0);
+    }
+
+    #[test]
+    fn corrupted_shard_is_not_overwritten() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let id = resolve(&fixture.catalogue, &fixture.batch).unwrap().id;
+
+        let key = ShardKey {
+            id,
+            volume: 0,
+            shard: 0,
+        };
+
+        let path = key.path(&base);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"CORRUPTED").unwrap();
+
+        let mut store = PersistentLearning::new(base);
+
+        store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &fixture.batch,
+        ).unwrap();
+
+        assert!(store.flush().is_err());
+        assert_eq!(store.pending_count(), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"CORRUPTED");
+    }
+}

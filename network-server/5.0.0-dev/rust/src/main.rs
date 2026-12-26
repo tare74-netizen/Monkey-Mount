@@ -17,27 +17,50 @@ use monkey_network_server::management_http::ManagementHttp;
 use monkey_network_server::management_settings::{ManagementSettings, RuntimeControls};
 use monkey_network_server::management_state;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use monkey_network_server::live_telemetry::LiveTelemetry;
+use monkey_network_server::persistent_learning::PersistentLearning;
 
 struct ControlService {
     runtime: ControlRuntime,
     worker: TelemetryWorker,
     telemetry: std::sync::Arc<std::sync::Mutex<LiveTelemetry>>,
+    persistent_status: Arc<std::sync::Mutex<serde_json::Value>>,
     sync: std::sync::Arc<std::sync::Mutex<
         monkey_network_server::control_sync::SyncRegistry
     >>,
 }
 
 impl ControlService {
-    fn start(config: &Config) -> io::Result<Option<Self>> {
-        Self::start_on(config, CONTROL_PORT)
+    fn start(
+        config: &Config,
+        config_path: &Path,
+        data: Arc<ServerDispatcher>,
+    ) -> io::Result<Option<Self>> {
+        let parent = config_path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+
+        Self::start_impl(
+            config,
+            CONTROL_PORT,
+            Some((parent.join("learning"), data)),
+        )
     }
 
+    #[cfg(test)]
     fn start_on(config: &Config, port: u16) -> io::Result<Option<Self>> {
+        Self::start_impl(config, port, None)
+    }
+
+    fn start_impl(
+        config: &Config,
+        port: u16,
+        persistence: Option<(PathBuf, Arc<ServerDispatcher>)>,
+    ) -> io::Result<Option<Self>> {
         if !config.control_enabled {
             return Ok(None);
         }
@@ -57,12 +80,50 @@ impl ControlService {
 
         let engine = std::sync::Arc::clone(&telemetry);
 
-        let worker = TelemetryWorker::start(receiver, move |payload| {
-            let mut state = engine
-                .lock()
-                .map_err(|_| std::io::Error::other("Live telemetry state poisoned"))?;
+        let mode = config.telemetry_mode;
 
-            state.process(payload)
+        let mut persistence = persistence.map(|(path, data)| {
+            (PersistentLearning::new(path), data)
+        });
+
+        let persistent_status = Arc::new(std::sync::Mutex::new(
+            serde_json::json!({
+                "available": false,
+                "enabled": mode.enabled() && persistence.is_some(),
+                "reason": "waiting_for_verified_title"
+            })
+        ));
+
+        let published = Arc::clone(&persistent_status);
+
+        let worker = TelemetryWorker::start(receiver, move |payload| {
+            {
+                let mut state = engine
+                    .lock()
+                    .map_err(|_| std::io::Error::other("Live telemetry state poisoned"))?;
+
+                state.process(payload)?;
+            }
+
+            // All filesystem work is outside the live telemetry mutex.
+            // Failed persistent learning must not stop live telemetry.
+            if mode.enabled() {
+                if let Some((store, data)) = persistence.as_mut() {
+                    if let Ok(batch) = monkey_network_server::telemetry_decode::decode(payload) {
+                        let result = store.observe(
+                            data.data().snapshot(),
+                            mode,
+                            &batch,
+                        );
+
+                        if let Ok(mut status) = published.lock() {
+                            *status = store.summary(result.as_ref().err());
+                        }
+                    }
+                }
+            }
+
+            Ok(())
         })?;
 
         let dispatcher = ControlDispatcher::new(sender)
@@ -76,6 +137,7 @@ impl ControlService {
             runtime,
             worker,
             telemetry,
+            persistent_status,
             sync,
         }))
     }
@@ -183,7 +245,11 @@ fn run() -> io::Result<()> {
     })
     .map_err(|error| io::Error::other(format!("Shutdown signal handler: {error}")))?;
 
-    let mut control = match ControlService::start(&config) {
+    let mut control = match ControlService::start(
+        &config,
+        &config_path,
+        Arc::clone(&dispatcher),
+    ) {
         Ok(service) => service,
         Err(error) => {
             eprintln!("CONTROL unavailable: {error}; DATA continues");
@@ -217,6 +283,10 @@ fn run() -> io::Result<()> {
         let sync = control
             .as_ref()
             .map(|service| Arc::clone(&service.sync));
+
+        let persistent = control
+            .as_ref()
+            .map(|service| Arc::clone(&service.persistent_status));
 
         let library = Arc::new(
             monkey_network_server::management_library::LibraryManagement::new(Arc::clone(
@@ -284,6 +354,16 @@ fn run() -> io::Result<()> {
 
                 state["timing"] = timing;
                 state["learning"] = learning;
+
+                if state["learning"].is_object() {
+                    state["learning"]["persistent"] = persistent.as_ref()
+                        .and_then(|status| {
+                            status.try_lock().ok().map(|value| value.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            serde_json::json!({"available": false})
+                        });
+                }
 
                 state["control_sync"] = sync.as_ref()
                     .and_then(|registry| {
