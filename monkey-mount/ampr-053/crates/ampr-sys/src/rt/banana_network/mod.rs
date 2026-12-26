@@ -443,6 +443,49 @@ pub(crate) fn usb_release(){
     }
 }
 
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn ssd_build_exchange<'a>(
+    conn: &mut Conn,
+    id: &mut u32,
+    request: ampr_format::control_wire::BuildRequest,
+    out: &'a mut [u8; ampr_format::control_wire::BUILD_REPLY_MAX],
+) -> Result<Option<(ampr_format::control_wire::BuildReply<'a>, u64)>> {
+    use ampr_format::control_wire as cw;
+
+    let body = request.encode().ok_or(Error::Invalid)?;
+
+    conn.reset()?;
+    *id = (*id).wrapping_add(1);
+
+    let sent = sys::monotonic_ns();
+
+    match banana_wire::fetch(
+        conn, *id, cw::OP_SSD_BUILD, &body, out,
+    )? {
+        Some(n) => {
+            let reply = cw::decode_build_reply(
+                out.get(..n).ok_or(Error::Invalid)?
+            ).ok_or(Error::Invalid)?;
+
+            Ok(Some((reply, sent)))
+        }
+
+        None => Ok(None),
+    }
+}
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn cancel_ssd_build(
+    build: &mut Option<crate::rt::ssd_copy::PreparedBuild>,
+) {
+    if let Some(b) = build.as_mut() {
+        b.cancel();
+    }
+
+    ssd::control_cancel_copy();
+}
+
 /// Dedicated CONTROL sender. DATA connections are unchanged.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn telemetry_run(
@@ -451,6 +494,7 @@ pub(crate) fn telemetry_run(
     status: &dyn Fn() -> (u8, u8),
 ) {
     use ampr_format::control_wire as cw;
+    use crate::rt::ssd_copy::PreparedBuild;
 
     const SYNC_NS: u64 = 1_000_000_000;
 
@@ -481,6 +525,10 @@ pub(crate) fn telemetry_run(
 
     let mut cursor = cw::ClientCursor::default();
 
+    let mut build: Option<PreparedBuild> = None;
+    let mut build_reply = [0u8; cw::BUILD_REPLY_MAX];
+    let mut next_build = 0u64;
+
     let mut inventory = cw::InventoryCursor::default();
     let mut inventory_rows =
         [0u8; cw::INVENTORY_ROWS * cw::INVENTORY_RECORD];
@@ -500,6 +548,43 @@ pub(crate) fn telemetry_run(
 
     while !stop() {
         let now = sys::monotonic_ns();
+
+        // Consume results even during reconnect backoff.
+        if let Some(success) = ssd::control_take_copy_result() {
+            if let Some(b) = build.as_mut() {
+                if !b.completed(success, ssd::control_used_blocks()) {
+                    ssd::control_cancel_copy();
+                }
+            } else {
+                ssd::control_cancel_copy();
+                inventory.reset();
+            }
+        }
+
+        if let Some(b) = build.as_mut() {
+            let (mode, usb) = status();
+
+            if !b.live(now)
+                || mode != 2
+                || !matches!(usb, 2 | 3 | 4)
+                || !dual_config().ssd_update_during_game
+                || !ssd::control_worker_ready()
+            {
+                b.cancel();
+                ssd::control_cancel_copy();
+            }
+
+            // On prolonged connection loss, discard local ownership
+            // only after the worker returns and the lease expires.
+            if b.cancelled
+                && now >= b.deadline
+                && ssd::control_worker_idle()
+            {
+                build = None;
+                inventory.reset();
+                next_build = now.saturating_add(5 * SYNC_NS);
+            }
+        }
 
         if now < reconnect_at {
             pause_ms(100);
@@ -521,6 +606,16 @@ pub(crate) fn telemetry_run(
             let (used_blocks, min_mib, target_mib, max_mib, free_bytes) =
                 ssd::control_status();
 
+            // Report the same captured publication count in both
+            // used_blocks and build_done. No speculative progress.
+            let (build_done, build_total) = match build.as_ref() {
+                Some(b) => (
+                    b.progress(used_blocks).unwrap_or(cw::UNKNOWN_U32),
+                    b.total,
+                ),
+                None => (0, 0),
+            };
+
             let request = cw::SyncRequest {
                 archive,
                 session,
@@ -538,9 +633,8 @@ pub(crate) fn telemetry_run(
                 // Actual available space, or UNKNOWN_U64 on failure.
                 free_bytes,
 
-                // The builder is not enabled in this integration stage.
-                build_done: 0,
-                build_total: 0,
+                build_done,
+                build_total,
                 root,
             };
 
@@ -578,6 +672,8 @@ pub(crate) fn telemetry_run(
                         if command != cw::CMD_SSD_CAPACITY
                             || sent_at == 0
                             || stop()
+                            || build.is_some()
+                            || !ssd::control_worker_idle()
                         {
                             return cw::ACK_REJECTED;
                         }
@@ -605,8 +701,203 @@ pub(crate) fn telemetry_run(
                         return Err(Error::Invalid);
                     }
 
-                    inventory.report(sequence, used_blocks);
+
+                    let request_build = |action, ticket, start| {
+                        cw::BuildRequest {
+                            archive,
+                            session,
+                            sequence,
+                            action,
+                            ticket,
+                            start,
+                        }
+                    };
+
+                    if let Some(b) = build.as_mut() {
+                        // Only the most recent validated OP11 sequence
+                        // can authorize renewal or a terminal exchange.
+                        let now = sys::monotonic_ns();
+                        let (mode, usb) = status();
+
+                        if reply.command != cw::CMD_NONE
+                            || !b.live(now)
+                            || mode != 2
+                            || !matches!(usb, 2 | 3 | 4)
+                            || !dual_config().ssd_update_during_game
+                            || !ssd::control_worker_ready()
+                            || target_mib != b.target
+                            || b.progress(used_blocks).is_none()
+                        {
+                            b.cancel();
+                            ssd::control_cancel_copy();
+                        }
+
+                        if b.cancelled {
+                            ssd::control_cancel_copy();
+
+                            // Never release local ownership while
+                            // the worker still has a pending copy.
+                            if ssd::control_worker_idle() {
+                                if let Some((r, _)) = ssd_build_exchange(
+                                    c,
+                                    &mut id,
+                                    request_build(
+                                        cw::BUILD_CANCEL, b.ticket, 0
+                                    ),
+                                    &mut build_reply,
+                                )? {
+                                    if !b.matches(&r, cw::BUILD_CANCEL) {
+                                        return Err(Error::Invalid);
+                                    }
+                                }
+
+                                // A refused cancellation is harmless
+                                // locally: the server lease will expire.
+                                build = None;
+                                inventory.reset();
+                                next_build = now.saturating_add(5 * SYNC_NS);
+                            }
+                        } else {
+                            let finish = b.complete(used_blocks)
+                                && usb_state == 2
+                                && usb == 2
+                                && ssd::control_worker_idle();
+
+                            let action = if finish {
+                                cw::BUILD_FINISH
+                            } else {
+                                cw::BUILD_RENEW
+                            };
+
+                            let response = ssd_build_exchange(
+                                c,
+                                &mut id,
+                                request_build(action, b.ticket, 0),
+                                &mut build_reply,
+                            )?;
+
+                            let now = sys::monotonic_ns();
+
+                            match response {
+                                Some((r, _)) if finish
+                                    && b.matches(&r, cw::BUILD_FINISH) =>
+                                {
+                                    build = None;
+                                    inventory.reset();
+                                    next_build = now.saturating_add(
+                                        5 * SYNC_NS
+                                    );
+                                }
+
+                                Some((r, sent)) if !finish
+                                    && b.renew(&r, sent, now) =>
+                                {
+                                    // The mailbox lease can only be renewed
+                                    // while its current job remains active.
+                                    if ssd::control_worker_active() {
+                                        if !ssd::control_renew_copy(
+                                            b.deadline
+                                        ) && ssd::control_worker_active() {
+                                            b.cancel();
+                                            ssd::control_cancel_copy();
+                                        }
+                                    }
+                                }
+
+                                _ => {
+                                    b.cancel();
+                                    ssd::control_cancel_copy();
+                                }
+                            }
+                        }
+                    } else {
+                        inventory.report(sequence, used_blocks);
+
+                        let now = sys::monotonic_ns();
+
+                        // Off means no physical game-time modification.
+                        // A completed inventory is required before BEGIN.
+                        if now >= next_build
+                            && reply.command == cw::CMD_NONE
+                            && active_mode == 2
+                            && usb_state == 2
+                            && status() == (2, 2)
+                            && dual_config().ssd
+                            && dual_config().ssd_update_during_game
+                            && ssd::control_worker_ready()
+                            && ssd::control_worker_idle()
+                            && used_blocks <= cw::INVENTORY_MAX_BLOCKS
+                            && free_bytes != cw::UNKNOWN_U64
+                            && inventory.pending().is_none()
+                            && !stop()
+                        {
+                            next_build = now.saturating_add(5 * SYNC_NS);
+
+                            if let Some((r, sent)) = ssd_build_exchange(
+                                c,
+                                &mut id,
+                                request_build(cw::BUILD_BEGIN, 0, 0),
+                                &mut build_reply,
+                            )? {
+                                build = PreparedBuild::begin(
+                                    &r,
+                                    used_blocks,
+                                    target_mib,
+                                    sent,
+                                    sys::monotonic_ns(),
+                                );
+
+                                if build.is_none() {
+                                    return Err(Error::Invalid);
+                                }
+
+                                // Do not upload a new full inventory
+                                // after every individual published block.
+                                inventory.reset();
+                            }
+                        }
+                    }
+
+                    // Fetch at most one immutable row page per heartbeat.
+                    // Ordinary OP9 telemetry still drains between heartbeats.
+                    if let Some(b) = build.as_mut() {
+                        if b.live(sys::monotonic_ns())
+                            && ssd::control_worker_idle()
+                            && !stop()
+                        {
+                            if let Some(used) = ssd::control_used_blocks() {
+                                if let Some(start) = b.want_page(used) {
+                                    let response = ssd_build_exchange(
+                                        c,
+                                        &mut id,
+                                        request_build(
+                                            cw::BUILD_PAGE, b.ticket, start
+                                        ),
+                                        &mut build_reply,
+                                    )?;
+
+                                    let accepted = response.is_some_and(
+                                        |(r, sent)| b.page(
+                                            &r,
+                                            start,
+                                            sent,
+                                            sys::monotonic_ns(),
+                                        )
+                                    );
+
+                                    if !accepted {
+                                        b.cancel();
+                                        ssd::control_cancel_copy();
+                                    }
+                                }
+                            } else {
+                                b.cancel();
+                                ssd::control_cancel_copy();
+                            }
+                        }
+                    }
                 } else {
+                    cancel_ssd_build(&mut build);
                     inventory.reset();
                 }
 
@@ -614,6 +905,7 @@ pub(crate) fn telemetry_run(
             })();
 
             if synced.is_err() {
+                cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
 
@@ -632,7 +924,7 @@ pub(crate) fn telemetry_run(
         // Heartbeat and ordinary telemetry continue between pages.
         let now = sys::monotonic_ns();
 
-        if now >= next_inventory {
+        if build.is_none() && now >= next_inventory {
             if let Some((sequence, epoch, total, start)) =
                 inventory.pending()
             {
@@ -707,6 +999,42 @@ pub(crate) fn telemetry_run(
 
                         continue;
                     }
+                }
+            }
+        }
+
+        // Submit at most one block into the physical mailbox.
+        // No filesystem or USB operation runs on the CONTROL thread.
+        if let Some(b) = build.as_mut() {
+            let now = sys::monotonic_ns();
+
+            if !b.live(now)
+                || !dual_config().ssd_update_during_game
+                || !ssd::control_worker_ready()
+                || status().0 != 2
+                || stop()
+            {
+                b.cancel();
+                ssd::control_cancel_copy();
+            } else if ssd::control_worker_idle()
+                && status() == (2, 2)
+                && b.deadline.saturating_sub(now) >= SYNC_NS
+            {
+                if let Some(used) = ssd::control_used_blocks() {
+                    if b.progress(used).is_none() {
+                        b.cancel();
+                        ssd::control_cancel_copy();
+                    } else if let Some(job) = b.job(used, now) {
+                        if ssd::control_submit(job, b.deadline) {
+                            b.submitted(job);
+                        } else {
+                            b.cancel();
+                            ssd::control_cancel_copy();
+                        }
+                    }
+                } else {
+                    b.cancel();
+                    ssd::control_cancel_copy();
                 }
             }
         }
@@ -817,6 +1145,7 @@ pub(crate) fn telemetry_run(
             Err(_) => {
                 // Ambiguous delivery must not cause duplicate learning.
                 TELEMETRY.lose(n as u64);
+                cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
 
@@ -826,5 +1155,6 @@ pub(crate) fn telemetry_run(
         }
     }
 
+    cancel_ssd_build(&mut build);
     TELEMETRY.enabled.store(false, Ordering::Release);
 }

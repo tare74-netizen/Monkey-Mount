@@ -463,3 +463,383 @@ mod tests {
         assert_eq!(miss_end(&[false; 8], 0), 8);
     }
 }
+
+
+/// Client-side reservation for one immutable, missing-block build plan.
+/// The server chooses all rows. Local published map growth is authoritative.
+pub(crate) struct PreparedBuild {
+    pub ticket: u64,
+    pub total: u32,
+    pub base: u32,
+    pub target: u32,
+    pub deadline: u64,
+    pub cancelled: bool,
+    start: u32,
+    count: u32,
+    rows: [u8; ampr_format::control_wire::BUILD_PAGE_ROWS
+        * ampr_format::control_wire::BUILD_ROW_BYTES],
+    pending: Option<u32>,
+}
+
+impl PreparedBuild {
+    fn lease(
+        sent: u64,
+        now: u64,
+        ms: u32,
+    ) -> Option<u64> {
+        use ampr_format::control_wire::MAX_LEASE_MS;
+
+        if sent == 0
+            || now < sent
+            || ms == 0
+            || ms > MAX_LEASE_MS
+        {
+            return None;
+        }
+
+        let end = sent.checked_add(u64::from(ms) * 1_000_000)?;
+
+        (now < end).then_some(end)
+    }
+
+    pub(crate) fn begin(
+        reply: &ampr_format::control_wire::BuildReply<'_>,
+        used: u32,
+        target: u32,
+        sent: u64,
+        now: u64,
+    ) -> Option<Self> {
+        use ampr_format::control_wire::*;
+
+        if !reply.valid()
+            || reply.action != BUILD_BEGIN
+            || reply.base_used != used
+            || reply.target_mib != target
+        {
+            return None;
+        }
+
+        Some(Self {
+            ticket: reply.ticket,
+            total: reply.total,
+            base: used,
+            target,
+            deadline: Self::lease(sent, now, reply.lease_ms)?,
+            cancelled: false,
+            start: 0,
+            count: 0,
+            rows: [0; BUILD_PAGE_ROWS * BUILD_ROW_BYTES],
+            pending: None,
+        })
+    }
+
+    pub(crate) fn live(&self, now: u64) -> bool {
+        !self.cancelled && now != 0 && now < self.deadline
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+
+    pub(crate) fn matches(
+        &self,
+        reply: &ampr_format::control_wire::BuildReply<'_>,
+        action: u8,
+    ) -> bool {
+        reply.valid()
+            && reply.action == action
+            && reply.ticket == self.ticket
+            && reply.total == self.total
+            && reply.base_used == self.base
+            && reply.target_mib == self.target
+    }
+
+    pub(crate) fn progress(&self, used: u32) -> Option<u32> {
+        let added = used.checked_sub(self.base)?;
+        (added <= self.total).then_some(added)
+    }
+
+    pub(crate) fn renew(
+        &mut self,
+        reply: &ampr_format::control_wire::BuildReply<'_>,
+        sent: u64,
+        now: u64,
+    ) -> bool {
+        use ampr_format::control_wire::BUILD_RENEW;
+
+        if !self.live(now) || !self.matches(reply, BUILD_RENEW) {
+            return false;
+        }
+
+        let Some(deadline) = Self::lease(sent, now, reply.lease_ms)
+        else {
+            return false;
+        };
+
+        self.deadline = deadline;
+        true
+    }
+
+    pub(crate) fn want_page(&self, used: u32) -> Option<u32> {
+        let at = self.progress(used)?;
+
+        if self.pending.is_some() || at == self.total {
+            return None;
+        }
+
+        if at >= self.start && at < self.start + self.count {
+            return None;
+        }
+
+        Some(at)
+    }
+
+    pub(crate) fn page(
+        &mut self,
+        reply: &ampr_format::control_wire::BuildReply<'_>,
+        requested: u32,
+        sent: u64,
+        now: u64,
+    ) -> bool {
+        use ampr_format::control_wire::*;
+
+        if !self.live(now)
+            || !self.matches(reply, BUILD_PAGE)
+            || self.pending.is_some()
+            || reply.start != requested
+        {
+            return false;
+        }
+
+        let Some(deadline) = Self::lease(sent, now, reply.lease_ms)
+        else {
+            return false;
+        };
+
+        // A PAGE response never extends a reservation.
+        self.deadline = self.deadline.min(deadline);
+
+        self.start = reply.start;
+        self.count = (reply.rows.len() / BUILD_ROW_BYTES) as u32;
+
+        self.rows[..reply.rows.len()].copy_from_slice(reply.rows);
+        true
+    }
+
+    pub(crate) fn job(&self, used: u32, now: u64) -> Option<CopyJob> {
+        use ampr_format::control_wire::*;
+
+        if !self.live(now) || self.pending.is_some() {
+            return None;
+        }
+
+        let at = self.progress(used)?;
+
+        if at >= self.total {
+            return None;
+        }
+
+        let row = at.checked_sub(self.start)?;
+
+        if row >= self.count {
+            return None;
+        }
+
+        let offset = row as usize * BUILD_ROW_BYTES;
+
+        let (volume, block) = decode_build_row(
+            &self.rows[offset..offset + BUILD_ROW_BYTES]
+        )?;
+
+        Some(CopyJob {
+            volume,
+            block,
+            slot: used,
+            target_mib: self.target,
+        })
+    }
+
+    pub(crate) fn submitted(&mut self, job: CopyJob) {
+        self.pending = Some(job.slot);
+    }
+
+    pub(crate) fn completed(
+        &mut self,
+        success: bool,
+        used: Option<u32>,
+    ) -> bool {
+        let expected = self.pending.take()
+            .and_then(|slot| slot.checked_add(1));
+
+        let verified = success
+            && expected.is_some()
+            && used == expected
+            && used.and_then(|n| self.progress(n)).is_some();
+
+        if !verified {
+            self.cancel();
+        }
+
+        verified
+    }
+
+    pub(crate) fn complete(&self, used: u32) -> bool {
+        self.pending.is_none()
+            && self.progress(used) == Some(self.total)
+    }
+}
+
+#[cfg(test)]
+mod prepared_client_tests {
+    use super::*;
+    use ampr_format::control_wire::*;
+
+    const SENT: u64 = 1_000_000_000;
+
+    fn grant() -> BuildReply<'static> {
+        BuildReply {
+            action: BUILD_BEGIN,
+            ticket: 17,
+            total: 3,
+            base_used: 7,
+            target_mib: 64,
+            lease_ms: 10_000,
+            start: 0,
+            rows: &[],
+        }
+    }
+
+    fn state() -> PreparedBuild {
+        PreparedBuild::begin(
+            &grant(), 7, 64, SENT, SENT + 1
+        ).unwrap()
+    }
+
+    #[test]
+    fn prepared_begin_rejects_wrong_published_base() {
+        assert!(PreparedBuild::begin(
+            &grant(), 6, 64, SENT, SENT + 1
+        ).is_none());
+
+        assert!(PreparedBuild::begin(
+            &grant(), 7, 128, SENT, SENT + 1
+        ).is_none());
+
+        assert!(PreparedBuild::begin(
+            &grant(), 7, 64, SENT, SENT + 10_000_000_000
+        ).is_none());
+    }
+
+    #[test]
+    fn prepared_progress_is_actual_map_growth() {
+        let build = state();
+
+        assert_eq!(build.progress(6), None);
+        assert_eq!(build.progress(7), Some(0));
+        assert_eq!(build.progress(9), Some(2));
+        assert_eq!(build.progress(10), Some(3));
+        assert_eq!(build.progress(11), None);
+        assert!(build.complete(10));
+    }
+
+    #[test]
+    fn prepared_page_drives_exact_slots_and_blocks() {
+        let mut build = state();
+
+        let rows = [
+            0, 3, 0, 0, 0, 0, 0, 51,
+            0, 5, 0, 0, 0, 0, 0, 22,
+        ];
+
+        let mut page = grant();
+        page.action = BUILD_PAGE;
+        page.rows = &rows;
+
+        assert_eq!(build.want_page(7), Some(0));
+
+        assert!(build.page(
+            &page, 0, SENT, SENT + 1
+        ));
+
+        let first = build.job(7, SENT + 2).unwrap();
+        assert_eq!((first.volume, first.block, first.slot), (3, 51, 7));
+
+        build.submitted(first);
+        assert!(build.job(7, SENT + 3).is_none());
+
+        assert!(build.completed(true, Some(8)));
+
+        let second = build.job(8, SENT + 4).unwrap();
+        assert_eq!((second.volume, second.block, second.slot), (5, 22, 8));
+
+        build.submitted(second);
+        assert!(build.completed(true, Some(9)));
+        assert_eq!(build.want_page(9), Some(2));
+    }
+
+    #[test]
+    fn prepared_page_rejects_wrong_ticket_and_index() {
+        let mut build = state();
+
+        let rows = [0, 3, 0, 0, 0, 0, 0, 51];
+
+        let mut page = grant();
+        page.action = BUILD_PAGE;
+        page.rows = &rows;
+        page.ticket += 1;
+
+        assert!(!build.page(
+            &page, 0, SENT, SENT + 1
+        ));
+
+        page.ticket = grant().ticket;
+
+        assert!(!build.page(
+            &page, 1, SENT, SENT + 1
+        ));
+
+        assert!(build.job(7, SENT + 2).is_none());
+    }
+
+    #[test]
+    fn prepared_failed_copy_cannot_advance_plan() {
+        let mut build = state();
+
+        build.submitted(CopyJob {
+            volume: 0,
+            block: 1,
+            slot: 7,
+            target_mib: 64,
+        });
+
+        assert!(!build.completed(true, Some(7)));
+        assert!(build.cancelled);
+        assert!(!build.live(SENT + 2));
+    }
+
+    #[test]
+    fn prepared_cancelled_or_expired_lease_cannot_revive() {
+        let mut reply = grant();
+        reply.action = BUILD_RENEW;
+
+        let mut build = state();
+
+        assert!(build.renew(
+            &reply, SENT + 1_000_000, SENT + 2_000_000
+        ));
+
+        build.cancel();
+
+        assert!(!build.renew(
+            &reply, SENT + 3_000_000, SENT + 4_000_000
+        ));
+
+        let mut expired = state();
+
+        assert!(!expired.renew(
+            &reply,
+            SENT + 9_000_000_000,
+            SENT + 10_000_000_000,
+        ));
+    }
+}
