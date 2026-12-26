@@ -248,6 +248,8 @@ pub unsafe fn sceKernelAioDeleteRequests(
                     continue;
                 }
                 if (*aio).phase != VirtualAioPhase::Done {
+                    #[cfg(all(not(test), target_os = "freebsd"))]
+                    unsafe { super::worker::dual_wait_end_locked(state) };
                     (*aio).cancel_requested.store(true, Ordering::Release);
                     *results.add(i) = SCE_KERNEL_ERROR_EBUSY;
                     continue;

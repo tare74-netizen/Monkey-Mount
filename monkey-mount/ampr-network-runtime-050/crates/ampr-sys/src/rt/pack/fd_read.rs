@@ -1501,6 +1501,7 @@ pub unsafe fn ampr_pack_shutdown() -> c_int {
     #[cfg(all(not(test), target_os = "freebsd"))]
     {
         let _g = PACK_M.lock();
+        unsafe { super::worker::dual_wait_end_locked(state) };
         DUAL_CV.notify_all();
     }
     MANIFEST_CV.notify_all();

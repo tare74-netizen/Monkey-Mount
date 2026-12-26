@@ -14,6 +14,96 @@ const EVENT_BYTES: usize = 56;
 const HEAD_BYTES: usize = 40;
 /// Meter counters appended by DEEP LEARN: seven u64 after the events.
 pub(crate) const METER_BYTES: usize = 56;
+pub(crate) const WAIT_WORDS: usize = 7;
+pub(crate) const WAIT_BYTES: usize = WAIT_WORDS * 8;
+
+/// Protected by the existing PACK_M. No additional reader mutex.
+/// Time is wall-clock time, not the sum of waiting worker times.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DualWait {
+    started_ns: u64,
+    elapsed_ns: u64,
+    episodes: u64,
+}
+
+impl DualWait {
+    pub(crate) fn active(&self) -> bool {
+        self.started_ns != 0
+    }
+
+    pub(crate) fn begin(&mut self, now: u64) {
+        if self.started_ns == 0 && now != 0 {
+            self.started_ns = now;
+            self.episodes = self.episodes.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn end(&mut self, now: u64) {
+        if self.started_ns != 0 {
+            self.elapsed_ns = self.elapsed_ns.saturating_add(
+                now.saturating_sub(self.started_ns)
+            );
+            self.started_ns = 0;
+        }
+    }
+
+    pub(crate) fn snapshot(&self, now: u64) -> (u64, u64, bool) {
+        let open = if self.started_ns != 0 {
+            now.saturating_sub(self.started_ns)
+        } else {
+            0
+        };
+
+        (
+            self.elapsed_ns.saturating_add(open) / 1000,
+            self.episodes,
+            self.active(),
+        )
+    }
+}
+
+/// Conservative whole-pool data starvation predicate.
+/// An idle engine without outstanding demand never qualifies.
+pub(crate) fn all_workers_data_wait(
+    live: u32,
+    idle: u32,
+    spawning: u32,
+    runnable: u32,
+    active: u32,
+    waiting: u32,
+) -> bool {
+    live != 0
+        && live == idle
+        && spawning == 0
+        && runnable == 0
+        && active != 0
+        && active == waiting
+}
+
+/// Single reads are synchronous on a worker.
+/// This is cumulative worker-time, not whole-engine wall-time.
+static SINGLE_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static SINGLE_WAIT_COUNT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn record_single_wait(started: u64, finished: u64) {
+    if started == 0 || finished < started {
+        return;
+    }
+    SINGLE_WAIT_NS.fetch_add(finished - started, Ordering::Relaxed);
+    SINGLE_WAIT_COUNT.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn reset_single_wait() {
+    SINGLE_WAIT_NS.store(0, Ordering::Relaxed);
+    SINGLE_WAIT_COUNT.store(0, Ordering::Release);
+}
+
+pub(crate) fn single_wait_snapshot() -> (u64, u64) {
+    let count = SINGLE_WAIT_COUNT.load(Ordering::Acquire);
+    let elapsed = SINGLE_WAIT_NS.load(Ordering::Relaxed);
+    (elapsed / 1000, count)
+}
+
 
 // Unknown values are explicit and are never interpreted as zero.
 pub(crate) const UNKNOWN_TIME: u64 = u64::MAX;
@@ -162,7 +252,7 @@ impl Ring {
 
 /// Largest batch that fits one request whatever volumes it names.
 pub(crate) fn batch_limit(root_len: usize) -> usize {
-    (BODY_MAX.saturating_sub(HEAD_BYTES + 2 + root_len + METER_BYTES) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
+    (BODY_MAX.saturating_sub(HEAD_BYTES + 2 + root_len + METER_BYTES + WAIT_BYTES) / (EVENT_BYTES + 3 + NAME_MAX)).min(BATCH)
 }
 
 struct Out<'a> {
@@ -179,7 +269,8 @@ impl Out<'_> {
 
 /// MTL3: existing 28-byte event followed by request_id u64,
 /// queued_at_us u64, claimed_at_us u64 and two u16 window counts.
-/// A final meter-present byte optionally precedes seven u64 counters.
+/// A final flags byte: bit 0 meter, bit 1 data-wait snapshot.
+/// Optional meter precedes the optional seven-word data-wait snapshot.
 /// Big endian. Merged USB windows share one request_id.
 pub(crate) fn encode(
     buf: &mut [u8; BODY_MAX],
@@ -238,6 +329,34 @@ pub(crate) fn append_meter(buf: &mut [u8; BODY_MAX], len: usize, meter: &[u64; 7
     }
     buf[len - 1] = 1;
     Some(len + METER_BYTES)
+}
+
+/// Add the wait extension after the optional meter.
+/// Existing MTL3 batches with flags 0/1 remain valid.
+pub(crate) fn append_wait(
+    buf: &mut [u8; BODY_MAX],
+    len: usize,
+    has_meter: bool,
+    sample: &[u64; WAIT_WORDS],
+) -> Option<usize> {
+    let meter_len = if has_meter { METER_BYTES } else { 0 };
+    let flag = len.checked_sub(1 + meter_len)?;
+
+    if buf.get(..4)? != b"MTL3"
+        || *buf.get(flag)? != u8::from(has_meter)
+    {
+        return None;
+    }
+
+    let end = len.checked_add(WAIT_BYTES)?;
+    let tail = buf.get_mut(len..end)?;
+
+    for (out, value) in tail.chunks_exact_mut(8).zip(sample) {
+        out.copy_from_slice(&value.to_be_bytes());
+    }
+
+    buf[flag] |= 2;
+    Some(end)
 }
 
 #[cfg(test)]
@@ -336,6 +455,82 @@ mod tests {
     }
 
     #[test]
+    fn data_wait_requires_real_demand() {
+        assert!(all_workers_data_wait(2, 2, 0, 0, 3, 3));
+        assert!(!all_workers_data_wait(2, 2, 0, 0, 0, 0));
+        assert!(!all_workers_data_wait(2, 1, 0, 0, 3, 3));
+        assert!(!all_workers_data_wait(2, 2, 0, 1, 3, 3));
+        assert!(!all_workers_data_wait(2, 2, 1, 0, 3, 3));
+        assert!(!all_workers_data_wait(2, 2, 0, 0, 3, 2));
+        assert!(!all_workers_data_wait(0, 0, 0, 0, 3, 3));
+    }
+
+    #[test]
+    fn data_wait_counts_wall_time_once() {
+        let mut wait = DualWait::default();
+
+        wait.begin(100_000);
+        wait.begin(120_000);
+
+        assert_eq!(wait.snapshot(150_000), (50, 1, true));
+
+        wait.end(200_000);
+        wait.end(300_000);
+
+        assert_eq!(wait.snapshot(350_000), (100, 1, false));
+
+        wait.begin(400_000);
+        wait.end(450_000);
+
+        assert_eq!(wait.snapshot(900_000), (150, 2, false));
+    }
+
+    #[test]
+    fn single_wait_counts_worker_time() {
+        reset_single_wait();
+        assert_eq!(single_wait_snapshot(), (0, 0));
+
+        record_single_wait(0, 100_000);
+        record_single_wait(200_000, 100_000);
+        assert_eq!(single_wait_snapshot(), (0, 0));
+
+        record_single_wait(100_000, 125_000);
+        record_single_wait(200_000, 250_000);
+        assert_eq!(single_wait_snapshot(), (75, 2));
+
+        reset_single_wait();
+        assert_eq!(single_wait_snapshot(), (0, 0));
+    }
+
+    #[test]
+    fn wait_extension_wire_layout() {
+        for has_meter in [false, true] {
+            let mut buf = [0; BODY_MAX];
+
+            let base = encode(
+                &mut buf, &[42; 16], 123, 0, b"root", &[],
+                &mut |_, _| None,
+            ).unwrap();
+
+            let len = if has_meter {
+                append_meter(&mut buf, base, &[1; 7]).unwrap()
+            } else {
+                base
+            };
+
+            let sample = [5000, 2, 100, 3, 1, 200, 4];
+
+            let end = append_wait(
+                &mut buf, len, has_meter, &sample
+            ).unwrap();
+
+            assert_eq!(end, len + WAIT_BYTES);
+            assert_eq!(buf[base - 1], if has_meter { 3 } else { 2 });
+            assert_eq!(&buf[len..len + 8], &5000u64.to_be_bytes());
+        }
+    }
+
+    #[test]
     fn worst_case_batch_fits() {
         let mut events = [Event::EMPTY; BATCH];
         for (i, e) in events.iter_mut().enumerate() {
@@ -350,7 +545,14 @@ mod tests {
                 Some(NAME_MAX)
             });
             // A root leaving no room for one event disables the channel.
-            assert!(n == 0 || append_meter(&mut buf, len.unwrap(), &[1; 7]).is_some());
+            if n != 0 {
+                let deep = append_meter(
+                    &mut buf, len.unwrap(), &[1; 7]
+                ).unwrap();
+                assert!(append_wait(
+                    &mut buf, deep, true, &[1; WAIT_WORDS]
+                ).is_some());
+            }
         }
     }
 }

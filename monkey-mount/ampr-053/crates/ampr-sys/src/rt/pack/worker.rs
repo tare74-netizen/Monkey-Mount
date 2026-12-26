@@ -385,6 +385,141 @@ unsafe fn pack_work_locked(state: *const PackState) -> bool {
     unsafe { queued_jobs_locked(state) != 0 || (*state).pipeline_active_count != 0 }
 }
 
+/// PACK_M held. This is intentionally a conservative measurement:
+/// every live worker is idle and every active pipeline awaits Dual data.
+#[cfg(all(not(test), target_os = "freebsd"))]
+unsafe fn dual_wait_begin_locked(state: *mut PackState) {
+    use super::super::banana_network as net;
+
+    if !net::TELEMETRY.enabled.load(Ordering::Relaxed)
+        || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+    {
+        return;
+    }
+
+    let live = WORKERS_LIVE.load(Ordering::Relaxed);
+    let idle = WORKERS_IDLE.load(Ordering::Relaxed);
+    let spawning = WORKER_SPAWNING.load(Ordering::Relaxed);
+
+    if live == 0 || live != idle || spawning != 0 {
+        return;
+    }
+
+    unsafe {
+        let runnable = queued_jobs_locked(state);
+        let active = (*state).pipeline_active_count;
+
+        if runnable != 0
+            || active == 0
+            || (*state).cache_waiter_count != 0
+            || (*state).fd_waiter_count != 0
+        {
+            return;
+        }
+
+        let mut waiting = 0u32;
+
+        for i in 0..(*state).pipeline_capacity as usize {
+            let p = &(*state).pipelines[i];
+
+            if !p.active {
+                continue;
+            }
+
+            if !(1..=3).contains(&p.dual_claim)
+                || !p.native_accepted
+                || p.native_completion_ready
+                || p.owner == INVALID_INDEX
+                || p.owner as usize >= AMPR_EMU_PACK_VIRTUAL_AIO_SLOTS
+            {
+                return;
+            }
+
+            let job = &(*state).virtual_aio[p.owner as usize];
+
+            if job.phase != VirtualAioPhase::IoQueued
+                || job.cancel_requested.load(Ordering::Acquire)
+            {
+                return;
+            }
+
+            waiting += 1;
+        }
+
+        if net::telemetry::all_workers_data_wait(
+            live, idle, spawning, runnable, active, waiting,
+        ) && !(*state).dual_data_wait.active() {
+            (*state).dual_data_wait.begin(
+                super::super::sys::monotonic_ns()
+            );
+        }
+    }
+}
+
+/// PACK_M held. Stop at requeue/publication, wake, cancellation or stop.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_wait_end_locked(state: *mut PackState) {
+    unsafe {
+        if (*state).dual_data_wait.active() {
+            (*state).dual_data_wait.end(
+                super::super::sys::monotonic_ns()
+            );
+        }
+    }
+}
+
+/// Control sender only. Reset before enabling a new telemetry session.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn reset_data_wait() {
+    let _g = PACK_M.lock();
+    let state = unsafe { pack_state() };
+
+    if !state.is_null() {
+        unsafe {
+            (*state).dual_data_wait = Default::default();
+        }
+    }
+
+    super::super::banana_network::telemetry::reset_single_wait();
+}
+
+/// Control sender only. One short snapshot under PACK_M; no I/O here.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn data_wait_snapshot(
+    mode: u8,
+) -> Option<[u64; 7]> {
+    use super::super::banana_network::telemetry;
+
+    let (now, dual_us, episodes, active) = {
+        let _g = PACK_M.lock();
+        let state = unsafe { pack_state() };
+
+        if state.is_null() {
+            return None;
+        }
+
+        let now = super::super::sys::monotonic_ns();
+
+        let (dual_us, episodes, active) =
+            unsafe { (*state).dual_data_wait.snapshot(now) };
+
+        (now, dual_us, episodes, active)
+    };
+
+    let (single_us, single_count) =
+        telemetry::single_wait_snapshot();
+
+    Some([
+        now / 1000,
+        u64::from(mode),
+        dual_us,
+        episodes,
+        u64::from(active),
+        single_us,
+        single_count,
+    ])
+}
+
 /// Under PACK_M: an exit is asked and another worker stays (the last never
 /// leaves, see the worker count notes).
 fn worker_exit_due() -> bool {
@@ -477,6 +612,8 @@ unsafe fn claim_worker_locked(state: *mut PackState, i: usize) -> bool {
     worker.started = true;
     worker.thread = null_mut();
     WORKER_EXIT_STATE[i].store(WORKER_RUNNING, Ordering::Release);
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    unsafe { dual_wait_end_locked(state) };
     WORKER_SPAWNING.fetch_add(1, Ordering::Relaxed);
     let live = WORKERS_LIVE.fetch_add(1, Ordering::Release) + 1;
     WORKER_LOAD.started(live);
@@ -712,13 +849,20 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
                     break;
                 }
                 WORKERS_IDLE.fetch_add(1, Ordering::Relaxed);
+
+                #[cfg(all(not(test), target_os = "freebsd"))]
+                unsafe { dual_wait_begin_locked(state) };
                 if !spun && idle_spin(&mut g) {
                     // Re-check under PACK_M before parking.
                     spun = true;
+                    #[cfg(all(not(test), target_os = "freebsd"))]
+                    unsafe { dual_wait_end_locked(state) };
                     WORKERS_IDLE.fetch_sub(1, Ordering::Relaxed);
                     continue;
                 }
                 QUEUE_CV.wait(&mut g);
+                #[cfg(all(not(test), target_os = "freebsd"))]
+                unsafe { dual_wait_end_locked(state) };
                 WORKERS_IDLE.fetch_sub(1, Ordering::Relaxed);
             }
             // Given back to the game: leave between jobs, and pass the

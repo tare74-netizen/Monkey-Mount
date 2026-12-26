@@ -197,6 +197,7 @@ mod tests {
                 timing: None,
             }],
             meter: None,
+            data_wait: None,
         }
     }
 

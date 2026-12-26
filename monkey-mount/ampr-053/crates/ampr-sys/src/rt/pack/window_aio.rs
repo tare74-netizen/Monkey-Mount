@@ -215,6 +215,9 @@ fn single_read(pack_id: u16, offset: u64, dst: &mut [u8]) -> ampr_format::Result
         super::super::banana_network::read_zstd(pack_id, offset, dst)
     };
     let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
+    if observed {
+        net::telemetry::record_single_wait(started, finished);
+    }
     if deep && !local {
         net::sample(started, false, dst.len(), result.is_ok());
     }

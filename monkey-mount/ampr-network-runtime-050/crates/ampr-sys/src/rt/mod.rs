@@ -29,6 +29,10 @@ mod thread_stack;
 pub(crate) mod thread_hooks;
 pub(crate) mod tune;
 
+// Pure telemetry is shared by the console and host tests.
+#[path = "banana_network/telemetry.rs"]
+pub(crate) mod telemetry;
+
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) mod banana_network;
 // banana_network needs libkernel; its pure parts are also tested on the host.

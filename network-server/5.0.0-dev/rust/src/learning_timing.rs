@@ -2,12 +2,69 @@
 
 use crate::config::TelemetryMode;
 use crate::learning_session::SessionKey;
-use crate::telemetry_decode::{Batch, Source};
+use crate::telemetry_decode::{Batch, DataWaitSample, Source};
 use std::collections::BTreeMap;
 
 pub const WINDOW_US: u64 = 5_000_000;
 pub const MAX_INTERVALS: usize = 8192;
 pub const MAX_SESSIONS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataWaitStats {
+    pub sample: DataWaitSample,
+    pub interval_us: Option<u64>,
+    pub dual_interval_wait_us: Option<u64>,
+    pub single_interval_wait_us: Option<u64>,
+}
+
+impl DataWaitStats {
+    fn new(sample: DataWaitSample, previous: Option<Self>) -> Self {
+        let mut result = Self {
+            sample,
+            interval_us: None,
+            dual_interval_wait_us: None,
+            single_interval_wait_us: None,
+        };
+
+        let Some(previous) = previous else {
+            return result;
+        };
+
+        let old = previous.sample;
+
+        if sample.mode != old.mode {
+            return result;
+        }
+
+        let Some(span) = sample.sample_us.checked_sub(old.sample_us) else {
+            return result;
+        };
+
+        let Some(dual) = sample.dual_wait_us.checked_sub(old.dual_wait_us) else {
+            return result;
+        };
+
+        let Some(single) = sample.single_worker_wait_us
+            .checked_sub(old.single_worker_wait_us)
+        else {
+            return result;
+        };
+
+        if span == 0
+            || dual > span.saturating_add(1)
+            || sample.dual_episodes < old.dual_episodes
+            || sample.single_reads < old.single_reads
+        {
+            return result;
+        }
+
+        result.interval_us = Some(span);
+        result.dual_interval_wait_us = Some(dual);
+        result.single_interval_wait_us = Some(single);
+
+        result
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimingStats {
@@ -39,6 +96,8 @@ pub struct TimingStats {
     pub depth_samples: u64,
     pub peak_queued_windows: u16,
     pub peak_claimed_windows: u16,
+    pub data_wait: Option<DataWaitStats>,
+    pub wait_received_age_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +130,8 @@ struct Timeline {
     depth_samples: u64,
     peak_queued_windows: u16,
     peak_claimed_windows: u16,
+    data_wait: Option<DataWaitStats>,
+    wait_received: Option<std::time::Instant>,
 }
 
 pub struct TimingEngine {
@@ -146,6 +207,20 @@ impl TimingEngine {
 
         let state = self.sessions.entry(key.clone()).or_default();
         state.touched = self.clock;
+
+        if let Some(sample) = batch.data_wait {
+            let newer = state.data_wait.as_ref().map_or(
+                true,
+                |old| sample.sample_us > old.sample.sample_us,
+            );
+
+            if newer {
+                state.data_wait = Some(
+                    DataWaitStats::new(sample, state.data_wait)
+                );
+                state.wait_received = Some(std::time::Instant::now());
+            }
+        }
 
         // Bounded by retained intervals; also deduplicates between batches.
         let mut seen: BTreeMap<u64, (u64, u64, usize)> = state.intervals.iter()
@@ -263,6 +338,10 @@ impl TimingEngine {
             depth_samples: state.depth_samples,
             peak_queued_windows: state.peak_queued_windows,
             peak_claimed_windows: state.peak_claimed_windows,
+            data_wait: state.data_wait,
+            wait_received_age_ms: state.wait_received.map(|t|
+                t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+            ),
             ..TimingStats::default()
         };
 
@@ -402,6 +481,7 @@ mod tests {
             volumes: BTreeMap::from([(1, b"data.pak".to_vec())]),
             events,
             meter: None,
+            data_wait: None,
         }
     }
 
@@ -443,6 +523,61 @@ mod tests {
         assert_eq!(s.queue_peak_us, 100);
         assert_eq!(s.peak_queued_windows, 3);
         assert_eq!(s.peak_claimed_windows, 2);
+    }
+
+    #[test]
+    fn data_wait_baseline_delta_and_stale_sample() {
+        let mut engine = TimingEngine::default();
+
+        let mut b = batch(1, vec![]);
+        b.data_wait = Some(DataWaitSample {
+            sample_us: 1000,
+            mode: 2,
+            dual_wait_us: 100,
+            dual_episodes: 1,
+            dual_active: true,
+            single_worker_wait_us: 0,
+            single_reads: 0,
+        });
+
+        let key = engine.observe(TelemetryMode::DeepLearn, &b).unwrap();
+
+        let first = engine.snapshot(&key).unwrap().data_wait.unwrap();
+        assert_eq!(first.interval_us, None);
+
+        let mut next = b.data_wait.unwrap();
+        next.sample_us = 2000;
+        next.dual_wait_us = 350;
+        next.dual_active = false;
+
+        b.data_wait = Some(next);
+        engine.observe(TelemetryMode::DeepLearn, &b);
+
+        let current = engine.snapshot(&key).unwrap().data_wait.unwrap();
+
+        assert_eq!(current.interval_us, Some(1000));
+        assert_eq!(current.dual_interval_wait_us, Some(250));
+        assert!(!current.sample.dual_active);
+
+        next.sample_us = 1500;
+        b.data_wait = Some(next);
+        engine.observe(TelemetryMode::DeepLearn, &b);
+
+        assert_eq!(
+            engine.snapshot(&key).unwrap().data_wait.unwrap(),
+            current
+        );
+
+        next.sample_us = 3000;
+        next.mode = 1;
+        b.data_wait = Some(next);
+
+        engine.observe(TelemetryMode::DeepLearn, &b);
+
+        assert_eq!(
+            engine.snapshot(&key).unwrap().data_wait.unwrap().interval_us,
+            None
+        );
     }
 
     #[test]

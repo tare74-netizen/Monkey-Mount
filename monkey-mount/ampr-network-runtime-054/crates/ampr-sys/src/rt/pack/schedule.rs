@@ -66,6 +66,9 @@ unsafe fn queue_lists(state: *mut PackState, retained: bool) -> (*mut QueueLanes
 }
 
 pub(crate) unsafe fn queue_push_locked(state: *mut PackState, index: u32) {
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    unsafe { super::worker::dual_wait_end_locked(state) };
+
     let job = &mut (*state).virtual_aio[index as usize];
     if job.parked_ns != 0 && job.requeued_ns == 0 {
         job.requeued_ns = stats::now();

@@ -1174,6 +1174,30 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="intTimeClaimed">—</span>
   </div>
   <div class="line">
+   <span>Data wait status</span>
+   <span id="intWaitStatus">—</span>
+  </div>
+  <div class="line">
+   <span>Dual whole-pool data wait (session)</span>
+   <span id="intWaitDual">—</span>
+  </div>
+  <div class="line">
+   <span>Dual data wait episodes</span>
+   <span id="intWaitEpisodes">—</span>
+  </div>
+  <div class="line">
+   <span>Dual data wait (latest interval)</span>
+   <span id="intWaitRatio">—</span>
+  </div>
+  <div class="line">
+   <span>Single blocking read time (worker sum)</span>
+   <span id="intWaitSingle">—</span>
+  </div>
+  <div class="line">
+   <span>Single blocking read samples</span>
+   <span id="intWaitSingleReads">—</span>
+  </div>
+  <div class="line">
    <span>Snapshot age</span>
    <span id="intTimeAge">—</span>
   </div>
@@ -1183,6 +1207,8 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    Idle time is not a measurement of decoder starvation.
    Dual dispatch statistics are cumulative for the observed session.
    Claimed windows are not a count of physical concurrent reads.
+   Dual data wait requires outstanding demand and no runnable decoder work.
+   Single blocking read time is summed across workers and is not wall time.
    Snapshot age is not client telemetry age.
   </p>
  </div>
@@ -2640,6 +2666,55 @@ function renderTimingStatistics(d){
   const value=number(key);
   show(id,value===null ? '—' : String(value));
  }
+
+ const w=t.data_wait || {};
+ const waitAvailable=w.available===true;
+
+ function waitNumber(key){
+  return waitAvailable &&
+   Number.isFinite(w[key]) && w[key]>=0
+    ? w[key] : null;
+ }
+
+ function waitMs(key){
+  const n=waitNumber(key);
+  return n===null ? '—' : (n/1000).toFixed(3)+' ms';
+ }
+
+ function waitCount(key){
+  const n=waitNumber(key);
+  return n===null ? '—' : String(n);
+ }
+
+ const receivedAge=waitNumber('received_age_ms');
+ const cacheAge=Number.isFinite(t.snapshot_age_ms)
+  ? t.snapshot_age_ms : 0;
+
+ const fresh=receivedAge!==null &&
+  receivedAge+cacheAge<=3000;
+
+ show('intWaitStatus',
+  !waitAvailable ? 'Not measured'
+   : !fresh ? 'Stale sample'
+   : w.dual_active===true ? 'Waiting for Dual data'
+   : w.mode===2 ? 'Dual: not stalled'
+   : w.mode===1 ? 'Single: measuring blocking reads'
+   : 'Mode unknown');
+
+ show('intWaitDual',waitMs('dual_wait_us'));
+ show('intWaitEpisodes',waitCount('dual_episodes'));
+ show('intWaitSingle',waitMs('single_worker_wait_us'));
+ show('intWaitSingleReads',waitCount('single_reads'));
+
+ const waitSpan=waitNumber('interval_us');
+ const dualWait=waitNumber('dual_interval_wait_us');
+
+ show('intWaitRatio',
+  fresh && w.mode===2 &&
+  waitSpan!==null && waitSpan>0 &&
+  dualWait!==null
+   ? (100*Math.min(dualWait,waitSpan)/waitSpan).toFixed(1)+' %'
+   : '—');
 
  const span=number('observed_span_us');
  const parallel=number('parallel_us');

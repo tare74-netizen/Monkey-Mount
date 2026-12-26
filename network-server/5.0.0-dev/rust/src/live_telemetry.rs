@@ -99,13 +99,44 @@ impl LiveTelemetry {
             return serde_json::json!({"available": false});
         };
 
+        let data_wait = t.data_wait.map(|wait| {
+            let s = wait.sample;
+
+            serde_json::json!({
+                "available": true,
+                "mode": s.mode,
+                "sample_us": s.sample_us,
+                "received_age_ms": t.wait_received_age_ms,
+                "dual_active": s.dual_active,
+                "dual_wait_us": (
+                    s.mode == 2 || s.dual_episodes != 0
+                ).then_some(s.dual_wait_us),
+                "dual_episodes": (
+                    s.mode == 2 || s.dual_episodes != 0
+                ).then_some(s.dual_episodes),
+                "single_worker_wait_us": (
+                    s.mode == 1 || s.single_reads != 0
+                ).then_some(s.single_worker_wait_us),
+                "single_reads": (
+                    s.mode == 1 || s.single_reads != 0
+                ).then_some(s.single_reads),
+                "interval_us": wait.interval_us,
+                "dual_interval_wait_us": wait.dual_interval_wait_us,
+                "single_interval_wait_us": wait.single_interval_wait_us
+            })
+        });
+
         if t.observed_span_us == 0 {
-            return serde_json::json!({"available": false});
+            return serde_json::json!({
+                "available": false,
+                "data_wait": data_wait
+            });
         }
 
         serde_json::json!({
             "available": true,
             "window_limit_us": crate::learning_timing::WINDOW_US,
+            "data_wait": data_wait,
             "observed_span_us": t.observed_span_us,
             "active_us": t.active_us,
             "idle_us": t.idle_us,
@@ -240,6 +271,7 @@ mod tests {
                 timing: None,
             }],
             meter: None,
+            data_wait: None,
         }
     }
 

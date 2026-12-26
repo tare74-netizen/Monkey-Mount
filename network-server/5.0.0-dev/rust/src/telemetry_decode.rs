@@ -49,6 +49,17 @@ pub struct Meter {
     pub errors: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataWaitSample {
+    pub sample_us: u64,
+    pub mode: u8,
+    pub dual_wait_us: u64,
+    pub dual_episodes: u64,
+    pub dual_active: bool,
+    pub single_worker_wait_us: u64,
+    pub single_reads: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
     pub archive: [u8; 16],
@@ -58,6 +69,7 @@ pub struct Batch {
     pub volumes: BTreeMap<u16, Vec<u8>>,
     pub events: Vec<Event>,
     pub meter: Option<Meter>,
+    pub data_wait: Option<DataWaitSample>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,17 +246,19 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
         });
     }
 
-    let deep = match version {
-        1 => false,
-        2 => true,
-        _ => match input.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(DecodeError::Flag),
-        },
+    let flags = match version {
+        1 => 0,
+        2 => 1,
+        _ => {
+            let flags = input.u8()?;
+            if flags & !3 != 0 {
+                return Err(DecodeError::Flag);
+            }
+            flags
+        }
     };
 
-    let meter = if deep {
+    let meter = if flags & 1 != 0 {
         Some(Meter {
             usb_bytes: input.u64()?,
             lan_bytes: input.u64()?,
@@ -253,6 +267,42 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
             peak_us: input.u64()?,
             slow_reads: input.u64()?,
             errors: input.u64()?,
+        })
+    } else {
+        None
+    };
+
+    let data_wait = if flags & 2 != 0 {
+        let sample_us = input.u64()?;
+        let mode = input.u64()?;
+        let dual_wait_us = input.u64()?;
+        let dual_episodes = input.u64()?;
+
+        let dual_active = match input.u64()? {
+            0 => false,
+            1 => true,
+            _ => return Err(DecodeError::Flag),
+        };
+
+        let single_worker_wait_us = input.u64()?;
+        let single_reads = input.u64()?;
+
+        if sample_us == 0
+            || mode > 2
+            || dual_wait_us > sample_us
+            || (dual_active && dual_episodes == 0)
+        {
+            return Err(DecodeError::Range);
+        }
+
+        Some(DataWaitSample {
+            sample_us,
+            mode: mode as u8,
+            dual_wait_us,
+            dual_episodes,
+            dual_active,
+            single_worker_wait_us,
+            single_reads,
         })
     } else {
         None
@@ -270,6 +320,7 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
         volumes,
         events,
         meter,
+        data_wait,
     })
 }
 
@@ -371,6 +422,38 @@ mod tests {
         let mut b = fixture3(false);
         b[92..100].copy_from_slice(&4800u64.to_be_bytes());
         assert_eq!(decode(&b), Err(DecodeError::Range));
+    }
+
+    #[test]
+    fn mtl3_data_wait_extension() {
+        for deep in [false, true] {
+            let mut b = fixture3(deep);
+
+            b[112] |= 2;
+
+            for value in [5000u64, 2, 100, 3, 1, 200, 4] {
+                b.extend_from_slice(&value.to_be_bytes());
+            }
+
+            let decoded = decode(&b).unwrap();
+            let wait = decoded.data_wait.unwrap();
+
+            assert_eq!(wait.sample_us, 5000);
+            assert_eq!(wait.mode, 2);
+            assert_eq!(wait.dual_wait_us, 100);
+            assert_eq!(wait.dual_episodes, 3);
+            assert!(wait.dual_active);
+            assert_eq!(wait.single_worker_wait_us, 200);
+            assert_eq!(wait.single_reads, 4);
+            assert_eq!(decoded.meter.is_some(), deep);
+
+            for n in 0..b.len() {
+                assert!(decode(&b[..n]).is_err());
+            }
+
+            b[112] |= 4;
+            assert_eq!(decode(&b), Err(DecodeError::Flag));
+        }
     }
 
     #[test]

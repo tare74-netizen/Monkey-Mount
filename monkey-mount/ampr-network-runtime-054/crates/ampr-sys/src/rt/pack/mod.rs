@@ -1466,6 +1466,8 @@ pub(crate) struct PackState {
     pub fd_waiter_count: u32,
     pub workers_started: u32,
     pub pipeline_active_count: u32,
+    /// Actual whole-pool data wait, protected by PACK_M.
+    pub(crate) dual_data_wait: super::telemetry::DualWait,
 
     pub pack_handles: [PackHandle; AMPR_EMU_PACK_MAX_PACKS],
     pub open_pack_count: u32,

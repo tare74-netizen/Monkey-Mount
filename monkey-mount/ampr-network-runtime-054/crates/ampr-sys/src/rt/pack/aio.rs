@@ -855,6 +855,8 @@ pub unsafe fn sceKernelAioCancelRequests(
                         completed_queued_job = true;
                     }
                     VirtualAioPhase::Running | VirtualAioPhase::IoQueued => {
+                        #[cfg(all(not(test), target_os = "freebsd"))]
+                        unsafe { super::worker::dual_wait_end_locked(state) };
                         (*aio).cancel_requested.store(true, Ordering::Release);
                         *out = SCE_KERNEL_AIO_STATE_PROCESSING;
                     }

@@ -5,7 +5,7 @@ mod conn;
 mod dual_config;
 mod free_adaptive;
 mod vectored;
-pub(crate) mod telemetry;
+pub(crate) use super::telemetry;
 pub(crate) mod usb_gate;
 pub(crate) mod ssd_map;
 #[cfg(all(not(test), target_os = "freebsd"))]
@@ -483,7 +483,9 @@ pub(crate) fn telemetry_run(
     let mut next_sync = 0u64;
     let mut reconnect_at = 0u64;
     let mut telemetry_retry_at = 0u64;
+    let mut next_wait_sample = 0u64;
 
+    super::pack::reset_data_wait();
     TELEMETRY.enabled.store(limit > 0, Ordering::Release);
 
     while !stop() {
@@ -599,7 +601,10 @@ pub(crate) fn telemetry_run(
             }
         }
 
-        if n == 0 {
+        let wait_due = limit != 0
+            && sys::monotonic_ns() >= next_wait_sample;
+
+        if n == 0 && !wait_due {
             pause_ms(100);
             continue;
         }
@@ -621,12 +626,38 @@ pub(crate) fn telemetry_run(
             continue;
         };
 
+        let event_len = len;
         let len = if dual_config().telemetry == 2 {
             telemetry::append_meter(
                 &mut body,
                 len,
                 &meter_snapshot(),
             ).unwrap_or(len)
+        } else {
+            len
+        };
+
+        let len = if wait_due {
+            let (mode, _) = status();
+
+            if let Some(sample) = super::pack::data_wait_snapshot(mode) {
+                if let Some(extended) = telemetry::append_wait(
+                    &mut body,
+                    len,
+                    len != event_len,
+                    &sample,
+                ) {
+                    next_wait_sample = sys::monotonic_ns()
+                        .saturating_add(SYNC_NS);
+                    extended
+                } else {
+                    len
+                }
+            } else {
+                next_wait_sample = sys::monotonic_ns()
+                    .saturating_add(SYNC_NS);
+                len
+            }
         } else {
             len
         };

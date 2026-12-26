@@ -191,6 +191,7 @@ mod tests {
             volumes: BTreeMap::new(),
             events: Vec::new(),
             meter: Some(meter(n)),
+            data_wait: None,
         }
     }
 
