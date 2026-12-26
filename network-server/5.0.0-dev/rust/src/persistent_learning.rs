@@ -115,7 +115,15 @@ struct Resolved {
 }
 
 fn resolve(catalogue: &Catalogue, batch: &Batch) -> io::Result<Resolved> {
-    let root = std::str::from_utf8(&batch.root)
+    resolve_identity(catalogue, &batch.root, &batch.archive)
+}
+
+fn resolve_identity(
+    catalogue: &Catalogue,
+    root: &[u8],
+    archive: &[u8; 16],
+) -> io::Result<Resolved> {
+    let root = std::str::from_utf8(root)
         .map_err(|_| invalid("Invalid telemetry root encoding"))?;
 
     if !root.is_empty() && !valid_rel(root) {
@@ -188,7 +196,7 @@ fn resolve(catalogue: &Catalogue, batch: &Batch) -> io::Result<Resolved> {
         || head[18..20] != [0; 2]
         || le64(&head, 104) != 0
         || le64(&head, 120) != 0
-        || head[24..40] != batch.archive
+        || head[24..40] != *archive
     {
         return Err(invalid("ZSTD archive identity mismatch"));
     }
@@ -271,7 +279,7 @@ fn resolve(catalogue: &Catalogue, batch: &Batch) -> io::Result<Resolved> {
         id: ProfileId {
             schema: 1,
             title_id: title.to_owned(),
-            archive: hex(&batch.archive),
+            archive: hex(archive),
             revision: hex(&digest.finalize()),
             content_version,
         },
@@ -896,6 +904,271 @@ impl PersistentLearning {
     }
 }
 
+
+// A received inventory is an observation of a console's published map.
+// It is not the desired SSD plan and never authorizes a future read.
+
+const INVENTORY_UPLOADS: usize = 4;
+const INVENTORY_TTL: Duration = Duration::from_secs(30);
+
+struct InventoryUpload {
+    epoch: u64,
+    total: u32,
+    resolved: Resolved,
+    records: Vec<u8>,
+    keys: BTreeSet<(u16, u32)>,
+    touched: Instant,
+    committed: bool,
+}
+
+pub struct InventoryStore {
+    base: PathBuf,
+    uploads: BTreeMap<crate::control_sync::SyncKey, InventoryUpload>,
+    latest: Option<serde_json::Value>,
+}
+
+impl InventoryStore {
+    pub fn new(base: PathBuf) -> Self {
+        Self {
+            base,
+            uploads: BTreeMap::new(),
+            latest: None,
+        }
+    }
+
+    fn observed_path(
+        base: &Path,
+        id: &ProfileId,
+        peer: std::net::IpAddr,
+    ) -> PathBuf {
+        // IP identifies an observed network endpoint, not a permanent
+        // physical console identity. Never trust it for current residency.
+        let endpoint = hex(peer.to_string().as_bytes());
+
+        id.directory(base)
+            .join("ssd-map")
+            .join(format!("observed-{endpoint}.bin"))
+    }
+
+    pub fn accept(
+        &mut self,
+        catalogue: &Catalogue,
+        key: &crate::control_sync::SyncKey,
+        page: &crate::control_wire::InventoryPage<'_>,
+        now: Instant,
+    ) -> io::Result<u32> {
+        use crate::control_wire::INVENTORY_RECORD;
+
+        if !page.valid()
+            || key.session.archive != page.archive
+            || key.session.session != page.session
+        {
+            return Err(invalid("Inventory session mismatch"));
+        }
+
+        self.uploads.retain(|_, upload| {
+            now.saturating_duration_since(upload.touched) < INVENTORY_TTL
+        });
+
+        let replace = match self.uploads.get(key) {
+            Some(upload) => {
+                if page.epoch < upload.epoch {
+                    return Err(invalid("Stale inventory epoch"));
+                }
+
+                page.epoch > upload.epoch
+            }
+
+            None => true,
+        };
+
+        if replace {
+            if page.start != 0 {
+                return Err(invalid("Inventory must begin at zero"));
+            }
+
+            if !self.uploads.contains_key(key)
+                && self.uploads.len() >= INVENTORY_UPLOADS
+            {
+                let victim = self.uploads.iter()
+                    .filter(|(_, upload)| upload.committed)
+                    .min_by_key(|(_, upload)| upload.touched)
+                    .map(|(key, _)| key.clone());
+
+                if let Some(victim) = victim {
+                    self.uploads.remove(&victim);
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Inventory assembly capacity reached",
+                    ));
+                }
+            }
+
+            let resolved = resolve_identity(
+                catalogue, &key.session.root, &page.archive,
+            )?;
+
+            self.uploads.insert(
+                key.clone(),
+                InventoryUpload {
+                    epoch: page.epoch,
+                    total: page.total,
+                    resolved,
+                    records: Vec::new(),
+                    keys: BTreeSet::new(),
+                    touched: now,
+                    committed: false,
+                },
+            );
+        }
+
+        let upload = self.uploads.get_mut(key)
+            .ok_or_else(|| invalid("Missing inventory assembly"))?;
+
+        if upload.epoch != page.epoch || upload.total != page.total {
+            return Err(invalid("Inventory snapshot changed"));
+        }
+
+        let current = (upload.records.len() / INVENTORY_RECORD) as u32;
+
+        if page.start > current {
+            return Err(invalid("Inventory page gap"));
+        }
+
+        if page.start < current {
+            let from = page.start as usize * INVENTORY_RECORD;
+            let to = page.end() as usize * INVENTORY_RECORD;
+
+            if page.end() > current
+                || &upload.records[from..to] != page.records
+            {
+                return Err(invalid("Conflicting inventory retry"));
+            }
+        } else {
+            // Validate the entire page before modifying the assembly.
+            let sizes: BTreeMap<u32, u64> = upload.resolved.volumes
+                .values()
+                .map(|(number, size)| (*number, *size))
+                .collect();
+
+            let mut keys = BTreeSet::new();
+
+            for row in page.records.chunks_exact(INVENTORY_RECORD) {
+                let volume = u16::from_le_bytes(
+                    row[..2].try_into().unwrap()
+                );
+
+                let block = le32(row, 4);
+                let length = le32(row, 8);
+
+                let size = sizes.get(&u32::from(volume))
+                    .ok_or_else(|| invalid("Unknown inventory volume"))?;
+
+                let offset = u64::from(block) * BLOCK_BYTES;
+
+                let expected = size.checked_sub(offset)
+                    .ok_or_else(|| invalid("Inventory block outside volume"))?
+                    .min(BLOCK_BYTES);
+
+                if row[2..4] != [0; 2]
+                    || block >= 1 << 24
+                    || expected == 0
+                    || u64::from(length) != expected
+                    || upload.keys.contains(&(volume, block))
+                    || !keys.insert((volume, block))
+                {
+                    return Err(invalid("Invalid or duplicate inventory record"));
+                }
+            }
+
+            upload.records.extend_from_slice(page.records);
+            upload.keys.extend(keys);
+        }
+
+        upload.touched = now;
+
+        let count = (upload.records.len() / INVENTORY_RECORD) as u32;
+
+        if count == upload.total && !upload.committed {
+            // Revalidate the identity at publication time, not just at
+            // the first packet of a potentially long transfer.
+            let verified = resolve_identity(
+                catalogue, &key.session.root, &page.archive,
+            )?;
+
+            if verified.id != upload.resolved.id
+                || verified.volumes != upload.resolved.volumes
+            {
+                return Err(invalid("Title changed during inventory transfer"));
+            }
+
+            ensure_manifest(&self.base, &verified.id)?;
+
+            let path = Self::observed_path(
+                &self.base, &verified.id, key.peer,
+            );
+
+            let mut bytes = b"MSSDM001".to_vec();
+
+            bytes.extend_from_slice(&page.archive);
+            bytes.extend_from_slice(verified.id.revision.as_bytes());
+            bytes.extend_from_slice(&page.session.to_be_bytes());
+            bytes.extend_from_slice(&page.epoch.to_be_bytes());
+            bytes.extend_from_slice(&count.to_be_bytes());
+            bytes.extend_from_slice(&upload.records);
+
+            let checksum = Sha256::digest(&bytes);
+            bytes.extend_from_slice(&checksum);
+
+            // Replace the previous complete observation atomically.
+            // No incomplete inventory is written to the final path.
+            atomic_write(&path, &bytes)?;
+
+            upload.committed = true;
+
+            self.latest = Some(serde_json::json!({
+                "title_id": verified.id.title_id,
+                "archive": verified.id.archive,
+                "revision": verified.id.revision,
+                "peer": key.peer.to_string(),
+                "session": page.session.to_string(),
+                "epoch": page.epoch.to_string(),
+                "published_blocks": count,
+                "checksum": hex(&checksum),
+                "saved_unix": SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|t| t.as_secs()),
+                "payload_crc_remeasured": false
+            }));
+        }
+
+        // A final-page ACK is issued only after durable publication.
+        Ok(page.end())
+    }
+
+    pub fn summary(&self) -> serde_json::Value {
+        let now = Instant::now();
+
+        let pending = self.uploads.values()
+            .filter(|upload| {
+                !upload.committed
+                    && now.saturating_duration_since(upload.touched)
+                        < INVENTORY_TTL
+            })
+            .count();
+
+        serde_json::json!({
+            "available": true,
+            "pending_uploads": pending,
+            "last_observed": self.latest,
+            "live_residency_authority": false,
+            "desired_map_enabled": false
+        })
+    }
+}
+
 impl Drop for PersistentLearning {
     fn drop(&mut self) {
         if let Err(e) = self.flush() {
@@ -1168,6 +1441,275 @@ mod tests {
         assert_eq!(rows[&0][5], 2);
         assert_eq!(rows[&0][6], 400);
         assert_eq!(rows[&0][8], 0);
+    }
+
+
+    #[test]
+    fn inventory_dispatch_publishes_only_complete_verified_title() {
+        use crate::control_dispatch::ControlDispatcher;
+        use crate::control_wire::{
+            InventoryPage, SyncRequest, MAX_BODY,
+            OP_CONTROL_SYNC, OP_SSD_INVENTORY,
+        };
+        use crate::protocol::{
+            Request, STATUS_OK, STATUS_INVALID,
+        };
+        use std::sync::Mutex;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let storage = Arc::new(Mutex::new(
+            InventoryStore::new(base.clone())
+        ));
+
+        let catalogue = Arc::clone(&fixture.catalogue);
+        let (tx, _rx) = crate::telemetry_queue::channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_inventory(
+                Arc::clone(&storage),
+                move || Arc::clone(&catalogue),
+            );
+
+        let peer: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let other: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+
+        let request = |op, payload: Vec<u8>| Request {
+            op,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload,
+        };
+
+        let mut status = SyncRequest {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 2,
+            min_mib: 64,
+            target_mib: 64,
+            max_mib: 128,
+            free_bytes: 1024 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let mut a = [0u8; 16];
+        a[8..12].copy_from_slice(&(BLOCK_BYTES as u32).to_le_bytes());
+
+        let mut b = a;
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+
+        let first = InventoryPage {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            epoch: 1,
+            total: 2,
+            start: 0,
+            records: &a,
+        };
+
+        let encode_page = |page: &InventoryPage<'_>| {
+            let mut body = [0; MAX_BODY];
+            let n = page.encode(&mut body).unwrap();
+            body[..n].to_vec()
+        };
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, encode_page(&first)),
+                peer,
+            ).status,
+            STATUS_INVALID
+        );
+
+        let mut body = [0; MAX_BODY];
+        let n = status.encode(&mut body).unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_CONTROL_SYNC, body[..n].to_vec()),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        let id = resolve(&fixture.catalogue, &fixture.batch).unwrap().id;
+        let path = InventoryStore::observed_path(&base, &id, peer);
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, encode_page(&first)),
+                other,
+            ).status,
+            STATUS_INVALID
+        );
+
+        let reply = dispatcher.execute_from(
+            request(OP_SSD_INVENTORY, encode_page(&first)),
+            peer,
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+        assert_eq!(reply.body, 1u32.to_be_bytes());
+        assert!(!path.exists());
+
+        // Repeated first page is idempotent.
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, encode_page(&first)),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        let mut second = InventoryPage {
+            start: 1,
+            ..first
+        };
+
+        // Duplicate block in another slot must not be stored.
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, encode_page(&second)),
+                peer,
+            ).status,
+            STATUS_INVALID
+        );
+
+        assert!(!path.exists());
+
+        second.records = &b;
+
+        let reply = dispatcher.execute_from(
+            request(OP_SSD_INVENTORY, encode_page(&second)),
+            peer,
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+        assert_eq!(reply.body, 2u32.to_be_bytes());
+
+        let saved = fs::read(&path).unwrap();
+
+        assert_eq!(&saved[..8], b"MSSDM001");
+
+        let end = saved.len() - 32;
+
+        assert_eq!(
+            Sha256::digest(&saved[..end]).as_slice(),
+            &saved[end..]
+        );
+
+        assert_eq!(
+            storage.lock().unwrap().summary()["last_observed"]["published_blocks"],
+            2
+        );
+
+        // A replacement session starts another snapshot. The previous
+        // complete file survives until that snapshot is also complete.
+        drop(dispatcher);
+
+        let restarted = Arc::new(Mutex::new(
+            InventoryStore::new(base.clone())
+        ));
+
+        let catalogue = Arc::clone(&fixture.catalogue);
+        let (tx, _rx) = crate::telemetry_queue::channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_inventory(
+                Arc::clone(&restarted),
+                move || Arc::clone(&catalogue),
+            );
+
+        status.session += 1;
+
+        let n = status.encode(&mut body).unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_CONTROL_SYNC, body[..n].to_vec()),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        let next = InventoryPage {
+            session: status.session,
+            ..first
+        };
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, encode_page(&next)),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        assert!(
+            restarted.lock().unwrap().summary()["last_observed"].is_null()
+        );
+    }
+
+    #[test]
+    fn inventory_empty_snapshot_is_persistent() {
+        use crate::control_sync::SyncKey;
+        use crate::control_wire::InventoryPage;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let mut store = InventoryStore::new(base.clone());
+
+        let key = SyncKey {
+            peer: "127.0.0.1".parse().unwrap(),
+            session: SessionKey {
+                archive: fixture.batch.archive,
+                root: fixture.batch.root.clone(),
+                session: fixture.batch.session,
+            },
+        };
+
+        let page = InventoryPage {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            epoch: 1,
+            total: 0,
+            start: 0,
+            records: &[],
+        };
+
+        assert_eq!(
+            store.accept(
+                &fixture.catalogue,
+                &key,
+                &page,
+                Instant::now(),
+            ).unwrap(),
+            0
+        );
+
+        let id = resolve(&fixture.catalogue, &fixture.batch).unwrap().id;
+        let path = InventoryStore::observed_path(&base, &id, key.peer);
+
+        let saved = fs::read(&path).unwrap();
+
+        assert_eq!(saved.len(), 8 + 16 + 64 + 8 + 8 + 4 + 32);
+        assert_eq!(store.summary()["last_observed"]["published_blocks"], 0);
+        assert_eq!(store.summary()["live_residency_authority"], false);
     }
 
     #[test]

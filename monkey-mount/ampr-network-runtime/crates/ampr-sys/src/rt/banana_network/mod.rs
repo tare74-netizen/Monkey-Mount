@@ -461,7 +461,11 @@ pub(crate) fn telemetry_run(
     };
 
     let root = &cfg.root[..cfg.root_len];
-    let limit = telemetry::batch_limit(root.len());
+    let limit = if dual_config().telemetry > 0 {
+        telemetry::batch_limit(root.len())
+    } else {
+        0
+    };
     let archive = *index.archive_id();
     let session = sys::monotonic_ns();
 
@@ -476,6 +480,12 @@ pub(crate) fn telemetry_run(
     let mut reply_body = [0u8; cw::REPLY_LEN];
 
     let mut cursor = cw::ClientCursor::default();
+
+    let mut inventory = cw::InventoryCursor::default();
+    let mut inventory_rows =
+        [0u8; cw::INVENTORY_ROWS * cw::INVENTORY_RECORD];
+
+    let mut next_inventory = 0u64;
 
     let mut conn: Option<Conn> = None;
     let mut id = 0u32;
@@ -594,12 +604,17 @@ pub(crate) fn telemetry_run(
                     }) {
                         return Err(Error::Invalid);
                     }
+
+                    inventory.report(sequence, used_blocks);
+                } else {
+                    inventory.reset();
                 }
 
                 Ok(())
             })();
 
             if synced.is_err() {
+                inventory.reset();
                 conn = None;
 
                 reconnect_at = sys::monotonic_ns()
@@ -611,6 +626,89 @@ pub(crate) fn telemetry_run(
 
         if stop() {
             break;
+        }
+
+        // A small bounded metadata page, at most four times per second.
+        // Heartbeat and ordinary telemetry continue between pages.
+        let now = sys::monotonic_ns();
+
+        if now >= next_inventory {
+            if let Some((sequence, epoch, total, start)) =
+                inventory.pending()
+            {
+                next_inventory = now.saturating_add(250_000_000);
+
+                let result = (|| -> Result<Option<(u32, u32)>> {
+                    let n = ssd::control_inventory_page(
+                        start, total, &mut inventory_rows,
+                    ).ok_or(Error::Invalid)?;
+
+                    let page = cw::InventoryPage {
+                        archive,
+                        session,
+                        sequence,
+                        epoch,
+                        total,
+                        start,
+                        records: &inventory_rows[..n],
+                    };
+
+                    let len = page.encode(&mut body)
+                        .ok_or(Error::Invalid)?;
+
+                    let Some(c) = conn.as_mut() else {
+                        return Err(Error::Io);
+                    };
+
+                    c.reset()?;
+                    id = id.wrapping_add(1);
+
+                    let mut ack = [0u8; 4];
+
+                    match banana_wire::fetch(
+                        c,
+                        id,
+                        cw::OP_SSD_INVENTORY,
+                        &body[..len],
+                        &mut ack,
+                    )? {
+                        Some(4) => Ok(Some((
+                            (n / cw::INVENTORY_RECORD) as u32,
+                            u32::from_be_bytes(ack),
+                        ))),
+
+                        None => Ok(None),
+
+                        _ => Err(Error::Invalid),
+                    }
+                })();
+
+                match result {
+                    Ok(Some((rows, next))) => {
+                        if !inventory.acknowledge(rows, next) {
+                            inventory.reset();
+                            next_inventory = now.saturating_add(2 * SYNC_NS);
+                        }
+                    }
+
+                    Ok(None) => {
+                        // Older servers or temporarily refused assembly:
+                        // do not interrupt ordinary telemetry.
+                        inventory.reset();
+                        next_inventory = now.saturating_add(5 * SYNC_NS);
+                    }
+
+                    Err(_) => {
+                        inventory.reset();
+                        conn = None;
+
+                        reconnect_at = sys::monotonic_ns()
+                            .saturating_add(SYNC_NS);
+
+                        continue;
+                    }
+                }
+            }
         }
 
         if sys::monotonic_ns() < telemetry_retry_at {
@@ -719,6 +817,7 @@ pub(crate) fn telemetry_run(
             Err(_) => {
                 // Ambiguous delivery must not cause duplicate learning.
                 TELEMETRY.lose(n as u64);
+                inventory.reset();
                 conn = None;
 
                 reconnect_at = sys::monotonic_ns()

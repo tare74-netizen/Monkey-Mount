@@ -616,3 +616,229 @@ mod tests {
         assert!(r.encode(&mut [0; MAX_BODY]).is_some());
     }
 }
+
+
+// SSD map inventory: separate CONTROL operation. No DATA payloads.
+
+pub const OP_SSD_INVENTORY: u32 = 12;
+pub const INVENTORY_HEAD: usize = 52;
+pub const INVENTORY_RECORD: usize = 16;
+pub const INVENTORY_ROWS: usize = 240;
+pub const INVENTORY_MAX_BLOCKS: u32 = 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InventoryPage<'a> {
+    pub archive: [u8; 16],
+    pub session: u64,
+    pub sequence: u64,
+    pub epoch: u64,
+    pub total: u32,
+    pub start: u32,
+    pub records: &'a [u8],
+}
+
+impl InventoryPage<'_> {
+    pub fn valid(&self) -> bool {
+        if self.session == 0
+            || self.sequence == 0
+            || self.epoch == 0
+            || self.epoch > self.sequence
+            || self.total > INVENTORY_MAX_BLOCKS
+            || self.start > self.total
+            || self.records.len() % INVENTORY_RECORD != 0
+            || self.records.len() > INVENTORY_ROWS * INVENTORY_RECORD
+        {
+            return false;
+        }
+
+        let rows = (self.records.len() / INVENTORY_RECORD) as u32;
+
+        if self.total == 0 {
+            return self.start == 0 && rows == 0;
+        }
+
+        rows != 0 && rows <= self.total - self.start
+    }
+
+    pub fn end(&self) -> u32 {
+        self.start + (self.records.len() / INVENTORY_RECORD) as u32
+    }
+
+    pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+        if !self.valid() {
+            return None;
+        }
+
+        let n = INVENTORY_HEAD + self.records.len();
+        let b = out.get_mut(..n)?;
+
+        b[..4].copy_from_slice(b"MSI1");
+        b[4..20].copy_from_slice(&self.archive);
+        b[20..28].copy_from_slice(&self.session.to_be_bytes());
+        b[28..36].copy_from_slice(&self.sequence.to_be_bytes());
+        b[36..44].copy_from_slice(&self.epoch.to_be_bytes());
+        b[44..48].copy_from_slice(&self.total.to_be_bytes());
+        b[48..52].copy_from_slice(&self.start.to_be_bytes());
+        b[52..].copy_from_slice(self.records);
+
+        Some(n)
+    }
+}
+
+pub fn decode_inventory(b: &[u8]) -> Option<InventoryPage<'_>> {
+    if b.len() < INVENTORY_HEAD
+        || b.len() > MAX_BODY
+        || &b[..4] != b"MSI1"
+    {
+        return None;
+    }
+
+    let page = InventoryPage {
+        archive: b[4..20].try_into().ok()?,
+        session: get64(b, 20)?,
+        sequence: get64(b, 28)?,
+        epoch: get64(b, 36)?,
+        total: get32(b, 44)?,
+        start: get32(b, 48)?,
+        records: &b[INVENTORY_HEAD..],
+    };
+
+    page.valid().then_some(page)
+}
+
+/// Client-side progress only. Never marks a page published without an ACK.
+#[derive(Default)]
+pub struct InventoryCursor {
+    sequence: u64,
+    epoch: u64,
+    total: u32,
+    start: u32,
+    done: bool,
+}
+
+impl InventoryCursor {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Called only after a successful CONTROL_SYNC exchange.
+    pub fn report(&mut self, sequence: u64, total: u32) {
+        if sequence == 0 || total > INVENTORY_MAX_BLOCKS {
+            self.reset();
+            return;
+        }
+
+        if sequence < self.sequence {
+            return;
+        }
+
+        if self.epoch == 0 || total != self.total {
+            self.epoch = sequence;
+            self.total = total;
+            self.start = 0;
+            self.done = false;
+        }
+
+        self.sequence = sequence;
+    }
+
+    pub fn pending(&self) -> Option<(u64, u64, u32, u32)> {
+        if self.epoch == 0 || self.done {
+            return None;
+        }
+
+        Some((self.sequence, self.epoch, self.total, self.start))
+    }
+
+    pub fn acknowledge(&mut self, rows: u32, next: u32) -> bool {
+        if self.pending().is_none()
+            || rows > INVENTORY_ROWS as u32
+            || (rows == 0 && self.total != 0)
+            || self.start.checked_add(rows) != Some(next)
+            || next > self.total
+        {
+            return false;
+        }
+
+        self.start = next;
+        self.done = next == self.total;
+
+        true
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn inventory_wire_roundtrip_and_bounds() {
+        let rows = [7u8; INVENTORY_RECORD * 2];
+
+        let page = InventoryPage {
+            archive: [4; 16],
+            session: 11,
+            sequence: 3,
+            epoch: 1,
+            total: 4,
+            start: 2,
+            records: &rows,
+        };
+
+        let mut b = [0; MAX_BODY];
+
+        let n = page.encode(&mut b).unwrap();
+
+        assert_eq!(decode_inventory(&b[..n]), Some(page));
+        assert_eq!(page.end(), 4);
+        assert!(decode_inventory(&b[..n - 1]).is_none());
+
+        let mut invalid = page;
+        invalid.total = 3;
+
+        assert!(invalid.encode(&mut b).is_none());
+
+        invalid = page;
+        invalid.epoch = 4;
+
+        assert!(invalid.encode(&mut b).is_none());
+    }
+
+    #[test]
+    fn inventory_cursor_requires_exact_ack_and_restarts_on_change() {
+        let mut cursor = InventoryCursor::default();
+
+        cursor.report(3, 5);
+
+        assert_eq!(cursor.pending(), Some((3, 3, 5, 0)));
+        assert!(!cursor.acknowledge(2, 3));
+        assert!(cursor.acknowledge(2, 2));
+
+        cursor.report(4, 5);
+
+        assert_eq!(cursor.pending(), Some((4, 3, 5, 2)));
+        assert!(cursor.acknowledge(3, 5));
+        assert!(cursor.pending().is_none());
+
+        cursor.report(5, 6);
+
+        assert_eq!(cursor.pending(), Some((5, 5, 6, 0)));
+
+        cursor.reset();
+        assert!(cursor.pending().is_none());
+    }
+
+    #[test]
+    fn inventory_empty_map_requires_ack() {
+        let mut cursor = InventoryCursor::default();
+
+        cursor.report(1, 0);
+
+        assert_eq!(cursor.pending(), Some((1, 1, 0, 0)));
+        assert!(cursor.acknowledge(0, 0));
+        assert!(cursor.pending().is_none());
+
+        cursor.report(2, UNKNOWN_U32);
+        assert!(cursor.pending().is_none());
+    }
+}

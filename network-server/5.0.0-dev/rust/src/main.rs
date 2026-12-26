@@ -29,6 +29,9 @@ struct ControlService {
     worker: TelemetryWorker,
     telemetry: std::sync::Arc<std::sync::Mutex<LiveTelemetry>>,
     persistent_status: Arc<std::sync::Mutex<serde_json::Value>>,
+    inventory: Option<Arc<std::sync::Mutex<
+        monkey_network_server::persistent_learning::InventoryStore
+    >>>,
     sync: std::sync::Arc<std::sync::Mutex<
         monkey_network_server::control_sync::SyncRegistry
     >>,
@@ -82,6 +85,17 @@ impl ControlService {
 
         let mode = config.telemetry_mode;
 
+        let inventory = persistence.as_ref().map(|(path, _)| {
+            Arc::new(std::sync::Mutex::new(
+                monkey_network_server::persistent_learning::InventoryStore::new(
+                    path.clone(),
+                )
+            ))
+        });
+
+        let inventory_data = persistence.as_ref()
+            .map(|(_, data)| Arc::clone(data));
+
         let mut persistence = persistence.map(|(path, data)| {
             (PersistentLearning::new(path), data)
         });
@@ -132,8 +146,18 @@ impl ControlService {
             Ok(())
         })?;
 
-        let dispatcher = ControlDispatcher::new(sender)
+        let mut dispatcher = ControlDispatcher::new(sender)
             .with_ssd_planner(Arc::clone(&telemetry));
+
+        if let (Some(store), Some(data)) =
+            (inventory.as_ref(), inventory_data)
+        {
+            dispatcher = dispatcher.with_ssd_inventory(
+                Arc::clone(store),
+                move || data.data().snapshot(),
+            );
+        }
+
         let sync = dispatcher.sync_registry();
 
         let runtime =
@@ -144,6 +168,7 @@ impl ControlService {
             worker,
             telemetry,
             persistent_status,
+            inventory,
             sync,
         }))
     }
@@ -294,6 +319,10 @@ fn run() -> io::Result<()> {
             .as_ref()
             .map(|service| Arc::clone(&service.persistent_status));
 
+        let inventory = control.as_ref()
+            .and_then(|service| service.inventory.as_ref())
+            .map(Arc::clone);
+
         let library = Arc::new(
             monkey_network_server::management_library::LibraryManagement::new(Arc::clone(
                 &dispatcher,
@@ -370,6 +399,14 @@ fn run() -> io::Result<()> {
                             serde_json::json!({"available": false})
                         });
                 }
+
+                state["ssd_inventory"] = inventory.as_ref()
+                    .and_then(|store| {
+                        store.try_lock().ok().map(|store| store.summary())
+                    })
+                    .unwrap_or_else(|| {
+                        serde_json::json!({"available": false})
+                    });
 
                 state["control_sync"] = sync.as_ref()
                     .and_then(|registry| {

@@ -8,9 +8,21 @@ pub enum ControlOperation {
     Telemetry,
     SsdPlan,
     Sync,
+    Inventory,
 }
 
 pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u32> {
+    if request.op == crate::protocol::OP_SSD_INVENTORY {
+        return if request.offset == 0
+            && request.length == 0
+            && crate::control_wire::decode_inventory(&request.payload).is_some()
+        {
+            Ok(Some(ControlOperation::Inventory))
+        } else {
+            Err(crate::protocol::STATUS_INVALID)
+        };
+    }
+
     if request.op == crate::protocol::OP_CONTROL_SYNC {
         return if request.offset == 0
             && request.length == 0
@@ -100,6 +112,13 @@ pub struct ControlDispatcher {
     telemetry: TelemetrySender,
     sync: std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>>,
     planner: Option<std::sync::Arc<std::sync::Mutex<crate::live_telemetry::LiveTelemetry>>>,
+    inventory: Option<(
+        std::sync::Arc<std::sync::Mutex<crate::persistent_learning::InventoryStore>>,
+        std::sync::Arc<
+            dyn Fn() -> std::sync::Arc<crate::catalogue::Catalogue>
+                + Send + Sync
+        >,
+    )>,
 }
 
 impl ControlDispatcher {
@@ -108,6 +127,7 @@ impl ControlDispatcher {
             telemetry,
             sync: Default::default(),
             planner: None,
+            inventory: None,
         }
     }
 
@@ -118,6 +138,22 @@ impl ControlDispatcher {
         >,
     ) -> Self {
         self.planner = Some(planner);
+        self
+    }
+
+    pub fn with_ssd_inventory(
+        mut self,
+        store: std::sync::Arc<
+            std::sync::Mutex<crate::persistent_learning::InventoryStore>
+        >,
+        snapshot: impl Fn() -> std::sync::Arc<crate::catalogue::Catalogue>
+            + Send + Sync + 'static,
+    ) -> Self {
+        self.inventory = Some((
+            store,
+            std::sync::Arc::new(snapshot),
+        ));
+
         self
     }
 
@@ -192,6 +228,53 @@ impl ControlDispatcher {
                 ) {
                     Some(body) => Reply::ok(0, body),
                     None => Reply::error(STATUS_INVALID),
+                }
+            }
+
+            Ok(Some(ControlOperation::Inventory)) => {
+                let Some(page) =
+                    crate::control_wire::decode_inventory(&request.payload)
+                else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let Some((store, snapshot)) = self.inventory.as_ref() else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let now = std::time::Instant::now();
+
+                let key = {
+                    let Ok(registry) = self.sync.try_lock() else {
+                        return Reply::error(STATUS_OVERFLOW);
+                    };
+
+                    registry.inventory_session(peer, &page, now)
+                };
+
+                let Some(key) = key else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                // No registry or live planner lock during filesystem I/O.
+                let Ok(mut store) = store.try_lock() else {
+                    return Reply::error(STATUS_OVERFLOW);
+                };
+
+                let catalogue = snapshot();
+
+                match store.accept(&catalogue, &key, &page, now) {
+                    Ok(next) => Reply::ok(0, next.to_be_bytes().to_vec()),
+
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                        Reply::error(STATUS_INVALID)
+                    }
+
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        Reply::error(STATUS_OVERFLOW)
+                    }
+
+                    Err(_) => Reply::error(STATUS_IO),
                 }
             }
 

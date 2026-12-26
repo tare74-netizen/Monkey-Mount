@@ -9,7 +9,7 @@ const TABLE: usize = 1 << 17;
 const SLOT_BITS: u32 = 20;
 pub(crate) const HEADER: usize = 24; // "BSSD0001" + archive id
 pub(crate) const RECORD: usize = 16;
-pub(crate) const INVENTORY_PAGE_ROWS: usize = 64;
+pub(crate) const INVENTORY_PAGE_ROWS: usize = 240;
 
 /// Structurally recovered append-only prefix.
 /// This does not claim that cached payload CRCs were re-measured.

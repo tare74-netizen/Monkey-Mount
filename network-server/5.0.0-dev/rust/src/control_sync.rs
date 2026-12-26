@@ -199,6 +199,43 @@ impl SyncRegistry {
         Some(key.session.clone())
     }
 
+    /// Authorize an inventory page against the latest unambiguous
+    /// active CONTROL report. The root comes from that report, not OP12.
+    pub fn inventory_session(
+        &self,
+        peer: IpAddr,
+        page: &InventoryPage<'_>,
+        now: Instant,
+    ) -> Option<SyncKey> {
+        let mut matching = self.sessions.iter()
+            .filter(|(key, state)| {
+                key.peer == peer
+                    && key.session.archive == page.archive
+                    && key.session.session == page.session
+                    && now.saturating_duration_since(state.touched)
+                        < ACTIVE_TIMEOUT
+            });
+
+        let (key, state) = matching.next()?;
+
+        if matching.next().is_some() {
+            return None;
+        }
+
+        let report = decode_request(&state.payload)?;
+
+        if report.sequence != page.sequence
+            || report.used_blocks != page.total
+            || self.plan_session(
+                peer, &page.archive, report.root, now
+            )? != key.session
+        {
+            return None;
+        }
+
+        Some(key.clone())
+    }
+
     /// Management snapshot only. Stale and unknown data stay explicit.
     pub fn snapshot(&self, now: Instant) -> serde_json::Value {
         let retained = self.sessions.values()
