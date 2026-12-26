@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const PAGE_ROWS: usize = 64;
 pub const PLAN_TTL: Duration = Duration::from_secs(30);
+pub const BUILD_LEASE: Duration = Duration::from_secs(10);
 const REFRESH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,12 +64,86 @@ struct FrozenPlan {
     rows: Vec<RankedBlock>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildTicket {
+    pub id: u64,
+    pub total_rows: u32,
+    pub base_used_blocks: u32,
+    pub target_mib: u32,
+}
+
+struct BuildLease {
+    ticket: BuildTicket,
+    rows: Vec<RankedBlock>,
+    expires: Instant,
+    last_sequence: u64,
+    done: u32,
+}
+
+impl BuildLease {
+    fn usable(&self, state: ConsoleState, now: Instant) -> bool {
+        if now >= self.expires
+            || state.target_mib != Some(self.ticket.target_mib)
+            || !matches!(state.usb_state, 2 | 3 | 4)
+            || !matches!(state.learning_mode, 1 | 2)
+        {
+            return false;
+        }
+
+        let Some(used) = state.used_blocks else {
+            return false;
+        };
+
+        let Some(added) = used.checked_sub(self.ticket.base_used_blocks)
+        else {
+            return false;
+        };
+
+        if added > self.ticket.total_rows {
+            return false;
+        }
+
+        let remaining = self.ticket.total_rows - added;
+
+        // Remaining writes must fit both the current allocation
+        // and measured free disk space.
+        state.copy_room_blocks().is_some_and(|room| room >= remaining)
+    }
+}
+
+fn encode_page(rows: &[RankedBlock], start: u32) -> Option<Vec<u8>> {
+    let start = start as usize;
+
+    if start > rows.len() {
+        return None;
+    }
+
+    let mut out = Vec::new();
+
+    for row in rows.iter().skip(start).take(PAGE_ROWS) {
+        let name = &row.block.volume;
+
+        if name.is_empty() || name.len() > 32 {
+            return None;
+        }
+
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        out.extend_from_slice(&row.block.block.to_be_bytes());
+    }
+
+    Some(out)
+}
+
 struct Console {
     sequence: u64,
     touched: Instant,
     state: ConsoleState,
     decision: Option<(Instant, CapacityDecision)>,
     plan: Option<FrozenPlan>,
+    build: Option<BuildLease>,
+    reported_done: Option<u32>,
+    reported_total: Option<u32>,
 }
 
 #[derive(Default)]
@@ -76,6 +151,7 @@ pub struct SsdPlanService {
     planner: SsdPlanner,
     consoles: BTreeMap<SessionKey, Console>,
     latest: Option<SessionKey>,
+    last_build_id: u64,
 }
 
 impl SsdPlanService {
@@ -105,11 +181,20 @@ impl SsdPlanService {
             && self.consoles.len() >= MAX_TRACKED_SESSIONS
         {
             let victim = self.consoles.iter()
+                .filter(|(_, c)| {
+                    now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+                        || c.build.as_ref().map_or(true, |b| {
+                            !b.usable(c.state, now)
+                        })
+                })
                 .min_by_key(|(_, c)| c.touched)
                 .map(|(k, _)| k.clone());
 
             if let Some(victim) = victim {
                 self.consoles.remove(&victim);
+            } else {
+                // Never evict a live reserved build for another session.
+                return;
             }
         }
 
@@ -122,6 +207,9 @@ impl SsdPlanService {
                 state,
                 decision: None,
                 plan: None,
+                build: None,
+                reported_done: None,
+                reported_total: None,
             });
 
         if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
@@ -130,6 +218,14 @@ impl SsdPlanService {
             || c.state.usb_state != state.usb_state
         {
             c.plan = None;
+        }
+
+        // A live build is independent of preview invalidation.
+        // USB parking and normal map growth are expected.
+        if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || c.build.as_ref().is_some_and(|b| !b.usable(state, now))
+        {
+            c.build = None;
         }
 
         let changed = c.state.used_blocks != state.used_blocks
@@ -143,6 +239,14 @@ impl SsdPlanService {
         c.sequence = r.sequence;
         c.touched = now;
         c.state = state;
+
+        c.reported_done =
+            (r.build_done != crate::control_wire::UNKNOWN_U32)
+                .then_some(r.build_done);
+
+        c.reported_total =
+            (r.build_total != crate::control_wire::UNKNOWN_U32)
+                .then_some(r.build_total);
 
         let pressure = self.planner.current_pressure(&key, now);
 
@@ -209,6 +313,17 @@ impl SsdPlanService {
             "used_blocks": c.state.used_blocks,
             "free_bytes": c.state.free_bytes,
             "decision": decision,
+            "frozen_build": c.build.as_ref()
+                .filter(|b| b.usable(c.state, now))
+                .map(|b| serde_json::json!({
+                    "id": b.ticket.id.to_string(),
+                    "total_rows": b.ticket.total_rows,
+                    "processed_rows": b.done,
+                    "target_mib": b.ticket.target_mib,
+                    "lease_ms": b.expires
+                        .saturating_duration_since(now)
+                        .as_millis() as u64
+                })),
             "reason": if !evidence {
                 "waiting_for_telemetry"
             } else if decision.is_none() {
@@ -219,6 +334,8 @@ impl SsdPlanService {
         })
     }
 
+    /// Legacy read-only preview.
+    /// Pressure gates new plans, not pages of an already frozen preview.
     pub fn page(
         &mut self,
         key: &SessionKey,
@@ -230,65 +347,233 @@ impl SsdPlanService {
 
         if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
             || c.state.used_blocks != Some(map_blocks)
+            || c.build.as_ref().is_some_and(|b| b.usable(c.state, now))
         {
             return None;
         }
 
+        let ready = c.state.usb_state == 2
+            && matches!(c.state.learning_mode, 1 | 2);
+
         let room = c.state.copy_room_blocks();
 
-        let eligible =
-            self.planner.current_pressure(key, now) == Some(true)
-                && c.state.usb_state == 2
-                && matches!(c.state.learning_mode, 1 | 2)
-                && room.is_some_and(|n| n != 0);
-
-        if !eligible {
-            c.plan = None;
-            return (start == 0).then(Vec::new);
-        }
-
-        let room = room?;
-
-        let reusable = c.plan.as_ref().is_some_and(|p| {
-            now.saturating_duration_since(p.created) < PLAN_TTL
-                && p.map_blocks == map_blocks
-                && p.target_mib == c.state.target_mib
-                && p.rows.len() <= room as usize
+        let reusable = ready && room.is_some_and(|room| {
+            c.plan.as_ref().is_some_and(|p| {
+                now.saturating_duration_since(p.created) < PLAN_TTL
+                    && p.map_blocks == map_blocks
+                    && p.target_mib == c.state.target_mib
+                    && !p.rows.is_empty()
+                    && p.rows.len() <= room as usize
+            })
         });
 
-        if start == 0 && !reusable {
+        if !reusable {
+            c.plan = None;
+
+            if start != 0 {
+                return None;
+            }
+
+            if !ready
+                || self.planner.current_pressure(key, now) != Some(true)
+                || !room.is_some_and(|n| n != 0)
+            {
+                return Some(Vec::new());
+            }
+
+            let rows = self.planner.copy_plan(key, c.state, now);
+
+            if rows.is_empty() {
+                return Some(Vec::new());
+            }
+
             c.plan = Some(FrozenPlan {
                 created: now,
                 map_blocks,
                 target_mib: c.state.target_mib,
-                rows: self.planner.copy_plan(key, c.state, now),
+                rows,
             });
-        } else if !reusable {
+        }
+
+        encode_page(&c.plan.as_ref()?.rows, start)
+    }
+
+    /// Internal reservation API. No CONTROL command is issued here.
+    pub fn begin_build(
+        &mut self,
+        key: &SessionKey,
+        now: Instant,
+    ) -> Option<BuildTicket> {
+        let c = self.consoles.get_mut(key)?;
+
+        if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || c.state.usb_state != 2
+            || !matches!(c.state.learning_mode, 1 | 2)
+            || self.planner.current_pressure(key, now) != Some(true)
+            || c.build.as_ref().is_some_and(|b| b.usable(c.state, now))
+        {
             return None;
         }
 
-        let plan = c.plan.as_ref()?;
-        let start = start as usize;
+        let used = c.state.used_blocks?;
+        let target = c.state.target_mib?;
+        let room = c.state.copy_room_blocks()?;
 
-        if start > plan.rows.len() {
+        if room == 0 {
             return None;
         }
 
-        let mut out = Vec::new();
+        let reusable = c.plan.as_ref().is_some_and(|p| {
+            now.saturating_duration_since(p.created) < PLAN_TTL
+                && p.map_blocks == used
+                && p.target_mib == Some(target)
+                && !p.rows.is_empty()
+                && p.rows.len() <= room as usize
+        });
 
-        for row in plan.rows.iter().skip(start).take(PAGE_ROWS) {
-            let name = &row.block.volume;
+        let rows = if reusable {
+            c.plan.take()?.rows
+        } else {
+            self.planner.copy_plan(key, c.state, now)
+        };
 
-            if name.is_empty() || name.len() > 32 {
-                return None;
-            }
-
-            out.push(name.len() as u8);
-            out.extend_from_slice(name);
-            out.extend_from_slice(&row.block.block.to_be_bytes());
+        if rows.is_empty() || rows.len() > room as usize {
+            return None;
         }
 
-        Some(out)
+        let id = self.last_build_id.checked_add(1)?;
+
+        let ticket = BuildTicket {
+            id,
+            total_rows: u32::try_from(rows.len()).ok()?,
+            base_used_blocks: used,
+            target_mib: target,
+        };
+
+        let expires = now.checked_add(BUILD_LEASE)?;
+
+        c.plan = None;
+
+        c.build = Some(BuildLease {
+            ticket,
+            rows,
+            expires,
+            last_sequence: c.sequence,
+            done: 0,
+        });
+
+        self.last_build_id = id;
+
+        Some(ticket)
+    }
+
+    /// Immutable execution pages, independent of later pressure changes.
+    pub fn build_page(
+        &self,
+        key: &SessionKey,
+        id: u64,
+        start: u32,
+        now: Instant,
+    ) -> Option<Vec<u8>> {
+        let c = self.consoles.get(key)?;
+        let b = c.build.as_ref()?;
+
+        if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || b.ticket.id != id
+            || !b.usable(c.state, now)
+        {
+            return None;
+        }
+
+        encode_page(&b.rows, start)
+    }
+
+    /// Renew only against a fresh validated console sequence.
+    pub fn renew_build(
+        &mut self,
+        key: &SessionKey,
+        id: u64,
+        sequence: u64,
+        now: Instant,
+    ) -> bool {
+        let Some(c) = self.consoles.get_mut(key) else {
+            return false;
+        };
+
+        let Some(b) = c.build.as_mut() else {
+            return false;
+        };
+
+        let (Some(done), Some(total), Some(used)) = (
+            c.reported_done, c.reported_total, c.state.used_blocks
+        ) else {
+            return false;
+        };
+
+        let Some(added) = used.checked_sub(b.ticket.base_used_blocks)
+        else {
+            return false;
+        };
+
+        if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || b.ticket.id != id
+            || sequence != c.sequence
+            || sequence <= b.last_sequence
+            || total != b.ticket.total_rows
+            || done < b.done
+            || done > total
+            || added > done
+            || !b.usable(c.state, now)
+        {
+            return false;
+        }
+
+        let Some(expires) = now.checked_add(BUILD_LEASE) else {
+            return false;
+        };
+
+        b.last_sequence = sequence;
+        b.done = done;
+        b.expires = expires;
+
+        true
+    }
+
+    pub fn finish_build(
+        &mut self,
+        key: &SessionKey,
+        id: u64,
+        now: Instant,
+    ) -> bool {
+        let Some(c) = self.consoles.get_mut(key) else {
+            return false;
+        };
+
+        let complete = c.build.as_ref().is_some_and(|b| {
+            b.ticket.id == id
+                && b.done == b.ticket.total_rows
+                && b.usable(c.state, now)
+                && now.saturating_duration_since(c.touched) < ACTIVE_TIMEOUT
+        });
+
+        if complete {
+            c.build = None;
+        }
+
+        complete
+    }
+
+    pub fn cancel_build(&mut self, key: &SessionKey, id: u64) -> bool {
+        let Some(c) = self.consoles.get_mut(key) else {
+            return false;
+        };
+
+        if c.build.as_ref().is_some_and(|b| b.ticket.id == id) {
+            c.build = None;
+            return true;
+        }
+
+        false
     }
 }
 
@@ -390,6 +675,168 @@ mod tests {
         assert!(s.page(
             &key(), 0, 0, t + Duration::from_secs(6)
         ).is_none());
+    }
+
+    #[test]
+    fn frozen_preview_survives_pressure_loss() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let t = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), t);
+        s.sync(&status(), t);
+
+        let first = s.page(&key(), 0, 0, t).unwrap();
+        let second = s.page(&key(), 64, 0, t).unwrap();
+
+        let mut r = status();
+
+        for i in 2..=7 {
+            let at = now + Duration::from_secs(i);
+
+            s.observe(TelemetryMode::Learn, &batch(i + 1, 20_000), at);
+            r.sequence = i;
+            s.sync(&r, at);
+        }
+
+        let at = now + Duration::from_secs(7);
+
+        assert_eq!(s.planner.current_pressure(&key(), at), Some(false));
+
+        assert_eq!(s.page(&key(), 0, 0, at).unwrap(), first);
+        assert_eq!(s.page(&key(), 64, 0, at).unwrap(), second);
+
+        // A new execution reservation still requires fresh pressure.
+        assert!(s.begin_build(&key(), at).is_none());
+    }
+
+    #[test]
+    fn build_lease_survives_usb_parking_and_map_growth() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let t = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), t);
+        s.sync(&status(), t);
+
+        let preview = s.page(&key(), 0, 0, t).unwrap();
+        let ticket = s.begin_build(&key(), t).unwrap();
+
+        assert_eq!(ticket.total_rows, 70);
+        assert_ne!(ticket.id, 0);
+        assert!(s.begin_build(&key(), t).is_none());
+
+        assert_eq!(
+            s.build_page(&key(), ticket.id, 0, t).unwrap(),
+            preview
+        );
+
+        let second = s.build_page(&key(), ticket.id, 64, t).unwrap();
+
+        let mut r = status();
+
+        r.usb_state = 4;
+        r.used_blocks = 2;
+        r.build_done = 2;
+        r.build_total = ticket.total_rows;
+        r.free_bytes -= 2 * BLOCK_BYTES;
+
+        for i in 2..=7 {
+            let at = now + Duration::from_secs(i);
+
+            s.observe(TelemetryMode::Learn, &batch(i + 1, 20_000), at);
+
+            r.sequence = i;
+            s.sync(&r, at);
+
+            assert!(s.renew_build(&key(), ticket.id, i, at));
+        }
+
+        let at = now + Duration::from_secs(7);
+
+        assert_eq!(s.planner.current_pressure(&key(), at), Some(false));
+
+        assert_eq!(
+            s.build_page(&key(), ticket.id, 64, at).unwrap(),
+            second
+        );
+
+        assert!(!s.renew_build(&key(), ticket.id, 7, at));
+        assert!(s.build_page(&key(), ticket.id + 1, 0, at).is_none());
+        assert!(!s.finish_build(&key(), ticket.id, at));
+
+        r.sequence = 8;
+        r.usb_state = 2;
+        r.used_blocks = 70;
+        r.build_done = 70;
+        r.free_bytes = status().free_bytes - 70 * BLOCK_BYTES;
+
+        let at = now + Duration::from_secs(8);
+
+        s.sync(&r, at);
+
+        assert!(s.renew_build(&key(), ticket.id, 8, at));
+        assert!(s.finish_build(&key(), ticket.id, at));
+        assert!(s.build_page(&key(), ticket.id, 0, at).is_none());
+    }
+
+    #[test]
+    fn build_lease_expires_without_renewal() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let t = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), t);
+        s.sync(&status(), t);
+
+        let ticket = s.begin_build(&key(), t).unwrap();
+        let mut r = status();
+
+        for (sequence, seconds) in [(2, 4), (3, 8), (4, 12)] {
+            r.sequence = sequence;
+            s.sync(&r, now + Duration::from_secs(seconds));
+        }
+
+        let at = now + Duration::from_secs(12);
+
+        assert!(s.build_page(&key(), ticket.id, 0, at).is_none());
+        assert!(!s.renew_build(&key(), ticket.id, 4, at));
+    }
+
+    #[test]
+    fn build_lease_cancels_when_disk_space_becomes_unknown() {
+        let now = Instant::now();
+        let mut s = SsdPlanService::default();
+
+        s.observe(TelemetryMode::Learn, &batch(1, 0), now);
+
+        let t = now + Duration::from_secs(1);
+
+        s.observe(TelemetryMode::Learn, &batch(2, 20_000), t);
+        s.sync(&status(), t);
+
+        let ticket = s.begin_build(&key(), t).unwrap();
+
+        let mut r = status();
+
+        r.sequence = 2;
+        r.free_bytes = UNKNOWN_U64;
+
+        let at = now + Duration::from_secs(2);
+
+        s.sync(&r, at);
+
+        assert!(s.build_page(&key(), ticket.id, 0, at).is_none());
+        assert!(!s.renew_build(&key(), ticket.id, 2, at));
     }
 
     #[test]
