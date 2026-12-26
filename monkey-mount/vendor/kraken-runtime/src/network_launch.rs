@@ -283,19 +283,34 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     for _ in 0..20 {if register::home_db_presence(tid).is_ok_and(|(_,v)|v){visible=true;break}std::thread::sleep(std::time::Duration::from_millis(250));}
     if !visible{return Err(error("installer returned but Home row is not yet visible; retry Install to Home"))}
     owner["status"]=json!("installed");network::atomic_json(&record(tid),&owner)?;
-    state.titles.lock().unwrap().insert(tid.to_owned());state.wake();
+    state.titles.lock().unwrap().insert(tid.to_owned());
+
+    let ssd_queued = crate::dual_free::get()
+        .is_ok_and(|settings| settings["ssd"] == 1)
+        && crate::ssd_idle::enqueue(tid, "installed");
+
+    state.wake();
+
     // Cleanup is optional maintenance, never a reason to report a successful install as failed.
     // Require a verified live nullfs for automatic cleanup, not only a visible Home row.
     let cleanup=if request["preserve_old_cache"]==true {json!({"ok":true,"skipped":["source switch retains previous cache generations"]})}else if register::network_mount_health(tid,&app0)=="mounted" {
         network::progress_phase("clear_old_cache",tid,0,0);
         match crate::network_cleanup::clean(Path::new(ROOT),Some((&app0,tid)),||state.mutation_hold(),crate::web::mount_table){Ok(v)=>v,Err(e)=>json!({"ok":false,"skipped":[e.to_string()]})}
     }else{json!({"ok":false,"skipped":["new mount not verified; old caches retained"]})};
-    Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":"Network game mounted and registered. Start its own title from PS5 Home.","runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup}))
+    Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":"Network game mounted and registered. Start its own title from PS5 Home.","runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup,"ssd_preparation_queued":ssd_queued}))
 }
 pub(crate) fn reconcile_deleted(state:&State){for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
 pub(crate) fn restore(state:&State){
     if state.mutation_hold(){return}
-    for tid in active_ids(){if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};
+    let ids = active_ids();
+
+    crate::ssd_idle::registered(
+        &ids,
+        crate::dual_free::get()
+            .is_ok_and(|settings| settings["ssd"] == 1),
+    );
+
+    for tid in ids{if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};
         if crate::web::physical_install_guard_tid(&tid).is_err(){state.titles.lock().unwrap().remove(&tid);continue}
         // Never recreate a title the user removed directly from Home.
         if !register::is_registered(&tid)||!register::home_db_presence(&tid).is_ok_and(|(_,visible)|visible){state.titles.lock().unwrap().remove(&tid);continue}
@@ -334,4 +349,334 @@ pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
     fs::File::open(p)?.read_exact(&mut buf)?;
     let value=std::str::from_utf8(&buf).unwrap_or("").trim();
     Ok(json!({"sample":value,"active":active}))
+}
+
+/// Enqueue only. The existing maintenance worker owns physical writes.
+pub(crate) fn queue_preparation(
+    state: &State,
+    body: &[u8],
+) -> io::Result<Value> {
+    let req: Value = serde_json::from_slice(body)
+        .map_err(io::Error::other)?;
+
+    let tid = network::string(&req, "title_id")?;
+
+    if active_path(tid).is_none() {
+        return Err(error("Verified installed network title required"));
+    }
+
+    if crate::dual_free::get()?["ssd"] != 1 {
+        return Err(error("Enable SSD Assist first"));
+    }
+
+    if !crate::ssd_idle::enqueue(tid, "manual") {
+        return Err(error("SSD preparation queue is full"));
+    }
+
+    state.wake();
+
+    Ok(json!({
+        "ok": true,
+        "queued": true,
+        "title_id": tid,
+    }))
+}
+
+/// Read bounded local generated files without following a symlink.
+fn preparation_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let before = fs::symlink_metadata(path)?;
+
+    if !before.is_file()
+        || before.file_type().is_symlink()
+        || before.nlink() != 1
+        || before.len() > max
+    {
+        return Err(error("Unsafe SSD preparation input"));
+    }
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+
+    let actual = file.metadata()?;
+
+    if !actual.is_file()
+        || actual.dev() != before.dev()
+        || actual.ino() != before.ino()
+        || actual.len() != before.len()
+    {
+        return Err(error("SSD preparation input changed"));
+    }
+
+    let mut bytes = Vec::new();
+
+    file.take(max + 1).read_to_end(&mut bytes)?;
+
+    if bytes.len() as u64 != before.len() {
+        return Err(error("SSD preparation input changed during read"));
+    }
+
+    Ok(bytes)
+}
+
+fn prepare_registered(
+    state: &State,
+    tid: &str,
+    allowed: &dyn Fn() -> bool,
+    published: &dyn Fn(),
+) -> io::Result<Value> {
+    if !allowed() {
+        return Err(error("Engine on hold"));
+    }
+
+    if crate::dual_free::get()?["ssd"] != 1 {
+        return Ok(json!({
+            "state": "disabled",
+            "detail": "SSD Assist is disabled"
+        }));
+    }
+
+    let owner = read_record(tid)?;
+
+    if owner["status"] != "installed" {
+        return Err(error("Network title is not installed"));
+    }
+
+    crate::web::physical_install_guard_tid(tid)?;
+
+    if !register::is_registered(tid)
+        || !register::home_db_presence(tid)
+            .is_ok_and(|(_, visible)| visible)
+    {
+        return Err(error("Network Home ownership not verified"));
+    }
+
+    let app0 = owner_path(tid, &owner)?;
+
+    if register::network_mount_health(tid, &app0) != "mounted" {
+        return Err(error("Network mount is not verified"));
+    }
+
+    let cfg = network::read_json_file(
+        &app0.join("network.json"),
+        16 * 1024 * 1024,
+    )?;
+
+    if cfg["title_id"].as_str() != Some(tid)
+        || cfg["archive"]["verified"] != true
+        || cfg["archive"]["format"] != "zstd"
+        || cfg["host"] != owner["host"]
+        || cfg["port"] != owner["port"]
+        || cfg["remote_root"] != owner["remote_root"]
+    {
+        return Err(error("Registered SSD source identity mismatch"));
+    }
+
+    let version = runtime_version(&cfg["profile"]);
+
+    if owner["ampr"].as_str() != Some(version) {
+        return Err(error("Registered runtime version mismatch"));
+    }
+
+    let installed = overlay_path(tid, &owner)?
+        .join("libSceAmpr.sprx");
+
+    let bundled = runtime_sprx(version);
+
+    let actual = preparation_file(
+        &installed,
+        bundled.len() as u64,
+    )?;
+
+    if !crate::ssd_idle::runtime_ready(bundled, &actual) {
+        return Ok(json!({
+            "state": "deferred",
+            "detail": "Refresh Home mount with the new lock-aware runtime"
+        }));
+    }
+
+    let conf = match preparation_file(
+        &app0.join("banana-dual.conf"),
+        4096,
+    ) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({
+                "state": "disabled",
+                "detail": "SSD is not enabled in the staged runtime"
+            }));
+        }
+        Err(e) => return Err(e),
+    };
+
+    let conf = std::str::from_utf8(&conf)
+        .map_err(io::Error::other)?;
+
+    let Some(bounds) = crate::ssd_idle::staged_bounds(conf)? else {
+        return Ok(json!({
+            "state": "disabled",
+            "detail": "Refresh Home mount after enabling SSD Assist"
+        }));
+    };
+
+    if !allowed() {
+        return Err(error("Engine on hold"));
+    }
+
+    let root = network::string(&cfg, "remote_root")?.as_bytes();
+
+    let endpoint = crate::ssd_idle::staged_endpoint(
+        &preparation_file(&app0.join("banana-network.bin"), 4020)?,
+        root,
+    )?;
+
+    // Revalidate the actual attached USB archive against the staged
+    // index and volume identities. No cached compatibility guess.
+    network::validate_staged_index(&app0)?;
+
+    let candidates = usb_candidates(state, tid);
+
+    if candidates.is_empty() {
+        return Ok(json!({
+            "state": "deferred",
+            "detail": "Compatible USB source not currently available"
+        }));
+    }
+
+    let plan = network::split_plan(
+        &cfg,
+        &app0,
+        &candidates,
+        || !allowed(),
+    )?;
+
+    let archive: [u8; 16] = plan.get(16..32)
+        .ok_or_else(|| error("Missing verified archive identity"))?
+        .try_into()
+        .map_err(|_| error("Invalid verified archive identity"))?;
+
+    let replica = crate::ssd_prepare::VerifiedReplica::from_plan(
+        &plan,
+        archive,
+    )?;
+
+    if !allowed() {
+        return Err(error("Engine on hold"));
+    }
+
+    let report = crate::ssd_control::prepare(
+        endpoint,
+        root,
+        &app0,
+        &replica,
+        bounds,
+        allowed,
+        published,
+    )?;
+
+    let ready = report.copied == report.missing_before;
+
+    Ok(json!({
+        "state": if ready { "ready" } else { "partial" },
+        "desired_blocks": report.desired,
+        "missing_before": report.missing_before,
+        "remaining_missing": report.missing_before
+            .saturating_sub(report.copied),
+        "used_blocks": report.used_blocks,
+        "room_blocks": report.room_blocks,
+        "inventory_synced": report.inventory_synced,
+        "detail": if ready {
+            "All requested missing blocks prepared"
+        } else {
+            "Only the currently permitted blocks were prepared"
+        }
+    }))
+}
+
+/// Called only while the Manager's existing work lock is held.
+///
+/// A time slice avoids monopolizing maintenance for a very large cache.
+/// Requeue a productive partial slice; do not loop forever on zero
+/// progress. Game activity always takes precedence.
+pub(crate) fn prepare_idle_one(state: &State) {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+
+    if state.mutation_hold() {
+        return;
+    }
+
+    let Some(job) = crate::ssd_idle::take() else {
+        return;
+    };
+
+    let started = Instant::now();
+    let budget = Duration::from_secs(120);
+    let generation = crate::dual_free::generation();
+    let copied = Cell::new(0u32);
+
+    let allowed = || {
+        !state.mutation_hold()
+            && crate::dual_free::generation() == generation
+            && started.elapsed() < budget
+    };
+
+    let published = || {
+        let n = copied.get().saturating_add(1);
+
+        copied.set(n);
+
+        crate::ssd_idle::progress(&job.title, n);
+    };
+
+    let result = prepare_registered(
+        state,
+        &job.title,
+        &allowed,
+        &published,
+    );
+
+    let mut retry = false;
+
+    let status = match result {
+        Ok(value) => value,
+
+        Err(e) => {
+            let unchanged =
+                crate::dual_free::generation() == generation;
+
+            let game_hold = state.mutation_hold();
+            let budget_used = started.elapsed() >= budget;
+
+            retry = unchanged
+                && (game_hold || (budget_used && copied.get() > 0));
+
+            json!({
+                "state": if !unchanged {
+                    "cancelled"
+                } else if retry {
+                    "paused"
+                } else {
+                    "failed"
+                },
+                "detail": e.to_string(),
+                "inventory_synced": false
+            })
+        }
+    };
+
+    log!(
+        "{} offline SSD: {} published block(s), {}",
+        job.title,
+        copied.get(),
+        status["state"].as_str().unwrap_or("unknown")
+    );
+
+    crate::ssd_idle::complete(&job, status, retry);
 }

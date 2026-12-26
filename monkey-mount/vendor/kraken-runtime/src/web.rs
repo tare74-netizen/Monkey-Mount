@@ -401,6 +401,8 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
             if toast{sys::notify("Banana Network - preparing operation");}
             let network_result: Option<std::io::Result<serde_json::Value>> = match (method,p) {
                 ("GET","/api/banana-network/progress") => Some(Ok(crate::network::progress_snapshot())),
+                ("GET","/api/banana-network/ssd-preparation") => Some(Ok(crate::ssd_idle::snapshot())),
+                ("POST","/api/banana-network/ssd-preparation") => Some(crate::network_launch::queue_preparation(state,body)),
                 ("POST","/api/banana-network/read-modes") => Some(crate::network_launch::read_modes(state,body)),
                 ("POST","/api/banana-network/install") => Some(crate::network_launch::install(state,body)),
                 ("GET","/api/banana-network/installed") => Some(Ok(serde_json::json!({"games":crate::network_launch::list().into_iter().map(|mut g|{if let Some(tid)=g["title_id"].as_str().map(str::to_owned){g["ownership"]=crate::network_launch::describe(state,&tid,None,None);}g}).collect::<Vec<_>>()}))),

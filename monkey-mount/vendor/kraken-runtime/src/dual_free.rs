@@ -4,6 +4,13 @@ use serde_json::{json, Map, Value};
 use std::{fs, io, path::Path};
 
 const PATH: &str = "/data/MonkeyNetwork/dual-free.conf";
+
+static GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
 const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
 /// key, default, lowest, highest
 const KEYS: [(&str, u64, u64, u64); 17] = [
@@ -164,6 +171,11 @@ pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
     let tmp = format!("{PATH}.tmp");
     fs::write(&tmp, &text)?;
     fs::rename(&tmp, PATH)?;
+
+    // Cancel ongoing idle preparation if the user saves new
+    // storage settings. Never alter its negotiated bounds in place.
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+
     get()
 }
 

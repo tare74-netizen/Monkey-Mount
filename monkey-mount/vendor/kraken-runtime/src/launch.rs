@@ -793,6 +793,12 @@ impl Watcher {
                 self.native_only = !processes.is_empty() && self.native_pids.len() == processes.len();
                 let native_pids = &self.native_pids;
                 self.native_watches.retain(|pid| native_pids.contains(pid));
+                // Only a successful process inventory can report
+                // a closed title. Queue metadata only; no I/O here.
+                for tid in self.observed.difference(&titles) {
+                    crate::ssd_idle::closed(tid);
+                }
+
                 self.observed = titles;
                 self.starting.retain(|name, _| !sandbox_tid(name).is_some_and(|tid| native_titles.contains(tid)));
                 self.publish(); // publish the snapshot BEFORE permitting the first scan

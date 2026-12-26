@@ -233,6 +233,7 @@ trait Storage {
 struct Physical<'a> {
     cache: Cache,
     source: &'a VerifiedReplica,
+    published: &'a dyn Fn(),
 }
 
 impl Storage for Physical<'_> {
@@ -269,6 +270,9 @@ impl Storage for Physical<'_> {
             target_mib,
             allowed,
         )?;
+
+        // Only a verified, synced physical record advances progress.
+        (self.published)();
 
         Ok(())
     }
@@ -796,6 +800,7 @@ pub(crate) fn prepare(
     source: &VerifiedReplica,
     bounds: Bounds,
     allowed: &dyn Fn() -> bool,
+    published: &dyn Fn(),
 ) -> io::Result<PreparationReport> {
     check(allowed)?;
 
@@ -810,6 +815,7 @@ pub(crate) fn prepare(
     let mut disk = Physical {
         cache: Cache::open(app0, source, allowed)?,
         source,
+        published,
     };
 
     let mut client = Client {

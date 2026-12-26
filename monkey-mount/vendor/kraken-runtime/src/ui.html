@@ -180,9 +180,9 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <label>SSD Map Update
 <select name="ssd_update" class="native-select">
 <option value="0">Outside game (default)</option>
-<option value="1">During game</option>
+<option value="1">During and outside game</option>
 </select>
-<small>During game also permits live copying in Dual FREE. Outside-game preparation is not yet connected.</small>
+<small>Outside-game preparation runs while the console is idle. During game additionally permits live copying in Dual FREE.</small>
 </label>
 <label>SSD minimum capacity (MiB)
 <input name="ssd_min_mib" type="number"
@@ -200,7 +200,7 @@ min="64" max="16384" step="1" value="1024">
 <label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>Adaptive USB <input name="adaptive" type="checkbox"></label><label>I/O meter <input name="meter" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
 <label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label>
-</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button></div><p id="df-status" class="detail-muted">Saved settings apply to Dual games after Refresh Home mount / Install to Home.</p></form></details>
+</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="df-status" class="detail-muted">Saved settings apply to Dual games after Refresh Home mount / Install to Home.</p></form></details>
 <details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><details class="panel"><summary>Installed network games and cache maintenance</summary><button class="btn secondary" type="button" id="bn-installed-refresh">Refresh installed</button> <button class="btn secondary" type="button" id="bn-repair">Repair mounts</button> <button class="btn secondary" type="button" id="bn-preview-cache">Check old cache size</button> <button class="btn secondary" type="button" id="bn-clear-old-cache">Delete / Clear old cache</button><p>Removes unused network cache generations and overlays only. Keeps the latest staged cache, registered games, source files and saves. Close all games first.</p><div id="bn-installed" class="bn-list">No installed list loaded.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
 <div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
 <section id="view-io" class="view"
@@ -1287,6 +1287,41 @@ ssd_min_mib:Number(f.namedItem('ssd_min_mib').value),
 ssd_max_mib:Number(f.namedItem('ssd_max_mib').value)
 };for(const k of dfFlags)v[k]=f.namedItem(k).checked?1:0;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])v[k]=Number(f.namedItem(k).value);try{dfApply(await bnReq('dual-free',v));$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';}catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}};
 void dfLoad();
+
+let dfPrepBusy=false;
+
+async function dfPrepRefresh(){
+ if(dfPrepBusy)return;
+ dfPrepBusy=true;
+ try{
+  const p=await bnReq('ssd-preparation');
+  const el=$('df-prepare-status');
+  if(!el)return;
+  if(p.active){
+   el.textContent='SSD preparing '+p.active.title_id+
+    ' · '+Number(p.active.copied||0)+' verified blocks'+
+    ' · '+Number(p.pending||0)+' queued';
+  }else if(p.last){
+   el.textContent='SSD '+p.last.title_id+' · '+p.last.state+
+    ' · '+Number(p.last.copied||0)+' verified blocks · '+
+    String(p.last.detail||'')+
+    (p.pending?' · '+p.pending+' queued':'');
+  }else{
+   el.textContent='SSD preparation idle · '+
+    Number(p.pending||0)+' queued';
+  }
+ }catch(e){
+  const el=$('df-prepare-status');
+  if(el)el.textContent='SSD preparation status unavailable.';
+ }finally{
+  dfPrepBusy=false;
+ }
+}
+
+setInterval(()=>{
+ if(ui.view==='drive')void dfPrepRefresh();
+},2000);
+
 function dfActive(line){const a=String(line||'').trim().split(/\s+/);if(a.length!==14||a[0]!=='A1'||a[13]!=='END')return {text:'Running settings: not reported yet (first Dual read, AMPR 0.5.2)',meter:null};const n=a.slice(1,-1).map(Number);return {meter:n[11],text:'Running: FREE '+(n[0]?'ON':'OFF')+' · readers USB '+n[1]+' LAN '+n[2]+' · adaptive '+(n[3]?'ON':'OFF')+' · USB '+n[4]/1048576+'/'+n[5]/1048576+'/'+n[6]/1048576+' MiB · '+n[7]+'/'+n[8]+' ms · fill '+n[9]+'% · gap '+n[10]+' MiB · meter '+(n[11]?'ON':'OFF')};}
 
 let ioRunning=false,ioTimer=null,ioLast=null,ioEpoch=0;
@@ -1414,7 +1449,11 @@ $('io-toggle').onclick=()=>{
  void ioPoll(++ioEpoch);
 };
 
-async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
+async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('Prepare SSD',()=>bnRun(async()=>{
+    bnStatus(await bnReq('ssd-preparation',{title_id:game.title_id}));
+    await dfPrepRefresh();
+})));
+a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
 $('bn-preview-cache').onclick=()=>bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache',preview:true});bnStatus({...v,eligible_mib:(Number(v.eligible_bytes||0)/1048576).toFixed(2)});},true);
 $('bn-clear-old-cache').onclick=()=>{if(!confirm('Delete unused Banana Network cache generations and old runtime overlays? Current and registered caches, original games and saves are kept.'))return;bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache'});bnStatus({...v,freed_mib:(Number(v.freed_bytes||0)/1048576).toFixed(2)});},true);};
 $('bn-installed-refresh').onclick=()=>bnRun(bnInstalled);$('bn-repair').onclick=()=>bnRun(async()=>{bnStatus(await bnReq('repair',{}));await bnInstalled();},true);

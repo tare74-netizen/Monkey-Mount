@@ -24,6 +24,7 @@ mod dual_free;
 mod ssd_prepare;
 mod ssd_control_wire;
 mod ssd_control;
+mod ssd_idle;
 mod network_cleanup;
 mod source_guard;
 mod register;
@@ -1080,6 +1081,11 @@ fn main() {
         }
         crate::network_launch::reconcile_deleted(&state);
         crate::network_launch::restore(&state);
+
+        // Serialized with existing Manager maintenance. The launch
+        // watcher continues independently and can cancel the job.
+        crate::network_launch::prepare_idle_one(&state);
+
         check_space(&state, &s);
         let (mut full, mut staged) = (true, Vec::new());
         // V3.8: automatic runtime is PKG/FPKG only. Folder sources are published above,

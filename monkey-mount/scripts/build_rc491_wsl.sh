@@ -86,6 +86,9 @@ for i in range(5):
     for p in (base/folder/'libSceAmpr.sprx',base/'ampr-emu-ng'/normal):
         blob=p.read_bytes()
         if len(blob)<100000 or blob not in data:raise SystemExit('Missing: '+str(p))
+        if p.parent.name.startswith('banana-ampr-network'):
+            if b'/app0/banana-ssd.lock\\x00' not in blob:
+                raise SystemExit('Missing shared SSD ownership marker: '+str(p))
         print('EMBEDDED',p)
 PY
 cp "$elf" "$out/"
