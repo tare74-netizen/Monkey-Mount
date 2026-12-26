@@ -1064,6 +1064,139 @@ fn write_desired(
     atomic_write(&desired_path(base, &resolved.id), &bytes)
 }
 
+/// Read-only physical shrink proposal. Neither a reservation
+/// nor a command, and never evidence of measured SSD benefit.
+struct ShrinkPreview {
+    state: crate::ssd_planner::ConsoleState,
+    reason: &'static str,
+    requested_blocks: u32,
+    candidate_slots: Vec<u32>,
+}
+
+fn shrink_basis(
+    report: &crate::control_wire::SyncRequest<'_>,
+) -> Option<crate::ssd_planner::ConsoleState> {
+    use crate::control_wire::*;
+
+    if report.active_mode != MODE_PREPARATION
+        || report.usb_state != USB_PREPARATION
+        || report.learning_mode != 0
+        || report.ack_id != 0
+        || report.ack_state != ACK_NONE
+        || report.build_done != 0
+        || report.build_total != 0
+    {
+        return None;
+    }
+
+    Some(crate::ssd_planner::ConsoleState::from_sync(report))
+}
+
+/// Select from a complete, verified physical inventory.
+///
+/// A lower configured target may exclude rows outside the active
+/// desired prefix. Actual filesystem pressure alone may only select
+/// rows outside the entire persistent desired map.
+///
+/// No desired record or learning history is modified.
+fn preview_shrink(
+    desired: &[DesiredBlock],
+    records: &[u8],
+    state: crate::ssd_planner::ConsoleState,
+) -> Option<ShrinkPreview> {
+    use crate::control_wire::INVENTORY_RECORD;
+    use crate::ssd_planner::{
+        CAPACITY_STEP_MIB, FREE_RESERVE_BYTES, MAX_MAP_MIB,
+    };
+
+    // Require known, internally consistent physical limits.
+    state.copy_room_blocks()?;
+
+    let used = state.used_blocks?;
+    let min = state.min_mib?;
+    let target = state.target_mib?;
+    let max = state.max_mib?;
+    let free = state.free_bytes?;
+
+    if desired.is_empty()
+        || desired.len() > DESIRED_MAX
+        || max > MAX_MAP_MIB
+        || min > target
+        || target > max
+        || records.len() != used as usize * INVENTORY_RECORD
+    {
+        return None;
+    }
+
+    let target_slots = target.checked_mul(4)?;
+    let min_slots = min.checked_mul(4)?;
+
+    let (reason, requested, protected_count) =
+        if used > target_slots {
+            (
+                "configured_capacity",
+                used - target_slots,
+                desired.len().min(target_slots as usize),
+            )
+        } else if free < FREE_RESERVE_BYTES {
+            let deficit = FREE_RESERVE_BYTES - free;
+
+            (
+                "filesystem_reserve",
+                u32::try_from(deficit.div_ceil(BLOCK_BYTES)).ok()?,
+                desired.len(),
+            )
+        } else {
+            return None;
+        };
+
+    let requested = requested
+        .min(used.saturating_sub(min_slots))
+        .min(CAPACITY_STEP_MIB.saturating_mul(4));
+
+    if requested == 0 {
+        return None;
+    }
+
+    let protected: BTreeSet<_> = desired.iter()
+        .take(protected_count)
+        .copied()
+        .collect();
+
+    // Prefer later physical slots. A future executor must validate
+    // the exact inventory and obtain a fresh, exclusive reservation.
+    let mut candidate_slots = Vec::new();
+
+    for (slot, row) in records
+        .chunks_exact(INVENTORY_RECORD)
+        .enumerate()
+        .rev()
+    {
+        let volume = u16::from_le_bytes(
+            row[..2].try_into().unwrap()
+        );
+
+        let block = le32(row, 4);
+
+        if protected.contains(&(volume, block)) {
+            continue;
+        }
+
+        candidate_slots.push(u32::try_from(slot).ok()?);
+
+        if candidate_slots.len() == requested as usize {
+            break;
+        }
+    }
+
+    Some(ShrinkPreview {
+        state,
+        reason,
+        requested_blocks: requested,
+        candidate_slots,
+    })
+}
+
 struct DesiredReconciliation {
     desired: usize,
     resident: usize,
@@ -1071,6 +1204,7 @@ struct DesiredReconciliation {
     missing: Vec<DesiredBlock>,
     copyable: Vec<DesiredBlock>,
     capacity: DesiredCapacity,
+    shrink_preview: Option<ShrinkPreview>,
 }
 
 fn reconcile_desired(
@@ -1079,6 +1213,7 @@ fn reconcile_desired(
     observed: &BTreeSet<DesiredBlock>,
     state: crate::ssd_planner::ConsoleState,
     evidence: Option<&DesiredEvidence>,
+    shrink_records: Option<&[u8]>,
 ) -> io::Result<Option<DesiredReconciliation>> {
     let capacity = (
         state.target_mib,
@@ -1165,6 +1300,9 @@ fn reconcile_desired(
         missing,
         copyable,
         capacity,
+        shrink_preview: shrink_records.and_then(|records| {
+            preview_shrink(&desired, records, state)
+        }),
     }))
 }
 
@@ -1182,6 +1320,7 @@ struct InventoryUpload {
     current: bool,
     last_report_sequence: u64,
     capacity: Option<DesiredCapacity>,
+    shrink_basis: Option<crate::ssd_planner::ConsoleState>,
     last_reconcile: Option<Instant>,
     reconciliation: Option<DesiredReconciliation>,
     plan_error: Option<String>,
@@ -1289,6 +1428,7 @@ impl InventoryStore {
                     current: false,
                     last_report_sequence: 0,
                     capacity: None,
+                    shrink_basis: None,
                     last_reconcile: None,
                     reconciliation: None,
                     plan_error: None,
@@ -1456,11 +1596,13 @@ impl InventoryStore {
             upload.current = false;
             upload.reconciliation = None;
             upload.capacity = None;
+            upload.shrink_basis = None;
 
             return false;
         }
 
         upload.touched = now;
+        upload.shrink_basis = shrink_basis(report);
 
         let state = crate::ssd_planner::ConsoleState::from_sync(report);
 
@@ -1561,6 +1703,9 @@ impl InventoryStore {
                 &upload.keys,
                 state,
                 evidence,
+                shrink_basis(report)
+                    .filter(|basis| Some(*basis) == upload.shrink_basis)
+                    .map(|_| upload.records.as_slice()),
             )
         })();
 
@@ -1678,6 +1823,27 @@ impl InventoryStore {
         let fresh = Self::comparison_current(upload, now);
         let plan = upload.reconciliation.as_ref();
 
+        let shrink = plan
+            .filter(|_| fresh)
+            .and_then(|p| p.shrink_preview.as_ref())
+            .filter(|p| Some(p.state) == upload.shrink_basis)
+            .map(|p| {
+                serde_json::json!({
+                    "reason": p.reason,
+                    "requested_blocks": p.requested_blocks,
+                    "candidate_blocks": p.candidate_slots.len(),
+                    "base_blocks": upload.total,
+                    "resident_after_preview": upload.total
+                        .saturating_sub(p.candidate_slots.len() as u32),
+                    "inventory_epoch": upload.epoch.to_string(),
+                    "heartbeat_sequence":
+                        upload.last_report_sequence.to_string(),
+                    "free_bytes": p.state.free_bytes,
+                    "target_mib": p.state.target_mib,
+                    "execution_enabled": false
+                })
+            });
+
         serde_json::json!({
             "available": plan.is_some(),
             "fresh": fresh,
@@ -1696,6 +1862,8 @@ impl InventoryStore {
             "error": upload.plan_error,
             "execution_enabled": false,
             "eviction_enabled": false,
+            "shrink_preview": shrink,
+            "persistent_learning_preserved": true,
             "preserve_selected_blocks": true
         })
     }
@@ -2266,6 +2434,267 @@ mod tests {
     }
 
 
+    fn shrink_test_records(count: u32) -> Vec<u8> {
+        let mut result = Vec::new();
+
+        for block in 0..count {
+            let mut row = [0u8; 16];
+
+            row[4..8].copy_from_slice(&block.to_le_bytes());
+            row[8..12].copy_from_slice(
+                &(BLOCK_BYTES as u32).to_le_bytes()
+            );
+
+            result.extend_from_slice(&row);
+        }
+
+        result
+    }
+
+    fn shrink_test_state() -> crate::ssd_planner::ConsoleState {
+        crate::ssd_planner::ConsoleState {
+            used_blocks: Some(8),
+            min_mib: Some(0),
+            target_mib: Some(2),
+            max_mib: Some(8),
+            free_bytes: Some(
+                crate::ssd_planner::FREE_RESERVE_BYTES
+            ),
+            usb_state: crate::control_wire::USB_PREPARATION,
+            learning_mode: 0,
+        }
+    }
+
+    #[test]
+    fn shrink_preview_protects_desired_capacity_prefix() {
+        let records = shrink_test_records(8);
+
+        let desired = vec![
+            (0, 6), (0, 3), (0, 4), (0, 1), (0, 2), (0, 7),
+        ];
+
+        let original = desired.clone();
+
+        let mut state = shrink_test_state();
+        state.target_mib = Some(1);
+
+        let plan = preview_shrink(
+            &desired, &records, state,
+        ).unwrap();
+
+        assert_eq!(plan.reason, "configured_capacity");
+        assert_eq!(plan.requested_blocks, 4);
+        assert_eq!(plan.candidate_slots, vec![7, 5, 2, 0]);
+
+        assert_eq!(desired, original);
+        assert_eq!(records, shrink_test_records(8));
+    }
+
+    #[test]
+    fn shrink_preview_pressure_preserves_all_desired_rows() {
+        let records = shrink_test_records(8);
+
+        let desired = vec![
+            (0, 6), (0, 3), (0, 4), (0, 1), (0, 2), (0, 7),
+        ];
+
+        let mut state = shrink_test_state();
+
+        state.free_bytes = Some(
+            crate::ssd_planner::FREE_RESERVE_BYTES
+                - 2 * BLOCK_BYTES
+        );
+
+        let plan = preview_shrink(
+            &desired, &records, state,
+        ).unwrap();
+
+        assert_eq!(plan.reason, "filesystem_reserve");
+        assert_eq!(plan.requested_blocks, 2);
+        assert_eq!(plan.candidate_slots, vec![5, 0]);
+
+        let all_desired: Vec<_> =
+            (0..8).map(|block| (0, block)).collect();
+
+        let protected = preview_shrink(
+            &all_desired, &records, state,
+        ).unwrap();
+
+        assert!(protected.candidate_slots.is_empty());
+    }
+
+    #[test]
+    fn shrink_preview_refuses_unknown_and_invalid_capacity() {
+        let records = shrink_test_records(8);
+        let desired = vec![(0, 1)];
+
+        let mut state = shrink_test_state();
+
+        // No real capacity pressure.
+        assert!(preview_shrink(
+            &desired, &records, state,
+        ).is_none());
+
+        state.target_mib = Some(1);
+        state.free_bytes = None;
+
+        assert!(preview_shrink(
+            &desired, &records, state,
+        ).is_none());
+
+        state.free_bytes = Some(0);
+
+        assert!(preview_shrink(
+            &desired, &records[..16], state,
+        ).is_none());
+
+        assert!(preview_shrink(
+            &[], &records, state,
+        ).is_none());
+
+        state.min_mib = Some(2);
+
+        assert!(preview_shrink(
+            &desired, &records, state,
+        ).is_none());
+
+        state.target_mib = Some(2);
+
+        // Physical occupancy already equals the configured minimum.
+        assert!(preview_shrink(
+            &desired, &records, state,
+        ).is_none());
+    }
+
+    #[test]
+    fn shrink_preview_requires_current_idle_inventory() {
+        use crate::control_sync::SyncKey;
+        use crate::control_wire::*;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        write_desired(
+            &base, &resolved, &[(0, 1), (0, 2)],
+        ).unwrap();
+
+        let path = desired_path(&base, &resolved.id);
+        let original = fs::read(&path).unwrap();
+
+        let key = SyncKey {
+            peer: "127.0.0.1".parse().unwrap(),
+            session: SessionKey {
+                archive: fixture.batch.archive,
+                root: fixture.batch.root.clone(),
+                session: fixture.batch.session,
+            },
+        };
+
+        let records = shrink_test_records(1);
+
+        let page = InventoryPage {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            epoch: 1,
+            total: 1,
+            start: 0,
+            records: &records,
+        };
+
+        let mut report = SyncRequest {
+            archive: page.archive,
+            session: page.session,
+            sequence: 2,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: MODE_PREPARATION,
+            usb_state: USB_PREPARATION,
+            learning_mode: 0,
+            used_blocks: 1,
+            min_mib: 0,
+            target_mib: 1,
+            max_mib: 8,
+            free_bytes:
+                crate::ssd_planner::FREE_RESERVE_BYTES - 1,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let now = Instant::now();
+        let mut store = InventoryStore::new(base);
+
+        store.accept(
+            &fixture.catalogue, &key, &page, now,
+        ).unwrap();
+
+        assert!(store.reconcile_due(&key, &report, now));
+
+        store.reconcile(
+            &fixture.catalogue, &key, &report, None,
+        ).unwrap();
+
+        let summary = store.summary();
+
+        assert_eq!(
+            summary["desired_map"]["shrink_preview"]["candidate_blocks"],
+            1
+        );
+
+        assert_eq!(
+            summary["desired_map"]["eviction_enabled"], false
+        );
+
+        // A changed free-space measurement invalidates the preview
+        // even if the derived copy room is still zero.
+        report.sequence += 1;
+        report.free_bytes -= 1;
+
+        assert!(!store.reconcile_due(
+            &key, &report, now + Duration::from_secs(1),
+        ));
+
+        assert!(
+            store.summary()["desired_map"]["shrink_preview"].is_null()
+        );
+
+        // Refresh under a new verified measurement.
+        report.sequence += 1;
+
+        let later = now + Duration::from_secs(11);
+
+        assert!(store.reconcile_due(&key, &report, later));
+
+        store.reconcile(
+            &fixture.catalogue, &key, &report, None,
+        ).unwrap();
+
+        assert!(
+            store.summary()["desired_map"]["shrink_preview"].is_object()
+        );
+
+        // A gameplay heartbeat cannot retain shrink authority.
+        report.sequence += 1;
+        report.active_mode = 2;
+        report.usb_state = 2;
+        report.learning_mode = 1;
+
+        store.reconcile_due(
+            &key, &report, later + Duration::from_secs(1),
+        );
+
+        assert!(
+            store.summary()["desired_map"]["shrink_preview"].is_null()
+        );
+
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
     #[test]
     fn desired_map_survives_restart_and_smaller_capacity() {
         use crate::control_sync::SyncKey;
@@ -2478,6 +2907,7 @@ mod tests {
                 &observed,
                 state,
                 Some(&evidence),
+                None,
             ).unwrap().is_none()
         );
 
@@ -2493,6 +2923,7 @@ mod tests {
             &observed,
             state,
             Some(&evidence),
+            None,
         ).unwrap().unwrap();
 
         assert_eq!(plan.desired, 1);
@@ -2510,6 +2941,7 @@ mod tests {
             &observed,
             state,
             Some(&evidence),
+            None,
         ).unwrap();
 
         assert_eq!(
@@ -2526,6 +2958,7 @@ mod tests {
                 &observed,
                 state,
                 Some(&evidence),
+                None,
             ).is_err()
         );
 
@@ -2570,6 +3003,7 @@ mod tests {
             &observed,
             state,
             Some(&evidence),
+            None,
         ).unwrap().unwrap();
 
         assert_eq!(result.desired, 4);
