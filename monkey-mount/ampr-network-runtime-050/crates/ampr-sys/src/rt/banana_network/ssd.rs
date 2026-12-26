@@ -65,43 +65,158 @@ fn write_at(fd: c_int, mut data: &[u8], mut at: u64) -> bool {
 fn sync(fd: c_int) -> bool {
     unsafe { sys::resolve_kernel::<Fsync>(c"fsync") }.is_some_and(|f| unsafe { f(fd) } == 0)
 }
-fn open(path: &CStr, truncate: bool) -> c_int {
-    let flags = 0x202 | if truncate { 0x400 } else { 0 }; // RDWR|CREAT[|TRUNC]
-    unsafe { sys::real_posix_open(path.as_ptr(), flags, 0o644) }
+fn open(path: &CStr) -> c_int {
+    // RDWR|CREAT. Truncation is explicitly ordered below.
+    unsafe { sys::real_posix_open(path.as_ptr(), 0x202, 0o644) }
 }
 
-/// Once per mount. A map of another archive is discarded; a torn last record
-/// is ignored and later overwritten.
+type Lseek = unsafe extern "C" fn(c_int, i64, c_int) -> i64;
+type Ftruncate = unsafe extern "C" fn(c_int, i64) -> c_int;
+
+fn file_length(fd: c_int) -> Option<u64> {
+    let seek = unsafe { sys::resolve_kernel::<Lseek>(c"lseek") }?;
+
+    let length = unsafe { seek(fd, 0, 2) }; // SEEK_END
+
+    u64::try_from(length).ok()
+}
+
+fn resize_synced(fd: c_int, length: u64) -> bool {
+    let Ok(length) = i64::try_from(length) else {
+        return false;
+    };
+
+    let Some(truncate) =
+        (unsafe { sys::resolve_kernel::<Ftruncate>(c"ftruncate") })
+    else {
+        return false;
+    };
+
+    (unsafe { truncate(fd, length) == 0 }) && sync(fd)
+}
+
+/// Once per mount, before publishing DATA to any reader.
+///
+/// A different archive must invalidate and sync the old metadata
+/// before the data file is truncated or a new header is published.
 pub(crate) fn init(index: &ZstdIndex) {
     if DATA.load(Ordering::Acquire) >= 0 || !dual_config().ssd {
         return;
     }
-    let meta = open(c"/app0/banana-ssd.map", false);
+
+    let meta = open(c"/app0/banana-ssd.map");
+
     if meta < 0 {
         return;
     }
-    let mut header = [0u8; HEADER];
-    let mut want = [0u8; HEADER];
-    want[..8].copy_from_slice(b"BSSD0001");
-    want[8..].copy_from_slice(index.archive_id());
-    let same = read_at(meta, &mut header, 0) && header == want;
-    let data = open(c"/app0/banana-ssd.dat", !same);
-    if data < 0 || (!same && !(write_at(meta, &want, 0) && sync(meta))) {
-        unsafe {
-            sys::real_physical_close(meta);
-            if data >= 0 {
-                sys::real_physical_close(data);
-            }
-        }
+
+    let data = open(c"/app0/banana-ssd.dat");
+
+    if data < 0 {
+        unsafe { sys::real_physical_close(meta); }
         return;
     }
-    let mut record = [0u8; RECORD];
-    while same && MAP.count() < MAX_SLOTS && read_at(meta, &mut record, (HEADER + MAP.count() as usize * RECORD) as u64) {
-        let Some(r) = Record::decode(&record) else { break };
-        MAP.push(&r);
+
+    let prepared = (|| -> Option<()> {
+        let meta_bytes = file_length(meta)?;
+        let data_bytes = file_length(data)?;
+
+        let mut header = [0u8; HEADER];
+        let mut want = [0u8; HEADER];
+
+        want[..8].copy_from_slice(b"BSSD0001");
+        want[8..].copy_from_slice(index.archive_id());
+
+        let same = if meta_bytes >= HEADER as u64 {
+            // An I/O error is not evidence that the file is a new archive.
+            if !read_at(meta, &mut header, 0) {
+                return None;
+            }
+
+            header == want
+        } else {
+            false
+        };
+
+        if !same {
+            // Old records must never survive under a new archive header.
+            if !resize_synced(meta, 0)
+                || !resize_synced(data, 0)
+                || !write_at(meta, &want, 0)
+                || !sync(meta)
+            {
+                return None;
+            }
+
+            return Some(());
+        }
+
+        let recovered = MAP.recover_prefix(
+            meta_bytes,
+            data_bytes,
+            |at, out| read_at(meta, out, at),
+            |volume| index.volume_size(u32::from(volume)).ok(),
+        )?;
+
+        // Remove only the uncommitted/invalid tail. Persist metadata
+        // removal first so missing data cannot remain advertised.
+        if meta_bytes != recovered.meta_bytes
+            && !resize_synced(meta, recovered.meta_bytes)
+        {
+            return None;
+        }
+
+        if data_bytes != recovered.data_bytes
+            && !resize_synced(data, recovered.data_bytes)
+        {
+            return None;
+        }
+
+        Some(())
+    })();
+
+    if prepared.is_none() {
+        MAP.clear_unpublished();
+
+        unsafe {
+            sys::real_physical_close(meta);
+            sys::real_physical_close(data);
+        }
+
+        return;
     }
+
     META.store(meta, Ordering::Release);
     DATA.store(data, Ordering::Release);
+}
+
+/// CONTROL-only inventory of already published map records.
+///
+/// The caller captures total once and pages that append-only prefix.
+/// Returned bytes are BSSD0001 metadata records, not packed game data.
+/// Older records have been structurally recovered but their payload CRC
+/// is not re-read solely for an inventory request.
+pub(crate) fn control_inventory_page(
+    start: u32,
+    total: u32,
+    out: &mut [u8],
+) -> Option<usize> {
+    if DATA.load(Ordering::Acquire) < 0 {
+        return None;
+    }
+
+    let meta = META.load(Ordering::Acquire);
+
+    if meta < 0 {
+        return None;
+    }
+
+    MAP.export_page(
+        start,
+        total,
+        out,
+        |at, dst| read_at(meta, dst, at),
+    )
 }
 
 /// LAN lanes. One load when SSD assist is off; false means "read it from LAN".

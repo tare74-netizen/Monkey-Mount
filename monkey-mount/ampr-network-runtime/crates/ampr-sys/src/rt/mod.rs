@@ -42,6 +42,10 @@ pub(crate) mod ssd_space;
 pub(crate) mod banana_network;
 // banana_network needs libkernel; its pure parts are also tested on the host.
 #[cfg(test)]
+#[path = "banana_network/ssd_map.rs"]
+mod ssd_map;
+
+#[cfg(test)]
 #[path = "banana_network/free_adaptive.rs"]
 mod free_adaptive;
 #[cfg(test)]
