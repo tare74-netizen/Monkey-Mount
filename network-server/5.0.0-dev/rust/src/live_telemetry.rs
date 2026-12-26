@@ -197,11 +197,28 @@ impl LiveTelemetry {
         request: &crate::control_wire::SyncRequest<'_>,
         now: std::time::Instant,
     ) -> Option<u32> {
+        // A saved desired map can be prepared with learning disabled.
+        // Automatic capacity commands still respect the learning setting.
+        let target = self.ssd_plans.sync(request, now);
+
         if self.mode.enabled() {
-            self.ssd_plans.sync(request, now)
+            target
         } else {
             None
         }
+    }
+
+    pub fn ssd_prepared_exchange(
+        &mut self,
+        key: &SessionKey,
+        owner: std::net::IpAddr,
+        request: &crate::control_wire::BuildRequest,
+        rows: Option<Vec<crate::ssd_planner::Block>>,
+        now: std::time::Instant,
+    ) -> Option<Vec<u8>> {
+        self.ssd_plans.prepared_exchange(
+            key, owner, request, rows, now,
+        )
     }
 
     pub fn ssd_page(

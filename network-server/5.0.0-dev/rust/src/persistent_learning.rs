@@ -1577,6 +1577,23 @@ impl InventoryStore {
         }).collect())
     }
 
+    /// A reservation must use the exact current heartbeat rather than
+    /// merely a recently received map with a similar slot count.
+    pub fn prepared_rows_for_report(
+        &self,
+        key: &crate::control_sync::SyncKey,
+        sequence: u64,
+        now: Instant,
+    ) -> Option<Vec<Block>> {
+        let upload = self.uploads.get(key)?;
+
+        if upload.last_report_sequence != sequence {
+            return None;
+        }
+
+        self.preparation_copy_list(key, now)
+    }
+
     fn desired_summary(&self, now: Instant) -> serde_json::Value {
         let Some((key, upload)) = self.uploads.iter()
             .filter(|(_, upload)| upload.committed)
@@ -2489,6 +2506,180 @@ mod tests {
         assert_eq!(result.resident, 1);
         assert_eq!(result.missing, vec![(0, 1), (0, 2), (0, 3)]);
         assert_eq!(result.copyable, vec![(0, 1)]);
+    }
+
+
+    #[test]
+    fn prepared_build_dispatch_uses_only_missing_title_blocks() {
+        use crate::control_wire::*;
+        use crate::control_dispatch::ControlDispatcher;
+        use crate::live_telemetry::LiveTelemetry;
+        use crate::protocol::{Request, STATUS_OK, STATUS_INVALID};
+        use std::sync::Mutex;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        write_desired(
+            &base, &resolved, &[(0, 0), (0, 1), (0, 2)],
+        ).unwrap();
+
+        let store = Arc::new(Mutex::new(
+            InventoryStore::new(base)
+        ));
+
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Off)
+        ));
+
+        let catalogue = Arc::clone(&fixture.catalogue);
+
+        let (tx, _rx) = crate::telemetry_queue::channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(engine)
+            .with_ssd_inventory(
+                Arc::clone(&store),
+                move || Arc::clone(&catalogue),
+            );
+
+        let peer = "127.0.0.1".parse().unwrap();
+
+        let request = |op, payload: Vec<u8>| Request {
+            op,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload,
+        };
+
+        let mut report = SyncRequest {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 0,
+            used_blocks: 1,
+            min_mib: 64,
+            target_mib: 64,
+            max_mib: 128,
+            free_bytes: 1024 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let heartbeat = |report: &SyncRequest<'_>| {
+            let mut body = [0; MAX_BODY];
+
+            let n = report.encode(&mut body).unwrap();
+
+            dispatcher.execute_from(
+                request(OP_CONTROL_SYNC, body[..n].to_vec()),
+                peer,
+            )
+        };
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        let mut build = BuildRequest {
+            archive: report.archive,
+            session: report.session,
+            sequence: report.sequence,
+            action: BUILD_BEGIN,
+            ticket: 0,
+            start: 0,
+        };
+
+        let exchange = |build: &BuildRequest| {
+            dispatcher.execute_from(
+                request(OP_SSD_BUILD, build.encode().unwrap().to_vec()),
+                peer,
+            )
+        };
+
+        // No fresh actual inventory, no reservation.
+        assert_eq!(exchange(&build).status, STATUS_INVALID);
+
+        let mut row = [0u8; 16];
+
+        row[8..12].copy_from_slice(
+            &(BLOCK_BYTES as u32).to_le_bytes()
+        );
+
+        let page = InventoryPage {
+            archive: report.archive,
+            session: report.session,
+            sequence: 1,
+            epoch: 1,
+            total: 1,
+            start: 0,
+            records: &row,
+        };
+
+        let mut body = [0; MAX_BODY];
+        let n = page.encode(&mut body).unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, body[..n].to_vec()),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        report.sequence = 2;
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        build.sequence = 2;
+
+        let grant = exchange(&build);
+
+        assert_eq!(grant.status, STATUS_OK);
+
+        let grant = decode_build_reply(&grant.body).unwrap();
+
+        assert_eq!(grant.total, 2);
+        assert_eq!(grant.base_used, 1);
+
+        build.ticket = grant.ticket;
+        build.action = BUILD_PAGE;
+
+        let reply = exchange(&build);
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        let page = decode_build_reply(&reply.body).unwrap();
+
+        let rows: Vec<_> = page.rows.chunks_exact(BUILD_ROW_BYTES)
+            .map(|r| decode_build_row(r).unwrap())
+            .collect();
+
+        // Already resident block zero must not be recopied.
+        assert_eq!(rows, vec![(0, 1), (0, 2)]);
+
+        build.action = BUILD_CANCEL;
+
+        assert_eq!(exchange(&build).status, STATUS_OK);
+        assert_eq!(exchange(&build).status, STATUS_OK);
+
+        build.action = BUILD_PAGE;
+
+        assert_eq!(exchange(&build).status, STATUS_INVALID);
+
+        // A replay of the original BEGIN cannot recreate the lease.
+        build.action = BUILD_BEGIN;
+        build.ticket = 0;
+
+        assert_eq!(exchange(&build).status, STATUS_INVALID);
     }
 
     #[test]

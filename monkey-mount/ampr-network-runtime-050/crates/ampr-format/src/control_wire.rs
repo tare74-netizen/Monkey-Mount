@@ -842,3 +842,299 @@ mod inventory_tests {
         assert!(cursor.pending().is_none());
     }
 }
+
+
+// Explicit pull-based SSD build reservation protocol.
+// No automatic physical writes are authorized by an OP11 heartbeat.
+
+pub const OP_SSD_BUILD: u32 = 13;
+
+pub const BUILD_BEGIN: u8 = 1;
+pub const BUILD_PAGE: u8 = 2;
+pub const BUILD_RENEW: u8 = 3;
+pub const BUILD_FINISH: u8 = 4;
+pub const BUILD_CANCEL: u8 = 5;
+
+pub const BUILD_REQUEST_LEN: usize = 49;
+pub const BUILD_REPLY_HEAD: usize = 33;
+pub const BUILD_PAGE_ROWS: usize = 64;
+pub const BUILD_ROW_BYTES: usize = 8;
+pub const BUILD_REPLY_MAX: usize =
+    BUILD_REPLY_HEAD + BUILD_PAGE_ROWS * BUILD_ROW_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildRequest {
+    pub archive: [u8; 16],
+    pub session: u64,
+    pub sequence: u64,
+    pub action: u8,
+    pub ticket: u64,
+    pub start: u32,
+}
+
+impl BuildRequest {
+    pub fn valid(&self) -> bool {
+        if self.session == 0
+            || self.sequence == 0
+            || self.start > INVENTORY_MAX_BLOCKS
+        {
+            return false;
+        }
+
+        match self.action {
+            BUILD_BEGIN => self.ticket == 0 && self.start == 0,
+
+            BUILD_PAGE => self.ticket != 0,
+
+            BUILD_RENEW | BUILD_FINISH | BUILD_CANCEL => {
+                self.ticket != 0 && self.start == 0
+            }
+
+            _ => false,
+        }
+    }
+
+    pub fn encode(&self) -> Option<[u8; BUILD_REQUEST_LEN]> {
+        if !self.valid() {
+            return None;
+        }
+
+        let mut b = [0; BUILD_REQUEST_LEN];
+
+        b[..4].copy_from_slice(b"MSB1");
+        b[4..20].copy_from_slice(&self.archive);
+        b[20..28].copy_from_slice(&self.session.to_be_bytes());
+        b[28..36].copy_from_slice(&self.sequence.to_be_bytes());
+        b[36] = self.action;
+        b[37..45].copy_from_slice(&self.ticket.to_be_bytes());
+        b[45..49].copy_from_slice(&self.start.to_be_bytes());
+
+        Some(b)
+    }
+}
+
+pub fn decode_build_request(b: &[u8]) -> Option<BuildRequest> {
+    if b.len() != BUILD_REQUEST_LEN || &b[..4] != b"MSB1" {
+        return None;
+    }
+
+    let request = BuildRequest {
+        archive: b[4..20].try_into().ok()?,
+        session: get64(b, 20)?,
+        sequence: get64(b, 28)?,
+        action: b[36],
+        ticket: get64(b, 37)?,
+        start: get32(b, 45)?,
+    };
+
+    request.valid().then_some(request)
+}
+
+/// One packed source block, not decompressed game data.
+pub fn decode_build_row(b: &[u8]) -> Option<(u16, u32)> {
+    if b.len() != BUILD_ROW_BYTES || b[2..4] != [0; 2] {
+        return None;
+    }
+
+    let volume = u16::from_be_bytes(b[..2].try_into().ok()?);
+    let block = get32(b, 4)?;
+
+    (block < 1 << 24).then_some((volume, block))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildReply<'a> {
+    pub action: u8,
+    pub ticket: u64,
+    pub total: u32,
+    pub base_used: u32,
+    pub target_mib: u32,
+    pub lease_ms: u32,
+    pub start: u32,
+    pub rows: &'a [u8],
+}
+
+impl BuildReply<'_> {
+    pub fn valid(&self) -> bool {
+        if self.ticket == 0
+            || self.total == 0
+            || self.total > INVENTORY_MAX_BLOCKS
+            || self.target_mib == 0
+            || self.target_mib > INVENTORY_MAX_BLOCKS / 4
+            || self.base_used.checked_add(self.total)
+                .is_none_or(|n| n > self.target_mib * 4)
+            || self.start > self.total
+            || self.rows.len() % BUILD_ROW_BYTES != 0
+            || self.rows.len() > BUILD_PAGE_ROWS * BUILD_ROW_BYTES
+        {
+            return false;
+        }
+
+        let count = (self.rows.len() / BUILD_ROW_BYTES) as u32;
+
+        if count > self.total - self.start {
+            return false;
+        }
+
+        match self.action {
+            BUILD_PAGE => {
+                self.lease_ms > 0
+                    && self.lease_ms <= MAX_LEASE_MS
+                    && count > 0
+                    && self.rows.chunks_exact(BUILD_ROW_BYTES)
+                        .all(|r| decode_build_row(r).is_some())
+            }
+
+            BUILD_BEGIN | BUILD_RENEW => {
+                self.lease_ms > 0
+                    && self.lease_ms <= MAX_LEASE_MS
+                    && self.start == 0
+                    && self.rows.is_empty()
+            }
+
+            BUILD_FINISH | BUILD_CANCEL => {
+                self.lease_ms == 0
+                    && self.start == 0
+                    && self.rows.is_empty()
+            }
+
+            _ => false,
+        }
+    }
+
+    pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+        if !self.valid() {
+            return None;
+        }
+
+        let n = BUILD_REPLY_HEAD + self.rows.len();
+
+        let b = out.get_mut(..n)?;
+
+        b[..4].copy_from_slice(b"MSR1");
+        b[4] = self.action;
+        b[5..13].copy_from_slice(&self.ticket.to_be_bytes());
+        b[13..17].copy_from_slice(&self.total.to_be_bytes());
+        b[17..21].copy_from_slice(&self.base_used.to_be_bytes());
+        b[21..25].copy_from_slice(&self.target_mib.to_be_bytes());
+        b[25..29].copy_from_slice(&self.lease_ms.to_be_bytes());
+        b[29..33].copy_from_slice(&self.start.to_be_bytes());
+        b[33..].copy_from_slice(self.rows);
+
+        Some(n)
+    }
+}
+
+pub fn decode_build_reply(b: &[u8]) -> Option<BuildReply<'_>> {
+    if b.len() < BUILD_REPLY_HEAD
+        || b.len() > BUILD_REPLY_MAX
+        || &b[..4] != b"MSR1"
+    {
+        return None;
+    }
+
+    let reply = BuildReply {
+        action: b[4],
+        ticket: get64(b, 5)?,
+        total: get32(b, 13)?,
+        base_used: get32(b, 17)?,
+        target_mib: get32(b, 21)?,
+        lease_ms: get32(b, 25)?,
+        start: get32(b, 29)?,
+        rows: &b[BUILD_REPLY_HEAD..],
+    };
+
+    reply.valid().then_some(reply)
+}
+
+#[cfg(test)]
+mod build_wire_tests {
+    use super::*;
+
+    #[test]
+    fn build_request_requires_valid_action_and_ticket() {
+        let mut request = BuildRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: 2,
+            action: BUILD_BEGIN,
+            ticket: 0,
+            start: 0,
+        };
+
+        assert_eq!(
+            decode_build_request(&request.encode().unwrap()),
+            Some(request)
+        );
+
+        request.ticket = 1;
+
+        assert!(request.encode().is_none());
+
+        request.action = BUILD_PAGE;
+        request.start = 64;
+
+        assert_eq!(
+            decode_build_request(&request.encode().unwrap()),
+            Some(request)
+        );
+
+        request.action = BUILD_RENEW;
+
+        assert!(request.encode().is_none());
+    }
+
+    #[test]
+    fn build_reply_rejects_bad_rows_and_capacity() {
+        let row = [0, 3, 0, 0, 0, 0, 0, 7];
+
+        let mut reply = BuildReply {
+            action: BUILD_PAGE,
+            ticket: 5,
+            total: 4,
+            base_used: 2,
+            target_mib: 8,
+            lease_ms: 1000,
+            start: 1,
+            rows: &row,
+        };
+
+        let mut b = [0; BUILD_REPLY_MAX];
+        let n = reply.encode(&mut b).unwrap();
+
+        assert_eq!(decode_build_reply(&b[..n]), Some(reply));
+        assert_eq!(decode_build_row(&row), Some((3, 7)));
+
+        assert!(decode_build_reply(&b[..n - 1]).is_none());
+
+        reply.target_mib = 1;
+
+        assert!(reply.encode(&mut b).is_none());
+
+        assert!(decode_build_row(&[0, 0, 1, 0, 0, 0, 0, 1]).is_none());
+    }
+
+    #[test]
+    fn build_terminal_reply_cannot_carry_live_lease() {
+        let mut reply = BuildReply {
+            action: BUILD_FINISH,
+            ticket: 5,
+            total: 1,
+            base_used: 0,
+            target_mib: 1,
+            lease_ms: 100,
+            start: 0,
+            rows: &[],
+        };
+
+        let mut b = [0; BUILD_REPLY_MAX];
+
+        assert!(reply.encode(&mut b).is_none());
+
+        reply.lease_ms = 0;
+
+        let n = reply.encode(&mut b).unwrap();
+
+        assert_eq!(decode_build_reply(&b[..n]), Some(reply));
+    }
+}

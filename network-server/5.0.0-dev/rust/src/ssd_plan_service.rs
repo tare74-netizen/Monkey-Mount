@@ -73,20 +73,40 @@ pub struct BuildTicket {
     pub target_mib: u32,
 }
 
+enum BuildRows {
+    Live(Vec<RankedBlock>),
+
+    Prepared {
+        owner: std::net::IpAddr,
+        rows: Vec<crate::ssd_planner::Block>,
+    },
+}
+
 struct BuildLease {
     ticket: BuildTicket,
-    rows: Vec<RankedBlock>,
+    rows: BuildRows,
     expires: Instant,
     last_sequence: u64,
     done: u32,
 }
 
 impl BuildLease {
+    fn prepared_owner(&self) -> Option<std::net::IpAddr> {
+        match &self.rows {
+            BuildRows::Prepared { owner, .. } => Some(*owner),
+            BuildRows::Live(_) => None,
+        }
+    }
+
     fn usable(&self, state: ConsoleState, now: Instant) -> bool {
         if now >= self.expires
             || state.target_mib != Some(self.ticket.target_mib)
             || !matches!(state.usb_state, 2 | 3 | 4)
-            || !matches!(state.learning_mode, 1 | 2)
+            || if self.prepared_owner().is_some() {
+                !matches!(state.learning_mode, 0..=2)
+            } else {
+                !matches!(state.learning_mode, 1 | 2)
+            }
         {
             return false;
         }
@@ -136,6 +156,48 @@ fn encode_page(rows: &[RankedBlock], start: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+
+fn packed_volume_number(name: &[u8]) -> Option<u16> {
+    let name = std::str::from_utf8(name).ok()?;
+
+    let number: u16 = name
+        .strip_prefix("ampr_zstd-")?
+        .strip_suffix(".pak")?
+        .parse().ok()?;
+
+    (name == format!("ampr_zstd-{number:03}.pak").as_str())
+        .then_some(number)
+}
+
+fn prepared_reply(
+    ticket: BuildTicket,
+    action: u8,
+    start: u32,
+    lease_ms: u32,
+    rows: &[u8],
+) -> Option<Vec<u8>> {
+    use crate::control_wire::{BuildReply, BUILD_REPLY_MAX};
+
+    let reply = BuildReply {
+        action,
+        ticket: ticket.id,
+        total: ticket.total_rows,
+        base_used: ticket.base_used_blocks,
+        target_mib: ticket.target_mib,
+        lease_ms,
+        start,
+        rows,
+    };
+
+    let mut body = vec![0; BUILD_REPLY_MAX];
+    let n = reply.encode(&mut body)?;
+
+    body.truncate(n);
+
+    Some(body)
+}
+
+
 struct Console {
     sequence: u64,
     touched: Instant,
@@ -146,6 +208,10 @@ struct Console {
     build: Option<BuildLease>,
     reported_done: Option<u32>,
     reported_total: Option<u32>,
+    last_prepared_sequence: u64,
+    prepared_terminal: Option<(
+        std::net::IpAddr, u64, u8, BuildTicket
+    )>,
 }
 
 #[derive(Default)]
@@ -282,6 +348,8 @@ impl SsdPlanService {
                 build: None,
                 reported_done: None,
                 reported_total: None,
+                last_prepared_sequence: 0,
+                prepared_terminal: None,
             });
 
         if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
@@ -592,7 +660,7 @@ impl SsdPlanService {
 
         c.build = Some(BuildLease {
             ticket,
-            rows,
+            rows: BuildRows::Live(rows),
             expires,
             last_sequence: c.sequence,
             done: 0,
@@ -602,6 +670,287 @@ impl SsdPlanService {
 
         Some(ticket)
     }
+
+
+    /// Freeze the exact inventory-derived missing block list.
+    /// No live latency or hit measurements are fabricated for these rows.
+    fn begin_prepared(
+        &mut self,
+        key: &SessionKey,
+        owner: std::net::IpAddr,
+        sequence: u64,
+        rows: Option<Vec<crate::ssd_planner::Block>>,
+        now: Instant,
+    ) -> Option<BuildTicket> {
+        let c = self.consoles.get_mut(key)?;
+
+        if c.sequence != sequence
+            || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || c.state.usb_state != 2
+            || !matches!(c.state.learning_mode, 0..=2)
+            || c.reported_done != Some(0)
+            || c.reported_total != Some(0)
+        {
+            return None;
+        }
+
+        if let Some(b) = c.build.as_ref() {
+            if b.usable(c.state, now) {
+                // An identical BEGIN retry cannot create a new reservation
+                // or extend the existing expiry.
+                return (
+                    b.prepared_owner() == Some(owner)
+                        && b.last_sequence == sequence
+                        && b.done == 0
+                ).then_some(b.ticket);
+            }
+        }
+
+        if sequence <= c.last_prepared_sequence {
+            return None;
+        }
+
+        let rows = rows?;
+        let used = c.state.used_blocks?;
+        let target = c.state.target_mib?;
+        let room = c.state.copy_room_blocks()?;
+
+        if rows.is_empty()
+            || rows.len() > room as usize
+            || rows.len() > MAX_MAP_BLOCKS as usize
+        {
+            return None;
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+
+        for row in &rows {
+            let volume = packed_volume_number(&row.volume)?;
+
+            if row.block >= 1 << 24
+                || !seen.insert((volume, row.block))
+            {
+                return None;
+            }
+        }
+
+        let id = self.last_build_id.checked_add(1)?;
+
+        let ticket = BuildTicket {
+            id,
+            total_rows: rows.len() as u32,
+            base_used_blocks: used,
+            target_mib: target,
+        };
+
+        let expires = now.checked_add(BUILD_LEASE)?;
+
+        c.plan = None;
+        c.last_prepared_sequence = sequence;
+        c.prepared_terminal = None;
+
+        c.build = Some(BuildLease {
+            ticket,
+            rows: BuildRows::Prepared { owner, rows },
+            expires,
+            last_sequence: sequence,
+            done: 0,
+        });
+
+        self.last_build_id = id;
+
+        Some(ticket)
+    }
+
+    /// Explicit CONTROL reservation requests only.
+    pub fn prepared_exchange(
+        &mut self,
+        key: &SessionKey,
+        owner: std::net::IpAddr,
+        request: &crate::control_wire::BuildRequest,
+        rows: Option<Vec<crate::ssd_planner::Block>>,
+        now: Instant,
+    ) -> Option<Vec<u8>> {
+        use crate::control_wire::*;
+
+        if !request.valid()
+            || request.archive != key.archive
+            || request.session != key.session
+        {
+            return None;
+        }
+
+        {
+            let c = self.consoles.get(key)?;
+
+            if c.sequence != request.sequence
+                || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            {
+                return None;
+            }
+
+            // Terminal retries are idempotent and do not reopen a lease.
+            if let Some((peer, seq, action, ticket)) =
+                c.prepared_terminal
+            {
+                if peer == owner
+                    && seq == request.sequence
+                    && action == request.action
+                    && ticket.id == request.ticket
+                {
+                    return prepared_reply(ticket, action, 0, 0, &[]);
+                }
+            }
+        }
+
+        let id = if request.action == BUILD_BEGIN {
+            self.begin_prepared(
+                key, owner, request.sequence, rows, now,
+            )?.id
+        } else {
+            request.ticket
+        };
+
+        let (ticket, last_sequence) = {
+            let c = self.consoles.get(key)?;
+            let build = c.build.as_ref()?;
+
+            if build.ticket.id != id
+                || build.prepared_owner() != Some(owner)
+            {
+                return None;
+            }
+
+            if request.action != BUILD_CANCEL
+                && !build.usable(c.state, now)
+            {
+                return None;
+            }
+
+            (build.ticket, build.last_sequence)
+        };
+
+        if request.action == BUILD_CANCEL {
+            if !self.cancel_build(key, id) {
+                return None;
+            }
+
+            self.consoles.get_mut(key)?.prepared_terminal = Some((
+                owner,
+                request.sequence,
+                BUILD_CANCEL,
+                ticket,
+            ));
+
+            return prepared_reply(
+                ticket, BUILD_CANCEL, 0, 0, &[],
+            );
+        }
+
+        if matches!(request.action, BUILD_RENEW | BUILD_FINISH) {
+            {
+                let c = self.consoles.get(key)?;
+                let b = c.build.as_ref()?;
+
+                if c.reported_total != Some(ticket.total_rows) {
+                    return None;
+                }
+
+                // Repeated RENEW on the same sequence does not extend
+                // the reservation a second time.
+                if request.sequence == last_sequence
+                    && c.reported_done != Some(b.done)
+                {
+                    return None;
+                }
+            }
+
+            if request.sequence != last_sequence
+                && !self.renew_build(
+                    key, id, request.sequence, now,
+                )
+            {
+                return None;
+            }
+        }
+
+        if request.action == BUILD_FINISH {
+            {
+                let c = self.consoles.get(key)?;
+
+                // A prepared plan contains only missing blocks.
+                // Completion must report the actual map growth, and USB
+                // must already have been returned to its normal reader.
+                if c.state.usb_state != 2
+                    || c.reported_done != Some(ticket.total_rows)
+                    || c.state.used_blocks
+                        != ticket.base_used_blocks
+                            .checked_add(ticket.total_rows)
+                {
+                    return None;
+                }
+            }
+
+            if !self.finish_build(key, id, now) {
+                return None;
+            }
+
+            self.consoles.get_mut(key)?.prepared_terminal = Some((
+                owner,
+                request.sequence,
+                BUILD_FINISH,
+                ticket,
+            ));
+
+            return prepared_reply(
+                ticket, BUILD_FINISH, 0, 0, &[],
+            );
+        }
+
+        let c = self.consoles.get(key)?;
+        let b = c.build.as_ref()?;
+
+        let lease = b.expires
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(u128::from(MAX_LEASE_MS)) as u32;
+
+        if lease == 0 {
+            return None;
+        }
+
+        let mut page = Vec::new();
+
+        if request.action == BUILD_PAGE {
+            let BuildRows::Prepared { rows, .. } = &b.rows else {
+                return None;
+            };
+
+            if request.start >= ticket.total_rows {
+                return None;
+            }
+
+            for row in rows.iter()
+                .skip(request.start as usize)
+                .take(BUILD_PAGE_ROWS)
+            {
+                let volume = packed_volume_number(&row.volume)?;
+
+                page.extend_from_slice(&volume.to_be_bytes());
+                page.extend_from_slice(&[0; 2]);
+                page.extend_from_slice(&row.block.to_be_bytes());
+            }
+        }
+
+        prepared_reply(
+            ticket,
+            request.action,
+            request.start,
+            lease,
+            &page,
+        )
+    }
+
 
     /// Immutable execution pages, independent of later pressure changes.
     pub fn build_page(
@@ -621,7 +970,10 @@ impl SsdPlanService {
             return None;
         }
 
-        encode_page(&b.rows, start)
+        match &b.rows {
+            BuildRows::Live(rows) => encode_page(rows, start),
+            BuildRows::Prepared { .. } => None,
+        }
     }
 
     /// Renew only against a fresh validated console sequence.
@@ -1055,6 +1407,229 @@ mod tests {
         assert_eq!(summary["execution_enabled"], false);
         assert!(summary["free_bytes"].is_null());
         assert!(summary["decision"]["recommended_mib"].is_null());
+    }
+
+
+    #[test]
+    fn prepared_build_is_frozen_peer_scoped_and_renewable() {
+        use crate::control_wire::*;
+        use crate::ssd_planner::Block;
+
+        let now = Instant::now();
+        let mut service = SsdPlanService::default();
+
+        let mut report = status();
+
+        // Existing desired maps do not require new starvation samples.
+        report.learning_mode = 0;
+
+        service.sync(&report, now);
+
+        let peer = "127.0.0.1".parse().unwrap();
+        let other = "127.0.0.2".parse().unwrap();
+
+        let rows = vec![
+            Block {
+                volume: b"ampr_zstd-000.pak".to_vec(),
+                block: 5,
+            },
+            Block {
+                volume: b"ampr_zstd-001.pak".to_vec(),
+                block: 7,
+            },
+        ];
+
+        let mut request = BuildRequest {
+            archive: report.archive,
+            session: report.session,
+            sequence: 1,
+            action: BUILD_BEGIN,
+            ticket: 0,
+            start: 0,
+        };
+
+        let first = service.prepared_exchange(
+            &key(), peer, &request, Some(rows), now,
+        ).unwrap();
+
+        let grant = decode_build_reply(&first).unwrap();
+
+        assert_eq!(grant.total, 2);
+        assert_eq!(grant.base_used, 0);
+
+        let id = grant.ticket;
+
+        let repeated = service.prepared_exchange(
+            &key(), peer, &request, None,
+            now + Duration::from_millis(100),
+        ).unwrap();
+
+        let repeated = decode_build_reply(&repeated).unwrap();
+
+        assert_eq!(repeated.ticket, id);
+        assert!(repeated.lease_ms < grant.lease_ms);
+
+        request.action = BUILD_PAGE;
+        request.ticket = id;
+
+        assert!(service.prepared_exchange(
+            &key(), other, &request, None, now,
+        ).is_none());
+
+        let page = service.prepared_exchange(
+            &key(), peer, &request, None, now,
+        ).unwrap();
+
+        let page = decode_build_reply(&page).unwrap();
+
+        assert_eq!(
+            decode_build_row(&page.rows[..BUILD_ROW_BYTES]),
+            Some((0, 5))
+        );
+
+        assert_eq!(
+            decode_build_row(&page.rows[BUILD_ROW_BYTES..]),
+            Some((1, 7))
+        );
+
+        report.sequence = 2;
+        report.usb_state = 4;
+        report.used_blocks = 1;
+        report.build_done = 1;
+        report.build_total = 2;
+        report.free_bytes -= BLOCK_BYTES;
+
+        let later = now + Duration::from_secs(2);
+
+        service.sync(&report, later);
+
+        request.sequence = 2;
+        request.action = BUILD_RENEW;
+
+        let renewed = service.prepared_exchange(
+            &key(), peer, &request, None, later,
+        ).unwrap();
+
+        assert_eq!(
+            decode_build_reply(&renewed).unwrap().lease_ms,
+            10_000
+        );
+
+        let retry = service.prepared_exchange(
+            &key(), peer, &request, None,
+            later + Duration::from_millis(500),
+        ).unwrap();
+
+        assert_eq!(
+            decode_build_reply(&retry).unwrap().lease_ms,
+            9_500
+        );
+
+        request.action = BUILD_FINISH;
+
+        // Incomplete build and parked USB cannot finish.
+        assert!(service.prepared_exchange(
+            &key(), peer, &request, None, later,
+        ).is_none());
+
+        report.sequence = 3;
+        report.usb_state = 2;
+        report.used_blocks = 2;
+        report.build_done = 2;
+        report.free_bytes -= BLOCK_BYTES;
+
+        let done = now + Duration::from_secs(3);
+
+        service.sync(&report, done);
+
+        request.sequence = 3;
+
+        let finish = service.prepared_exchange(
+            &key(), peer, &request, None, done,
+        ).unwrap();
+
+        assert_eq!(
+            decode_build_reply(&finish).unwrap().lease_ms,
+            0
+        );
+
+        assert_eq!(
+            service.prepared_exchange(
+                &key(), peer, &request, None, done,
+            ).unwrap(),
+            finish
+        );
+
+        request.action = BUILD_PAGE;
+
+        assert!(service.prepared_exchange(
+            &key(), peer, &request, None, done,
+        ).is_none());
+    }
+
+    #[test]
+    fn prepared_build_cannot_exceed_room_or_survive_unknown_space() {
+        use crate::control_wire::*;
+        use crate::ssd_planner::Block;
+
+        let now = Instant::now();
+        let mut service = SsdPlanService::default();
+
+        let mut report = status();
+        report.learning_mode = 0;
+
+        report.free_bytes =
+            crate::ssd_planner::FREE_RESERVE_BYTES + BLOCK_BYTES;
+
+        service.sync(&report, now);
+
+        let peer = "127.0.0.1".parse().unwrap();
+
+        let row = |block| Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block,
+        };
+
+        let mut request = BuildRequest {
+            archive: report.archive,
+            session: report.session,
+            sequence: report.sequence,
+            action: BUILD_BEGIN,
+            ticket: 0,
+            start: 0,
+        };
+
+        assert!(service.prepared_exchange(
+            &key(),
+            peer,
+            &request,
+            Some(vec![row(0), row(1)]),
+            now,
+        ).is_none());
+
+        let grant = service.prepared_exchange(
+            &key(),
+            peer,
+            &request,
+            Some(vec![row(0)]),
+            now,
+        ).unwrap();
+
+        request.ticket = decode_build_reply(&grant).unwrap().ticket;
+
+        report.sequence += 1;
+        report.free_bytes = UNKNOWN_U64;
+
+        let later = now + Duration::from_secs(1);
+
+        service.sync(&report, later);
+
+        request.sequence = report.sequence;
+        request.action = BUILD_PAGE;
+
+        assert!(service.prepared_exchange(
+            &key(), peer, &request, None, later,
+        ).is_none());
     }
 
     #[test]

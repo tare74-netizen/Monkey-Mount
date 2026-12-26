@@ -236,6 +236,61 @@ impl SyncRegistry {
         Some(key.clone())
     }
 
+    /// Authorize only a current, unambiguous CONTROL session.
+    /// No new reservation may race an outstanding CONTROL command.
+    pub fn build_session(
+        &self,
+        peer: IpAddr,
+        request: &BuildRequest,
+        now: Instant,
+    ) -> Option<SyncKey> {
+        if !request.valid() {
+            return None;
+        }
+
+        let mut matching = self.sessions.iter()
+            .filter(|(key, state)| {
+                key.peer == peer
+                    && key.session.archive == request.archive
+                    && key.session.session == request.session
+                    && now.saturating_duration_since(state.touched)
+                        < ACTIVE_TIMEOUT
+            });
+
+        let (key, state) = matching.next()?;
+
+        if matching.next().is_some() {
+            return None;
+        }
+
+        let report = decode_request(&state.payload)?;
+
+        if report.sequence != request.sequence
+            || self.plan_session(
+                peer, &request.archive, report.root, now
+            )? != key.session
+        {
+            return None;
+        }
+
+        if request.action != BUILD_CANCEL && report.active_mode != 2 {
+            return None;
+        }
+
+        if request.action == BUILD_BEGIN
+            && (
+                report.usb_state != 2
+                || report.build_done != 0
+                || report.build_total != 0
+                || state.pending.is_some_and(|p| p.expires > now)
+            )
+        {
+            return None;
+        }
+
+        Some(key.clone())
+    }
+
     /// Management snapshot only. Stale and unknown data stay explicit.
     pub fn snapshot(&self, now: Instant) -> serde_json::Value {
         let retained = self.sessions.values()

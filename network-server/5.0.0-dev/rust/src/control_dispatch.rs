@@ -9,9 +9,23 @@ pub enum ControlOperation {
     SsdPlan,
     Sync,
     Inventory,
+    Build,
 }
 
 pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u32> {
+    if request.op == crate::protocol::OP_SSD_BUILD {
+        return if request.offset == 0
+            && request.length == 0
+            && crate::control_wire::decode_build_request(
+                &request.payload
+            ).is_some()
+        {
+            Ok(Some(ControlOperation::Build))
+        } else {
+            Err(crate::protocol::STATUS_INVALID)
+        };
+    }
+
     if request.op == crate::protocol::OP_SSD_INVENTORY {
         return if request.offset == 0
             && request.length == 0
@@ -227,6 +241,69 @@ impl ControlDispatcher {
                     &key, query.start, query.map_blocks, now
                 ) {
                     Some(body) => Reply::ok(0, body),
+                    None => Reply::error(STATUS_INVALID),
+                }
+            }
+
+            Ok(Some(ControlOperation::Build)) => {
+                let Some(build) =
+                    crate::control_wire::decode_build_request(
+                        &request.payload
+                    )
+                else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let Some(planner) = self.planner.as_ref() else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let now = std::time::Instant::now();
+
+                let key = {
+                    let Ok(registry) = self.sync.try_lock() else {
+                        return Reply::error(STATUS_OVERFLOW);
+                    };
+
+                    registry.build_session(peer, &build, now)
+                };
+
+                let Some(key) = key else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let rows = if build.action
+                    == crate::control_wire::BUILD_BEGIN
+                {
+                    let Some((store, _)) = self.inventory.as_ref() else {
+                        return Reply::error(STATUS_INVALID);
+                    };
+
+                    let Ok(store) = store.try_lock() else {
+                        return Reply::error(STATUS_OVERFLOW);
+                    };
+
+                    store.prepared_rows_for_report(
+                        &key, build.sequence, now,
+                    )
+                } else {
+                    None
+                };
+
+                // Registry and inventory locks have both been released.
+                let Ok(mut engine) = planner.try_lock() else {
+                    return Reply::error(STATUS_OVERFLOW);
+                };
+
+                match engine.ssd_prepared_exchange(
+                    &key.session,
+                    peer,
+                    &build,
+                    rows,
+                    std::time::Instant::now(),
+                ) {
+                    Some(body) => Reply::ok(0, body),
+
                     None => Reply::error(STATUS_INVALID),
                 }
             }
