@@ -106,27 +106,63 @@ pub(crate) fn read(volume: u16, offset: u64, out: &mut [u8]) -> bool {
     })
 }
 
-/// CONTROL-only state. Never called by the DATA readers.
-/// Dynamic capacity is not enabled yet: report the current fixed limit.
-pub(crate) fn control_status() -> (u32, u32, u32, u32) {
-    use ampr_format::control_wire::UNKNOWN_U32;
+type Fstatfs =
+    unsafe extern "C" fn(c_int, *mut core::ffi::c_void) -> c_int;
 
-    if !dual_config().ssd {
-        return (UNKNOWN_U32, 0, 0, 0);
+/// Measure the actual filesystem backing an open physical file.
+/// No fallback to a different drive and no estimated free-space value.
+fn filesystem_available(fd: c_int, fstatfs: Fstatfs) -> Option<u64> {
+    if fd < 0 {
+        return None;
     }
 
-    if DATA.load(Ordering::Acquire) < 0 {
+    let mut buffer = crate::rt::ssd_space::StatfsBuffer::new();
+
+    if unsafe { fstatfs(fd, buffer.as_mut_ptr()) } != 0 {
+        return None;
+    }
+
+    buffer.available_bytes()
+}
+
+/// Both files must have known writable filesystem space.
+/// Normally they share a filesystem. Taking the smaller measurement
+/// also remains conservative if their backing filesystems differ.
+fn control_free_bytes(data: c_int, meta: c_int) -> Option<u64> {
+    let fstatfs = unsafe { sys::resolve_kernel::<Fstatfs>(c"fstatfs") }?;
+
+    let data_free = filesystem_available(data, fstatfs)?;
+    let meta_free = filesystem_available(meta, fstatfs)?;
+
+    Some(data_free.min(meta_free))
+}
+
+/// CONTROL-only state. Never called by the DATA readers.
+/// Capacity limits remain fixed until dynamic capacity is enabled.
+pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
+    use ampr_format::control_wire::{UNKNOWN_U32, UNKNOWN_U64};
+
+    if !dual_config().ssd {
+        return (UNKNOWN_U32, 0, 0, 0, UNKNOWN_U64);
+    }
+
+    let data = DATA.load(Ordering::Acquire);
+    let meta = META.load(Ordering::Acquire);
+
+    if data < 0 || meta < 0 {
         return (
             UNKNOWN_U32,
             UNKNOWN_U32,
             UNKNOWN_U32,
             UNKNOWN_U32,
+            UNKNOWN_U64,
         );
     }
 
     let limit = dual_config().ssd_mib.min(MAX_SLOTS / 4);
+    let free_bytes = control_free_bytes(data, meta).unwrap_or(UNKNOWN_U64);
 
-    (MAP.count(), limit, limit, limit)
+    (MAP.count(), limit, limit, limit, free_bytes)
 }
 
 /// Copies one block, reads it back from the SSD, then publishes it.

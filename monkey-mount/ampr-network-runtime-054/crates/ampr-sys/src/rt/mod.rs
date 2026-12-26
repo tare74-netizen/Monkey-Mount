@@ -33,6 +33,11 @@ pub(crate) mod tune;
 #[path = "banana_network/telemetry.rs"]
 pub(crate) mod telemetry;
 
+// Shared pure filesystem-space decoder, also host-tested.
+#[cfg(any(test, target_os = "freebsd"))]
+#[path = "banana_network/ssd_space.rs"]
+pub(crate) mod ssd_space;
+
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) mod banana_network;
 // banana_network needs libkernel; its pure parts are also tested on the host.

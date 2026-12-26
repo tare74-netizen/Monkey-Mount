@@ -508,7 +508,7 @@ pub(crate) fn telemetry_run(
             let (ack_id, ack_state) = cursor.ack();
             let (active_mode, usb_state) = status();
 
-            let (used_blocks, min_mib, target_mib, max_mib) =
+            let (used_blocks, min_mib, target_mib, max_mib, free_bytes) =
                 ssd::control_status();
 
             let request = cw::SyncRequest {
@@ -525,8 +525,8 @@ pub(crate) fn telemetry_run(
                 target_mib,
                 max_mib,
 
-                // No disk-space measurement is available yet.
-                free_bytes: cw::UNKNOWN_U64,
+                // Actual available space, or UNKNOWN_U64 on failure.
+                free_bytes,
 
                 // The builder is not enabled in this integration stage.
                 build_done: 0,
