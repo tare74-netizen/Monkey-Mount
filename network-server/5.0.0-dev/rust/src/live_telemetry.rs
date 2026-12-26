@@ -170,6 +170,16 @@ impl LiveTelemetry {
         })
     }
 
+    pub fn ssd_history(
+        &mut self,
+        key: &SessionKey,
+        history: Option<crate::ssd_planner::ProfileHistory>,
+    ) {
+        if self.mode.enabled() {
+            self.ssd_plans.install_history(key, history);
+        }
+    }
+
     pub fn ssd_sync(
         &mut self,
         request: &crate::control_wire::SyncRequest<'_>,

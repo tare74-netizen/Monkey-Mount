@@ -5,12 +5,17 @@
 use crate::catalogue::{Catalogue, open_row, verify_row};
 use crate::config::{TelemetryMode, valid_rel};
 use crate::learning_blocks::{BLOCK_BYTES, MAX_BLOCKS_PER_EVENT};
+use crate::learning_session::SessionKey;
+use crate::ssd_planner::{
+    Block, HistoricalEvidence, ProfileHistory, MAX_HISTORY_ROWS, MIN_HITS,
+};
 use crate::telemetry_decode::{Batch, Source};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -460,9 +465,118 @@ fn merge(row: &mut Counters, delta: &Counters) {
     }
 }
 
+/// Read only previously persisted observations for this verified revision.
+fn read_history(base: &Path, resolved: &Resolved) -> io::Result<ProfileHistory> {
+    let directory = resolved.id.directory(base).join("blocks");
+
+    let mut result = ProfileHistory {
+        title_id: resolved.id.title_id.clone(),
+        revision: resolved.id.revision.clone(),
+        total_hot: 0,
+        rows: BTreeMap::new(),
+    };
+
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(e) => return Err(e),
+    };
+
+    let volumes: BTreeMap<u32, (&Vec<u8>, u64)> = resolved.volumes.iter()
+        .map(|(name, (number, size))| (*number, (name, *size)))
+        .collect();
+
+    // Smallest element is removed when the working-set limit is reached.
+    // The disk history is not changed by this process.
+    let mut selected: BTreeSet<(u64, u64, Reverse<Block>)> = BTreeSet::new();
+
+    for entry in entries {
+        let entry = entry?;
+        let os_name = entry.file_name();
+
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+
+        if name.starts_with('.') || !name.ends_with(".bin") {
+            continue;
+        }
+
+        if !entry.file_type()?.is_file() {
+            return Err(invalid("Invalid history shard file type"));
+        }
+
+        let stem = name.strip_suffix(".bin").unwrap();
+
+        let (volume, shard) = stem.split_once("-s")
+            .ok_or_else(|| invalid("Invalid history shard name"))?;
+
+        let volume: u32 = volume.strip_prefix('v')
+            .ok_or_else(|| invalid("Missing history volume prefix"))?
+            .parse()
+            .map_err(|_| invalid("Invalid history volume number"))?;
+
+        let shard: u32 = shard.parse()
+            .map_err(|_| invalid("Invalid history shard number"))?;
+
+        if name != format!("v{volume:04}-s{shard:06}.bin") {
+            return Err(invalid("Noncanonical history shard name"));
+        }
+
+        let (volume_name, volume_bytes) = volumes.get(&volume)
+            .ok_or_else(|| invalid("History refers to unknown volume"))?;
+
+        let base_block = shard.checked_mul(SHARD_BLOCKS)
+            .ok_or_else(|| invalid("History block overflow"))?;
+
+        if u64::from(base_block) * BLOCK_BYTES >= *volume_bytes {
+            return Err(invalid("History shard lies outside volume"));
+        }
+
+        for (local_block, stats) in read_shard(&entry.path())? {
+            let number = base_block.checked_add(local_block)
+                .ok_or_else(|| invalid("History block overflow"))?;
+
+            if u64::from(number) * BLOCK_BYTES >= *volume_bytes {
+                return Err(invalid("History block lies outside volume"));
+            }
+
+            if stats[0] < MIN_HITS {
+                continue;
+            }
+
+            result.total_hot = result.total_hot.saturating_add(1);
+
+            selected.insert((
+                stats[0],
+                stats[11],
+                Reverse(Block {
+                    volume: (*volume_name).clone(),
+                    block: number,
+                }),
+            ));
+
+            if selected.len() > MAX_HISTORY_ROWS {
+                selected.pop_first();
+            }
+        }
+    }
+
+    for (hits, last_seen_unix, Reverse(block)) in selected {
+        result.rows.insert(block, HistoricalEvidence {
+            hits,
+            last_seen_unix,
+        });
+    }
+
+    Ok(result)
+}
+
 struct CachedIdentity {
     checked: Instant,
     resolved: Arc<Resolved>,
+    history_loaded: bool,
+    history_error: Option<String>,
 }
 
 pub struct PersistentLearning {
@@ -471,6 +585,8 @@ pub struct PersistentLearning {
     identities: BTreeMap<(Vec<u8>, [u8; 16], u64), CachedIdentity>,
     pending: BTreeMap<ShardKey, Rows>,
     latest: Option<ProfileId>,
+    history_update: Option<(SessionKey, Option<ProfileHistory>)>,
+    history_error: Option<String>,
     last_flush: Instant,
     saved_rows: u64,
     failed_batches: u64,
@@ -484,6 +600,8 @@ impl PersistentLearning {
             identities: BTreeMap::new(),
             pending: BTreeMap::new(),
             latest: None,
+            history_update: None,
+            history_error: None,
             last_flush: Instant::now(),
             saved_rows: 0,
             failed_batches: 0,
@@ -511,12 +629,44 @@ impl PersistentLearning {
 
         if let Some(entry) = self.identities.get(&key) {
             if now.saturating_duration_since(entry.checked) < IDENTITY_TTL {
+                self.history_error = entry.history_error.clone();
                 return Ok(Arc::clone(&entry.resolved));
             }
         }
 
         let resolved = Arc::new(resolve(&catalogue, batch)?);
         ensure_manifest(&self.base, &resolved.id)?;
+
+        let already_loaded = self.identities.get(&key)
+            .is_some_and(|entry| {
+                entry.history_loaded && entry.resolved.id == resolved.id
+            });
+
+        let history_loaded = if already_loaded {
+            self.history_error = None;
+            true
+        } else {
+            let session = SessionKey {
+                archive: batch.archive,
+                root: batch.root.clone(),
+                session: batch.session,
+            };
+
+            // Load before adding observations from this incoming batch.
+            match read_history(&self.base, &resolved) {
+                Ok(history) => {
+                    self.history_error = None;
+                    self.history_update = Some((session, Some(history)));
+                    true
+                }
+
+                Err(error) => {
+                    self.history_error = Some(error.to_string());
+                    self.history_update = Some((session, None));
+                    false
+                }
+            }
+        };
 
         if self.identities.len() >= MAX_IDENTITIES {
             if let Some(old) = self.identities.iter()
@@ -532,6 +682,8 @@ impl PersistentLearning {
             CachedIdentity {
                 checked: now,
                 resolved: Arc::clone(&resolved),
+                history_loaded,
+                history_error: self.history_error.clone(),
             },
         );
 
@@ -548,10 +700,24 @@ impl PersistentLearning {
             return Ok(());
         }
 
+        self.history_update = None;
+
         let result = self.observe_inner(catalogue, mode, batch);
 
         if result.is_err() {
             self.failed_batches = self.failed_batches.saturating_add(1);
+
+            // Never retain historical authority after an identity failure.
+            if self.latest.is_none() {
+                self.history_update = Some((
+                    SessionKey {
+                        archive: batch.archive,
+                        root: batch.root.clone(),
+                        session: batch.session,
+                    },
+                    None,
+                ));
+            }
         }
 
         result
@@ -706,6 +872,13 @@ impl PersistentLearning {
         Ok(())
     }
 
+    /// Transfer the verified historical view to the live Planner once.
+    pub fn take_history_update(
+        &mut self,
+    ) -> Option<(SessionKey, Option<ProfileHistory>)> {
+        self.history_update.take()
+    }
+
     pub fn summary(&self, error: Option<&io::Error>) -> serde_json::Value {
         serde_json::json!({
             "available": error.is_none(),
@@ -715,6 +888,7 @@ impl PersistentLearning {
             "saved_row_updates": self.saved_rows,
             "failed_batches": self.failed_batches,
             "error": error.map(|e| e.to_string()),
+            "history_error": self.history_error,
             "storage": self.base.display().to_string(),
             "map_synchronized": false,
             "persistent_eviction_history": false
@@ -843,6 +1017,103 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn new_session_loads_persisted_history_once_without_deleting_it() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let mut first = fixture.batch.clone();
+        let repeated = first.events[0].clone();
+        first.events.push(repeated);
+
+        {
+            let mut store = PersistentLearning::new(base.clone());
+
+            store.observe(
+                Arc::clone(&fixture.catalogue),
+                TelemetryMode::DeepLearn,
+                &first,
+            ).unwrap();
+
+            let (_, initial) = store.take_history_update().unwrap();
+            assert_eq!(initial.unwrap().total_hot, 0);
+
+            store.flush().unwrap();
+        }
+
+        let mut next = fixture.batch.clone();
+        next.session = 12;
+        next.events.clear();
+
+        let mut store = PersistentLearning::new(base.clone());
+
+        store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &next,
+        ).unwrap();
+
+        let (key, history) = store.take_history_update().unwrap();
+
+        assert_eq!(key.session, 12);
+
+        let history = history.unwrap();
+
+        assert_eq!(history.title_id, "PPSA12345");
+        assert_eq!(history.total_hot, 1);
+
+        let block = Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block: 0,
+        };
+
+        assert_eq!(history.rows[&block].hits, 2);
+
+        store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &next,
+        ).unwrap();
+
+        assert!(store.take_history_update().is_none());
+
+        // The disk source survives loading without any modification.
+        let id = resolve(&fixture.catalogue, &next).unwrap().id;
+        let shard = ShardKey { id, volume: 0, shard: 0 };
+
+        assert_eq!(read_shard(&shard.path(&base)).unwrap()[&0][0], 2);
+    }
+
+    #[test]
+    fn foreign_identity_clears_previous_history_authority() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let mut store = PersistentLearning::new(base);
+        let mut batch = fixture.batch.clone();
+
+        store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &batch,
+        ).unwrap();
+
+        assert!(store.take_history_update().unwrap().1.is_some());
+
+        batch.archive = [9; 16];
+
+        assert!(store.observe(
+            Arc::clone(&fixture.catalogue),
+            TelemetryMode::Learn,
+            &batch,
+        ).is_err());
+
+        let (key, history) = store.take_history_update().unwrap();
+
+        assert_eq!(key.archive, [9; 16]);
+        assert!(history.is_none());
     }
 
     #[test]

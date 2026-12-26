@@ -157,6 +157,28 @@ pub struct SsdPlanService {
 }
 
 impl SsdPlanService {
+    pub fn install_history(
+        &mut self,
+        key: &SessionKey,
+        history: Option<crate::ssd_planner::ProfileHistory>,
+    ) {
+        if self.planner.install_history(key, history) {
+            if let Some(console) = self.consoles.get_mut(key) {
+                // Refresh next decision; published/frozen rows stay intact.
+                console.decision = None;
+            }
+        }
+    }
+
+    /// Read-only preparation list for the future outside-game builder.
+    pub fn historical_candidates(
+        &self,
+        key: &SessionKey,
+        limit: usize,
+    ) -> Vec<crate::ssd_planner::Block> {
+        self.planner.historical_candidates(key, limit)
+    }
+
     pub fn observe(
         &mut self,
         mode: TelemetryMode,
@@ -370,6 +392,15 @@ impl SsdPlanService {
             "capacity_commands_enabled": true,
             "session": key.session.to_string(),
             "evidence_available": evidence,
+            "historical_profile": self.planner.history(key).map(|h| {
+                serde_json::json!({
+                    "title_id": h.title_id,
+                    "revision": h.revision,
+                    "total_hot_blocks": h.total_hot,
+                    "ranked_history_blocks": h.rows.len(),
+                    "working_set_limited": h.total_hot > h.rows.len() as u64
+                })
+            }),
             "pressure": self.planner.current_pressure(key, now),
             "current_mib": c.state.target_mib,
             "used_blocks": c.state.used_blocks,

@@ -116,6 +116,12 @@ impl ControlService {
                             &batch,
                         );
 
+                        if let Some((key, history)) = store.take_history_update() {
+                            if let Ok(mut state) = engine.lock() {
+                                state.ssd_history(&key, history);
+                            }
+                        }
+
                         if let Ok(mut status) = published.lock() {
                             *status = store.summary(result.as_ref().err());
                         }

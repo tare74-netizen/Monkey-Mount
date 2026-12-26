@@ -16,6 +16,9 @@ pub const MAX_MAP_MIB: u32 = MAX_MAP_BLOCKS / 4;
 pub const MAX_TRACKED_BLOCKS: usize = 65_536;
 pub const MAX_TRACKED_SESSIONS: usize = 4;
 
+/// Per-session historical working set. Persistent storage is not capped here.
+pub const MAX_HISTORY_ROWS: usize = 16_384;
+
 pub const MIN_HITS: u64 = 2;
 
 pub const EVIDENCE_TTL: Duration = Duration::from_secs(120);
@@ -38,6 +41,20 @@ pub struct RankedBlock {
     pub score: u64,
     pub average_latency_us: Option<u64>,
     pub average_queue_us: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoricalEvidence {
+    pub hits: u64,
+    pub last_seen_unix: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileHistory {
+    pub title_id: String,
+    pub revision: String,
+    pub total_hot: u64,
+    pub rows: BTreeMap<Block, HistoricalEvidence>,
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +195,7 @@ pub struct CapacityDecision {
 struct Session {
     touched: Instant,
     blocks: BTreeMap<Block, Evidence>,
+    history: Option<ProfileHistory>,
     previous_wait: Option<DataWaitSample>,
     valid_wait_at: Option<Instant>,
     positive_wait_at: Option<Instant>,
@@ -189,6 +207,7 @@ impl Session {
         Self {
             touched: now,
             blocks: BTreeMap::new(),
+            history: None,
             previous_wait: None,
             valid_wait_at: None,
             positive_wait_at: None,
@@ -491,6 +510,58 @@ impl SsdPlanner {
         }
     }
 
+    /// Install verified historical evidence without changing live counters,
+    /// pressure timestamps or observed latency measurements.
+    pub fn install_history(
+        &mut self,
+        key: &SessionKey,
+        history: Option<ProfileHistory>,
+    ) -> bool {
+        let Some(session) = self.sessions.get_mut(key) else {
+            return false;
+        };
+
+        if history.as_ref().is_some_and(|h| {
+            h.rows.len() > MAX_HISTORY_ROWS
+                || h.total_hot < h.rows.len() as u64
+                || h.rows.values().any(|row| row.hits < MIN_HITS)
+        }) {
+            return false;
+        }
+
+        session.history = history;
+        true
+    }
+
+    pub fn history(&self, key: &SessionKey) -> Option<&ProfileHistory> {
+        self.sessions.get(key)?.history.as_ref()
+    }
+
+    /// Historical preparation candidates, independent of live starvation.
+    /// This does not authorize writes or claim that blocks are SSD-resident.
+    pub fn historical_candidates(
+        &self,
+        key: &SessionKey,
+        limit: usize,
+    ) -> Vec<Block> {
+        let Some(history) = self.history(key) else {
+            return Vec::new();
+        };
+
+        let mut rows: Vec<_> = history.rows.iter().collect();
+
+        rows.sort_unstable_by(|(a_block, a), (b_block, b)| {
+            b.hits.cmp(&a.hits)
+                .then_with(|| b.last_seen_unix.cmp(&a.last_seen_unix))
+                .then_with(|| a_block.cmp(b_block))
+        });
+
+        rows.into_iter()
+            .take(limit.min(MAX_HISTORY_ROWS))
+            .map(|(block, _)| block.clone())
+            .collect()
+    }
+
     pub fn ranked(
         &self,
         key: &SessionKey,
@@ -513,8 +584,25 @@ impl SsdPlanner {
             .map(|(key, row)| row.ranked(key.clone()))
             .collect();
 
+        // History contributes a bounded ranking bonus, never a fake
+        // live hit, latency measurement or pressure sample.
+        let priority = |row: &RankedBlock| {
+            let hits = s.history.as_ref()
+                .and_then(|h| h.rows.get(&row.block))
+                .map_or(0, |h| h.hits);
+
+            let bonus = if hits >= MIN_HITS {
+                u64::from(hits.ilog2().min(10)) * 5
+            } else {
+                0
+            };
+
+            u128::from(row.score) * u128::from(100 + bonus)
+        };
+
         rows.sort_unstable_by(|a, b| {
-            b.score.cmp(&a.score)
+            priority(b).cmp(&priority(a))
+                .then_with(|| b.score.cmp(&a.score))
                 .then_with(|| a.block.cmp(&b.block))
         });
 
@@ -600,8 +688,31 @@ impl SsdPlanner {
             });
 
         if pressure == Some(false) && quiet && desired < target {
+            // A quiet reader can be evidence that SSD assist works.
+            // Do not shrink an occupied map solely because recent
+            // starvation disappeared. Actual eviction requires separate
+            // confirmed benefit and anti-thrashing evidence.
+            if used != 0 {
+                decision.reason = "hold_resident_map";
+                return decision;
+            }
+
+            let history_floor = session
+                .and_then(|s| s.history.as_ref())
+                .map_or(min, |history| {
+                    history.total_hot.div_ceil(4)
+                        .min(u64::from(max)) as u32
+                });
+
+            let quiet_desired = desired.max(history_floor.min(feasible));
+
+            if quiet_desired >= target {
+                decision.reason = "hold_history";
+                return decision;
+            }
+
             decision.recommended_mib = Some(
-                desired.max(target.saturating_sub(CAPACITY_STEP_MIB))
+                quiet_desired.max(target.saturating_sub(CAPACITY_STEP_MIB))
             );
             decision.reason = "shrink_quiet";
             return decision;
@@ -734,6 +845,127 @@ mod tests {
         );
 
         planner
+    }
+
+    #[test]
+    fn historical_bonus_changes_priority_without_faking_live_metrics() {
+        let t = Instant::now();
+        let mut p = SsdPlanner::default();
+
+        for tick in 1..=2 {
+            let mut input = batch(tick, if tick == 1 { 0 } else { 20_000 });
+            let e = &mut input.events[0];
+
+            e.latency_us = 500;
+
+            if let Some(timing) = e.timing.as_mut() {
+                timing.claimed_at_us = timing.queued_at_us.map(|v| v + 300);
+            }
+
+            p.observe(
+                TelemetryMode::Learn,
+                &input,
+                t + Duration::from_secs(tick - 1),
+            );
+        }
+
+        let at = t + Duration::from_secs(1);
+
+        let before = p.ranked(&key(), at);
+
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].block.block, 0);
+        assert_eq!(before[0].score, before[1].score);
+
+        let historical = Block {
+            volume: b"data.pak".to_vec(),
+            block: 1,
+        };
+
+        assert!(p.install_history(&key(), Some(ProfileHistory {
+            title_id: "PPSA12345".into(),
+            revision: "fixture".into(),
+            total_hot: 1,
+            rows: BTreeMap::from([(
+                historical.clone(),
+                HistoricalEvidence {
+                    hits: 128,
+                    last_seen_unix: 100,
+                },
+            )]),
+        })));
+
+        let after = p.ranked(&key(), at);
+
+        assert_eq!(after[0].block.block, 1);
+        assert_eq!(after[0].hits, before[1].hits);
+        assert_eq!(after[0].score, before[1].score);
+        assert_eq!(
+            after[0].average_latency_us,
+            before[1].average_latency_us
+        );
+
+        assert_eq!(p.historical_candidates(&key(), 1), vec![historical]);
+
+        // History is not recent starvation.
+        assert!(p.ranked(&key(), at + Duration::from_secs(10)).is_empty());
+    }
+
+    #[test]
+    fn historical_capacity_hold_protects_preparation_budget() {
+        let t = Instant::now();
+        let mut p = learned(t);
+
+        for i in 2..=65 {
+            p.observe(
+                TelemetryMode::Learn,
+                &batch(i + 1, 20_000),
+                t + Duration::from_secs(i),
+            );
+        }
+
+        assert!(p.install_history(&key(), Some(ProfileHistory {
+            title_id: "PPSA12345".into(),
+            revision: "fixture".into(),
+            total_hot: 32,
+            rows: BTreeMap::new(),
+        })));
+
+        let d = p.capacity(
+            &key(),
+            console(),
+            t + Duration::from_secs(65),
+        );
+
+        assert_eq!(d.recommended_mib, Some(8));
+        assert_eq!(d.reason, "hold_history");
+    }
+
+    #[test]
+    fn quiet_reader_does_not_shrink_an_occupied_map() {
+        let t = Instant::now();
+        let mut p = learned(t);
+
+        for i in 2..=65 {
+            p.observe(
+                TelemetryMode::Learn,
+                &batch(i + 1, 20_000),
+                t + Duration::from_secs(i),
+            );
+        }
+
+        let mut c = console();
+        c.used_blocks = Some(4);
+
+        let d = p.capacity(
+            &key(),
+            c,
+            t + Duration::from_secs(65),
+        );
+
+        assert_eq!(d.pressure, Some(false));
+        assert_eq!(d.recommended_mib, Some(8));
+        assert_eq!(d.reason, "hold_resident_map");
     }
 
     #[test]
