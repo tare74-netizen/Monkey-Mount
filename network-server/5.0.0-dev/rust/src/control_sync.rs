@@ -81,6 +81,19 @@ impl SyncRegistry {
         self.sessions
             .retain(|_, s| now.saturating_duration_since(s.touched) < RETENTION);
 
+        // A Manager preparation session may not overlap another
+        // current session reported by the same console endpoint.
+        if r.active_mode == MODE_PREPARATION
+            && self.sessions.iter().any(|(other, state)| {
+                other != &key
+                    && other.peer == peer
+                    && now.saturating_duration_since(state.touched)
+                        < ACTIVE_TIMEOUT
+            })
+        {
+            return Err(SyncError::Invalid);
+        }
+
         if !self.sessions.contains_key(&key) {
             if self.sessions.len() >= MAX_SESSIONS {
                 return Err(SyncError::Capacity);
@@ -104,6 +117,14 @@ impl SyncRegistry {
         }
 
         let old = decode_request(&s.payload).ok_or(SyncError::Invalid)?;
+
+        // A preparation session cannot turn into a game session,
+        // or vice versa, merely by changing its reported mode.
+        if (r.active_mode == MODE_PREPARATION)
+            != (old.active_mode == MODE_PREPARATION)
+        {
+            return Err(SyncError::Invalid);
+        }
 
         if r.sequence < old.sequence {
             return Err(SyncError::Invalid);
@@ -182,7 +203,19 @@ impl SyncRegistry {
                     && active(s)
             });
 
-        let (key, _) = matching.next()?;
+        let (key, selected) = matching.next()?;
+
+        let report = decode_request(&selected.payload)?;
+
+        if report.active_mode == MODE_PREPARATION
+            && self.sessions.iter().any(|(other, state)| {
+                other != key
+                    && other.peer == peer
+                    && active(state)
+            })
+        {
+            return None;
+        }
 
         if matching.next().is_some() {
             return None;
@@ -273,13 +306,21 @@ impl SyncRegistry {
             return None;
         }
 
-        if request.action != BUILD_CANCEL && report.active_mode != 2 {
+        if request.action == BUILD_INSPECT
+            && report.active_mode != MODE_PREPARATION
+        {
             return None;
         }
 
-        if request.action == BUILD_BEGIN
+        if request.action != BUILD_CANCEL
+            && !matches!(report.active_mode, 2 | MODE_PREPARATION)
+        {
+            return None;
+        }
+
+        if matches!(request.action, BUILD_BEGIN | BUILD_INSPECT)
             && (
-                report.usb_state != 2
+                !matches!(report.usb_state, 2 | USB_PREPARATION)
                 || report.build_done != 0
                 || report.build_total != 0
                 || state.pending.is_some_and(|p| p.expires > now)
@@ -416,6 +457,12 @@ impl SyncRegistry {
         }
 
         let r = decode_request(&s.payload)?;
+
+        // Manager preparation is pull-based OP13 only.
+        // Never send game mode or capacity commands to it.
+        if r.active_mode == MODE_PREPARATION {
+            return None;
+        }
 
         if command == CMD_SSD_CAPACITY {
             if r.max_mib == UNKNOWN_U32
@@ -640,6 +687,112 @@ mod tests {
         assert_eq!(snap["active_sessions"], 1);
         assert_eq!(snap["latest"]["target_mib"], 256);
         assert!(snap["latest"]["free_bytes"].is_null());
+    }
+
+    #[test]
+    fn preparation_rejects_overlapping_game_sessions() {
+        let now = Instant::now();
+        let mut registry = SyncRegistry::default();
+        let game = status();
+
+        registry.exchange(peer(), &body(&game), now).unwrap();
+
+        let mut prep = game.clone();
+        prep.session = 12;
+        prep.active_mode = MODE_PREPARATION;
+        prep.usb_state = USB_PREPARATION;
+        prep.learning_mode = 0;
+
+        assert_eq!(
+            registry.exchange(peer(), &body(&prep), now),
+            Err(SyncError::Invalid)
+        );
+
+        let later = now + ACTIVE_TIMEOUT;
+
+        registry.exchange(peer(), &body(&prep), later).unwrap();
+
+        let key = SyncKey::from_request(peer(), &prep);
+
+        assert!(
+            registry.issue(&key, CMD_DUAL, 0, 1000, later).is_none()
+        );
+
+        let inspect = BuildRequest {
+            archive: prep.archive,
+            session: prep.session,
+            sequence: prep.sequence,
+            action: BUILD_INSPECT,
+            ticket: 0,
+            start: 0,
+        };
+
+        assert_eq!(
+            registry.build_session(peer(), &inspect, later),
+            Some(key)
+        );
+
+        // A newly reported game prevents further preparation
+        // authorization without rejecting the game's heartbeat.
+        let mut next = game;
+        next.session = 13;
+
+        registry.exchange(
+            peer(), &body(&next), later
+        ).unwrap();
+
+        assert!(
+            registry.build_session(peer(), &inspect, later).is_none()
+        );
+
+        prep.sequence += 1;
+
+        assert_eq!(
+            registry.exchange(peer(), &body(&prep), later),
+            Err(SyncError::Invalid)
+        );
+    }
+
+    #[test]
+    fn preparation_session_cannot_change_into_game_mode() {
+        let now = Instant::now();
+        let mut registry = SyncRegistry::default();
+        let mut prep = status();
+
+        prep.active_mode = MODE_PREPARATION;
+        prep.usb_state = USB_PREPARATION;
+        prep.learning_mode = 0;
+
+        registry.exchange(peer(), &body(&prep), now).unwrap();
+
+        prep.sequence += 1;
+        prep.active_mode = 2;
+        prep.usb_state = 2;
+
+        assert_eq!(
+            registry.exchange(peer(), &body(&prep), now),
+            Err(SyncError::Invalid)
+        );
+    }
+
+    #[test]
+    fn preparation_inspection_rejected_for_dual_game() {
+        let now = Instant::now();
+        let mut registry = SyncRegistry::default();
+        let game = status();
+
+        registry.exchange(peer(), &body(&game), now).unwrap();
+
+        let inspect = BuildRequest {
+            archive: game.archive,
+            session: game.session,
+            sequence: game.sequence,
+            action: BUILD_INSPECT,
+            ticket: 0,
+            start: 0,
+        };
+
+        assert!(registry.build_session(peer(), &inspect, now).is_none());
     }
 
     #[test]

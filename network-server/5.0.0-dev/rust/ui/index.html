@@ -2789,10 +2789,10 @@ function renderControlSync(d){
        : 'Connected · '+registry.active_sessions+' active');
 
  show('intSyncMode',
-   ({1:'Single FREE',2:'Dual FREE'})[s.active_mode] || '—');
+   ({1:'Single FREE',2:'Dual FREE',3:'SSD preparation'})[s.active_mode] || '—');
 
  show('intSyncUsb',
-   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[
+   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',5:'Manager preparation'})[
       s.usb_state
    ] || '—');
 

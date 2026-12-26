@@ -272,6 +272,23 @@ impl ControlDispatcher {
                     return Reply::error(STATUS_INVALID);
                 };
 
+                if build.action == crate::control_wire::BUILD_INSPECT {
+                    let Some((store, _)) = self.inventory.as_ref() else {
+                        return Reply::error(STATUS_INVALID);
+                    };
+
+                    let Ok(store) = store.try_lock() else {
+                        return Reply::error(STATUS_OVERFLOW);
+                    };
+
+                    return match store.preparation_status_for_report(
+                        &key, build.sequence, now,
+                    ).and_then(|status| status.encode()) {
+                        Some(body) => Reply::ok(0, body.to_vec()),
+                        None => Reply::error(STATUS_INVALID),
+                    };
+                }
+
                 let rows = if build.action
                     == crate::control_wire::BUILD_BEGIN
                 {

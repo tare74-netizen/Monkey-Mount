@@ -1185,6 +1185,7 @@ struct InventoryUpload {
     last_reconcile: Option<Instant>,
     reconciliation: Option<DesiredReconciliation>,
     plan_error: Option<String>,
+    preparation_evidence: Option<DesiredEvidence>,
 }
 
 pub struct InventoryStore {
@@ -1291,6 +1292,7 @@ impl InventoryStore {
                     last_reconcile: None,
                     reconciliation: None,
                     plan_error: None,
+                    preparation_evidence: None,
                 },
             );
         }
@@ -1517,6 +1519,42 @@ impl InventoryStore {
             let state =
                 crate::ssd_planner::ConsoleState::from_sync(report);
 
+            // No current game telemetry is needed to prepare a
+            // previously learned title. Read verified saved history
+            // once per inventory assembly, retaining existing desired
+            // order and never deleting the persistent history.
+            let evidence = if report.active_mode
+                == crate::control_wire::MODE_PREPARATION
+            {
+                if upload.preparation_evidence.is_none() {
+                    let history = read_history(&self.base, &verified)?;
+
+                    let mut rows: Vec<_> =
+                        history.rows.into_iter().collect();
+
+                    rows.sort_unstable_by(|(ab, a), (bb, b)| {
+                        b.hits.cmp(&a.hits)
+                            .then_with(|| {
+                                b.last_seen_unix.cmp(&a.last_seen_unix)
+                            })
+                            .then_with(|| ab.cmp(bb))
+                    });
+
+                    upload.preparation_evidence = Some(DesiredEvidence {
+                        title_id: history.title_id,
+                        revision: history.revision,
+                        candidates: rows.into_iter()
+                            .take(MAX_HISTORY_ROWS)
+                            .map(|(block, _)| block)
+                            .collect(),
+                    });
+                }
+
+                upload.preparation_evidence.as_ref()
+            } else {
+                evidence
+            };
+
             reconcile_desired(
                 &self.base,
                 &verified,
@@ -1592,6 +1630,38 @@ impl InventoryStore {
         }
 
         self.preparation_copy_list(key, now)
+    }
+
+    /// Distinguish an empty plan, missing rows, insufficient room
+    /// and an unavailable/stale comparison without creating a lease.
+    pub fn preparation_status_for_report(
+        &self,
+        key: &crate::control_sync::SyncKey,
+        sequence: u64,
+        now: Instant,
+    ) -> Option<crate::control_wire::PreparationStatus> {
+        use crate::control_wire::*;
+
+        let upload = self.uploads.get(key)?;
+
+        if upload.last_report_sequence != sequence
+            || !Self::comparison_current(upload, now)
+        {
+            return None;
+        }
+
+        let plan = upload.reconciliation.as_ref()?;
+
+        let result = PreparationStatus {
+            desired: u32::try_from(plan.desired).ok()?,
+            missing: u32::try_from(plan.missing.len()).ok()?,
+            copyable: u32::try_from(plan.copyable.len()).ok()?,
+            room_blocks: upload.capacity
+                .and_then(|capacity| capacity.1)
+                .unwrap_or(UNKNOWN_U32),
+        };
+
+        result.valid().then_some(result)
     }
 
     fn desired_summary(&self, now: Instant) -> serde_json::Value {
@@ -2680,6 +2750,225 @@ mod tests {
         build.ticket = 0;
 
         assert_eq!(exchange(&build).status, STATUS_INVALID);
+    }
+
+    #[test]
+    fn offline_preparation_dispatch_uses_persisted_history() {
+        use crate::control_wire::*;
+        use crate::control_dispatch::ControlDispatcher;
+        use crate::live_telemetry::LiveTelemetry;
+        use crate::protocol::{Request, STATUS_OK, STATUS_INVALID};
+        use std::sync::Mutex;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        // Seed an earlier, independent learning session.
+        let mut previous = fixture.batch.clone();
+        let repeated = previous.events[0].clone();
+        previous.events.push(repeated);
+
+        {
+            let mut learning = PersistentLearning::new(base.clone());
+
+            learning.observe(
+                Arc::clone(&fixture.catalogue),
+                TelemetryMode::DeepLearn,
+                &previous,
+            ).unwrap();
+
+            learning.flush().unwrap();
+        }
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        // Existing desired block one is already resident.
+        // Historical block zero should be appended as missing.
+        write_desired(&base, &resolved, &[(0, 1)]).unwrap();
+
+        let store = Arc::new(Mutex::new(
+            InventoryStore::new(base.clone())
+        ));
+
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Off)
+        ));
+
+        let catalogue = Arc::clone(&fixture.catalogue);
+        let (tx, _rx) = crate::telemetry_queue::channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(engine)
+            .with_ssd_inventory(
+                Arc::clone(&store),
+                move || Arc::clone(&catalogue),
+            );
+
+        let peer = "127.0.0.1".parse().unwrap();
+
+        let request = |op, payload: Vec<u8>| Request {
+            op,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload,
+        };
+
+        let mut report = SyncRequest {
+            archive: fixture.batch.archive,
+            session: 109,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: MODE_PREPARATION,
+            usb_state: USB_PREPARATION,
+            learning_mode: 0,
+            used_blocks: 1,
+            min_mib: 64,
+            target_mib: 64,
+            max_mib: 128,
+            free_bytes: 1024 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let heartbeat = |r: &SyncRequest<'_>| {
+            let mut body = [0; MAX_BODY];
+            let n = r.encode(&mut body).unwrap();
+
+            dispatcher.execute_from(
+                request(OP_CONTROL_SYNC, body[..n].to_vec()),
+                peer,
+            )
+        };
+
+        let exchange = |r: &BuildRequest| {
+            dispatcher.execute_from(
+                request(OP_SSD_BUILD, r.encode().unwrap().to_vec()),
+                peer,
+            )
+        };
+
+        let response = heartbeat(&report);
+
+        assert_eq!(response.status, STATUS_OK);
+        assert_eq!(
+            decode_reply(&response.body).unwrap().command,
+            CMD_NONE
+        );
+
+        let mut build = BuildRequest {
+            archive: report.archive,
+            session: report.session,
+            sequence: 1,
+            action: BUILD_INSPECT,
+            ticket: 0,
+            start: 0,
+        };
+
+        // No real inventory is available yet.
+        assert_eq!(exchange(&build).status, STATUS_INVALID);
+
+        let mut row = [0u8; 16];
+        row[4..8].copy_from_slice(&1u32.to_le_bytes());
+        row[8..12].copy_from_slice(
+            &(BLOCK_BYTES as u32).to_le_bytes()
+        );
+
+        let page = InventoryPage {
+            archive: report.archive,
+            session: report.session,
+            sequence: 1,
+            epoch: 1,
+            total: 1,
+            start: 0,
+            records: &row,
+        };
+
+        let mut body = [0; MAX_BODY];
+        let n = page.encode(&mut body).unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, body[..n].to_vec()),
+                peer,
+            ).status,
+            STATUS_OK
+        );
+
+        report.sequence = 2;
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        build.sequence = 2;
+
+        let inspection = exchange(&build);
+        assert_eq!(inspection.status, STATUS_OK);
+
+        let status =
+            decode_preparation_status(&inspection.body).unwrap();
+
+        assert_eq!(status.desired, 2);
+        assert_eq!(status.missing, 1);
+        assert_eq!(status.copyable, 1);
+
+        // Existing desired ordering is preserved.
+        assert_eq!(
+            read_desired(&base, &resolved).unwrap().unwrap(),
+            vec![(0, 1), (0, 0)]
+        );
+
+        build.action = BUILD_BEGIN;
+
+        let grant = exchange(&build);
+        assert_eq!(grant.status, STATUS_OK);
+
+        let grant = decode_build_reply(&grant.body).unwrap();
+
+        assert_eq!(grant.total, 1);
+        assert_eq!(grant.base_used, 1);
+
+        build.ticket = grant.ticket;
+        build.action = BUILD_PAGE;
+
+        let page = exchange(&build);
+        assert_eq!(page.status, STATUS_OK);
+
+        let page = decode_build_reply(&page.body).unwrap();
+
+        assert_eq!(decode_build_row(page.rows), Some((0, 0)));
+
+        // Explicitly report one additional published block.
+        report.sequence = 3;
+        report.used_blocks = 2;
+        report.build_done = 1;
+        report.build_total = 1;
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        build.sequence = 3;
+        build.action = BUILD_RENEW;
+
+        assert_eq!(exchange(&build).status, STATUS_OK);
+
+        build.action = BUILD_FINISH;
+
+        let finished = exchange(&build);
+        assert_eq!(finished.status, STATUS_OK);
+
+        assert_eq!(
+            decode_build_reply(&finished.body).unwrap().lease_ms,
+            0
+        );
+
+        // Reading historical evidence did not remove the old profile.
+        let history = read_history(&base, &resolved).unwrap();
+
+        assert_eq!(history.total_hot, 1);
+        assert_eq!(history.rows.values().next().unwrap().hits, 2);
     }
 
     #[test]

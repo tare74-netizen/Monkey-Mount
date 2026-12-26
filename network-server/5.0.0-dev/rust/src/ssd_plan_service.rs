@@ -3,7 +3,7 @@
 
 use crate::config::TelemetryMode;
 use crate::control_sync::ACTIVE_TIMEOUT;
-use crate::control_wire::SyncRequest;
+use crate::control_wire::{SyncRequest, USB_PREPARATION};
 use crate::learning_session::SessionKey;
 use crate::ssd_planner::{
     CapacityDecision, ConsoleState, RankedBlock, SsdPlanner,
@@ -101,11 +101,12 @@ impl BuildLease {
     fn usable(&self, state: ConsoleState, now: Instant) -> bool {
         if now >= self.expires
             || state.target_mib != Some(self.ticket.target_mib)
-            || !matches!(state.usb_state, 2 | 3 | 4)
             || if self.prepared_owner().is_some() {
-                !matches!(state.learning_mode, 0..=2)
+                !matches!(state.usb_state, 2 | 3 | 4 | USB_PREPARATION)
+                    || !matches!(state.learning_mode, 0..=2)
             } else {
-                !matches!(state.learning_mode, 1 | 2)
+                !matches!(state.usb_state, 2 | 3 | 4)
+                    || !matches!(state.learning_mode, 1 | 2)
             }
         {
             return false;
@@ -686,7 +687,7 @@ impl SsdPlanService {
 
         if c.sequence != sequence
             || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
-            || c.state.usb_state != 2
+            || !matches!(c.state.usb_state, 2 | USB_PREPARATION)
             || !matches!(c.state.learning_mode, 0..=2)
             || c.reported_done != Some(0)
             || c.reported_total != Some(0)
@@ -774,6 +775,7 @@ impl SsdPlanService {
         use crate::control_wire::*;
 
         if !request.valid()
+            || request.action == BUILD_INSPECT
             || request.archive != key.archive
             || request.session != key.session
         {
@@ -881,7 +883,9 @@ impl SsdPlanService {
                 // A prepared plan contains only missing blocks.
                 // Completion must report the actual map growth, and USB
                 // must already have been returned to its normal reader.
-                if c.state.usb_state != 2
+                if !matches!(
+                    c.state.usb_state, 2 | USB_PREPARATION
+                )
                     || c.reported_done != Some(ticket.total_rows)
                     || c.state.used_blocks
                         != ticket.base_used_blocks

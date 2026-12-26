@@ -7,6 +7,13 @@ pub const REQUEST_HEAD: usize = 82;
 pub const REPLY_LEN: usize = 41;
 pub const MAX_LEASE_MS: u32 = 10_000;
 
+// Manager preparation is not a running Single or Dual game.
+pub const MODE_PREPARATION: u8 = 3;
+
+// Local preparation owns the USB/SSD preparation resources.
+// This is a reported state, not proof of a physical file lock.
+pub const USB_PREPARATION: u8 = 5;
+
 pub const UNKNOWN_U32: u32 = u32::MAX;
 pub const UNKNOWN_U64: u64 = u64::MAX;
 
@@ -47,10 +54,11 @@ pub struct SyncRequest<'a> {
     pub ack_id: u64,
     pub ack_state: u8,
 
-    // 0 unknown, 1 Single, 2 Dual.
+    // 0 unknown, 1 Single, 2 Dual, 3 Manager preparation.
     pub active_mode: u8,
 
-    // 0 unknown, 1 unavailable, 2 reader, 3 parked, 4 copying.
+    // 0 unknown, 1 unavailable, 2 reader, 3 parked,
+    // 4 game-time copying, 5 Manager preparation.
     pub usb_state: u8,
 
     // 0 off, 1 LEARN, 2 DEEP LEARN, 255 unknown.
@@ -75,8 +83,12 @@ impl SyncRequest<'_> {
             || self.sequence == 0
             || self.ack_state > ACK_CANCELLED
             || (self.ack_id == 0) != (self.ack_state == ACK_NONE)
-            || self.active_mode > 2
-            || self.usb_state > 4
+            || self.active_mode > MODE_PREPARATION
+            || self.usb_state > USB_PREPARATION
+            || (self.active_mode == MODE_PREPARATION)
+                != (self.usb_state == USB_PREPARATION)
+            || (self.active_mode == MODE_PREPARATION
+                && (self.learning_mode != 0 || self.ack_id != 0))
             || !matches!(self.learning_mode, 0..=2 | 255)
             || self.root.len() > MAX_BODY - REQUEST_HEAD
         {
@@ -855,6 +867,10 @@ pub const BUILD_RENEW: u8 = 3;
 pub const BUILD_FINISH: u8 = 4;
 pub const BUILD_CANCEL: u8 = 5;
 
+// Read-only inspection of a fresh, reconciled preparation inventory.
+// Does not grant a ticket or authorize writes.
+pub const BUILD_INSPECT: u8 = 6;
+
 pub const BUILD_REQUEST_LEN: usize = 49;
 pub const BUILD_REPLY_HEAD: usize = 33;
 pub const BUILD_PAGE_ROWS: usize = 64;
@@ -882,7 +898,9 @@ impl BuildRequest {
         }
 
         match self.action {
-            BUILD_BEGIN => self.ticket == 0 && self.start == 0,
+            BUILD_BEGIN | BUILD_INSPECT => {
+                self.ticket == 0 && self.start == 0
+            }
 
             BUILD_PAGE => self.ticket != 0,
 
@@ -1136,5 +1154,150 @@ mod build_wire_tests {
         let n = reply.encode(&mut b).unwrap();
 
         assert_eq!(decode_build_reply(&b[..n]), Some(reply));
+    }
+}
+
+
+pub const PREPARATION_STATUS_LEN: usize = 20;
+
+/// A fresh desired/resident comparison, not a build reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparationStatus {
+    pub desired: u32,
+    pub missing: u32,
+    pub copyable: u32,
+    // UNKNOWN_U32 means actual available space is unknown.
+    pub room_blocks: u32,
+}
+
+impl PreparationStatus {
+    pub fn valid(&self) -> bool {
+        self.desired <= INVENTORY_MAX_BLOCKS
+            && self.missing <= self.desired
+            && self.copyable <= self.missing
+            && if self.room_blocks == UNKNOWN_U32 {
+                self.copyable == 0
+            } else {
+                self.room_blocks <= INVENTORY_MAX_BLOCKS
+                    && self.copyable <= self.room_blocks
+            }
+    }
+
+    pub fn encode(&self) -> Option<[u8; PREPARATION_STATUS_LEN]> {
+        if !self.valid() {
+            return None;
+        }
+
+        let mut b = [0; PREPARATION_STATUS_LEN];
+
+        b[..4].copy_from_slice(b"MSP1");
+        b[4..8].copy_from_slice(&self.desired.to_be_bytes());
+        b[8..12].copy_from_slice(&self.missing.to_be_bytes());
+        b[12..16].copy_from_slice(&self.copyable.to_be_bytes());
+        b[16..20].copy_from_slice(&self.room_blocks.to_be_bytes());
+
+        Some(b)
+    }
+}
+
+pub fn decode_preparation_status(b: &[u8]) -> Option<PreparationStatus> {
+    if b.len() != PREPARATION_STATUS_LEN || &b[..4] != b"MSP1" {
+        return None;
+    }
+
+    let status = PreparationStatus {
+        desired: get32(b, 4)?,
+        missing: get32(b, 8)?,
+        copyable: get32(b, 12)?,
+        room_blocks: get32(b, 16)?,
+    };
+
+    status.valid().then_some(status)
+}
+
+#[cfg(test)]
+mod preparation_wire_tests {
+    use super::*;
+
+    #[test]
+    fn preparation_mode_has_distinct_truthful_state() {
+        let mut request = SyncRequest {
+            archive: [1; 16],
+            session: 11,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: MODE_PREPARATION,
+            usb_state: USB_PREPARATION,
+            learning_mode: 0,
+            used_blocks: 0,
+            min_mib: 64,
+            target_mib: 128,
+            max_mib: 256,
+            free_bytes: UNKNOWN_U64,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        };
+
+        let mut b = [0u8; MAX_BODY];
+
+        let n = request.encode(&mut b).unwrap();
+
+        assert_eq!(decode_request(&b[..n]), Some(request));
+
+        request.learning_mode = 1;
+        assert!(request.encode(&mut b).is_none());
+        request.learning_mode = 0;
+
+        request.usb_state = 2;
+        assert!(request.encode(&mut b).is_none());
+
+        request.usb_state = USB_PREPARATION;
+        request.active_mode = 2;
+        assert!(request.encode(&mut b).is_none());
+    }
+
+    #[test]
+    fn preparation_inspection_is_read_only_and_bounds_checked() {
+        let mut request = BuildRequest {
+            archive: [1; 16],
+            session: 11,
+            sequence: 2,
+            action: BUILD_INSPECT,
+            ticket: 0,
+            start: 0,
+        };
+
+        assert_eq!(
+            decode_build_request(&request.encode().unwrap()),
+            Some(request)
+        );
+
+        request.ticket = 1;
+        assert!(request.encode().is_none());
+
+        let mut status = PreparationStatus {
+            desired: 10,
+            missing: 4,
+            copyable: 2,
+            room_blocks: 2,
+        };
+
+        assert_eq!(
+            decode_preparation_status(&status.encode().unwrap()),
+            Some(status)
+        );
+
+        status.room_blocks = UNKNOWN_U32;
+
+        assert!(status.encode().is_none());
+
+        status.copyable = 0;
+
+        assert_eq!(
+            decode_preparation_status(&status.encode().unwrap()),
+            Some(status)
+        );
     }
 }
