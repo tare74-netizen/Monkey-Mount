@@ -138,7 +138,8 @@ fn control_free_bytes(data: c_int, meta: c_int) -> Option<u64> {
 }
 
 /// CONTROL-only state. Never called by the DATA readers.
-/// Capacity limits remain fixed until dynamic capacity is enabled.
+/// Report configured bounds and the current initial target.
+/// Runtime target changes and map resizing are not enabled yet.
 pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
     use ampr_format::control_wire::{UNKNOWN_U32, UNKNOWN_U64};
 
@@ -159,10 +160,17 @@ pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
         );
     }
 
-    let limit = dual_config().ssd_mib.min(MAX_SLOTS / 4);
+    let (min, target, max) = dual_config().ssd_bounds();
+    let map_limit = MAX_SLOTS / 4;
     let free_bytes = control_free_bytes(data, meta).unwrap_or(UNKNOWN_U64);
 
-    (MAP.count(), limit, limit, limit, free_bytes)
+    (
+        MAP.count(),
+        min.min(map_limit),
+        target.min(map_limit),
+        max.min(map_limit),
+        free_bytes,
+    )
 }
 
 /// Copies one block, reads it back from the SSD, then publishes it.

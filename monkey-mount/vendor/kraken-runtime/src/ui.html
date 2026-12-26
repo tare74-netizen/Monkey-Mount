@@ -177,10 +177,18 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 </select></label>
 <label>SSD Assist
 <input name="ssd" type="checkbox"></label>
-<label>SSD capacity (MiB)
+<label>SSD minimum capacity (MiB)
+<input name="ssd_min_mib" type="number"
+min="64" max="16384" step="1" value="1024">
+</label>
+<label>SSD initial target (MiB)
 <input name="ssd_mib" type="number"
 min="64" max="16384" step="1" value="1024">
-<small>64 MiB - 16 GiB. Applies after Mount.</small>
+</label>
+<label>SSD maximum capacity (MiB)
+<input name="ssd_max_mib" type="number"
+min="64" max="16384" step="1" value="1024">
+<small>64 MiB - 16 GiB. Equal limits keep capacity fixed. Runtime resizing is not enabled yet.</small>
 </label>
 <label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>Adaptive USB <input name="adaptive" type="checkbox"></label><label>I/O meter <input name="meter" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
@@ -1258,12 +1266,16 @@ function dfApply(v){const f=$('df-form').elements;
 f.namedItem('telemetry').value=String(v.telemetry??0);
 f.namedItem('ssd').checked=Number(v.ssd??0)===1;
 f.namedItem('ssd_mib').value=String(v.ssd_mib??1024);
+f.namedItem('ssd_min_mib').value=String(v.ssd_min_mib??v.ssd_mib??1024);
+f.namedItem('ssd_max_mib').value=String(v.ssd_max_mib??v.ssd_mib??1024);
 for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
 async function dfLoad(){try{dfApply(await bnReq('dual-free'));}catch(e){$('df-status').textContent='Settings unavailable: '+String(e.message||e);}}
 $('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={
 telemetry:Number(f.namedItem('telemetry').value),
 ssd:f.namedItem('ssd').checked?1:0,
-ssd_mib:Number(f.namedItem('ssd_mib').value)
+ssd_mib:Number(f.namedItem('ssd_mib').value),
+ssd_min_mib:Number(f.namedItem('ssd_min_mib').value),
+ssd_max_mib:Number(f.namedItem('ssd_max_mib').value)
 };for(const k of dfFlags)v[k]=f.namedItem(k).checked?1:0;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])v[k]=Number(f.namedItem(k).value);try{dfApply(await bnReq('dual-free',v));$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';}catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}};
 void dfLoad();
 function dfActive(line){const a=String(line||'').trim().split(/\s+/);if(a.length!==14||a[0]!=='A1'||a[13]!=='END')return {text:'Running settings: not reported yet (first Dual read, AMPR 0.5.2)',meter:null};const n=a.slice(1,-1).map(Number);return {meter:n[11],text:'Running: FREE '+(n[0]?'ON':'OFF')+' · readers USB '+n[1]+' LAN '+n[2]+' · adaptive '+(n[3]?'ON':'OFF')+' · USB '+n[4]/1048576+'/'+n[5]/1048576+'/'+n[6]/1048576+' MiB · '+n[7]+'/'+n[8]+' ms · fill '+n[9]+'% · gap '+n[10]+' MiB · meter '+(n[11]?'ON':'OFF')};}

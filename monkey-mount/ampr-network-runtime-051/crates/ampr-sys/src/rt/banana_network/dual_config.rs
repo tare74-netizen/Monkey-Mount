@@ -1,5 +1,5 @@
 //! Dual reader settings. Staged by the manager as /app0/banana-dual.conf and
-//! read once per mount; never consulted in Single mode.
+//! read once per mount; shared by Single and Dual readers.
 use super::free_adaptive::FreeSettings;
 
 #[derive(Clone, Copy)]
@@ -9,9 +9,12 @@ pub struct DualConfig {
     pub meter: bool,
     /// Read metadata to the Network Server: 0 off, 1 LEARN, 2 DEEP LEARN.
     pub telemetry: u8,
-    /// Serve and build the SSD block map, within `ssd_mib`.
+    /// Serve the SSD block map when enabled.
     pub ssd: bool,
+    /// Initial target; retains the legacy capacity setting name.
     pub ssd_mib: u32,
+    pub ssd_min_mib: u32,
+    pub ssd_max_mib: u32,
     pub usb: FreeSettings,
 }
 
@@ -21,12 +24,19 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_mib: 1024, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_mib: 1024, ssd_min_mib: 1024, ssd_max_mib: 1024, usb: FreeSettings::default() }
+    }
+
+    /// Configured minimum, initial target and maximum in MiB.
+    pub fn ssd_bounds(&self) -> (u32, u32, u32) {
+        (self.ssd_min_mib, self.ssd_mib, self.ssd_max_mib)
     }
 
     /// `key=value` lines. Any unknown key or bad value rejects the whole file.
     pub fn parse(text: &[u8]) -> Option<Self> {
         let mut c = Self::defaults();
+        let mut ssd_min = None;
+        let mut ssd_max = None;
         for line in core::str::from_utf8(text).ok()?.lines() {
             if line.trim().is_empty() {
                 continue;
@@ -45,6 +55,12 @@ impl DualConfig {
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
                 "ssd_mib" => c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?,
+                "ssd_min_mib" => {
+                    ssd_min = Some(u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?);
+                }
+                "ssd_max_mib" => {
+                    ssd_max = Some(u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?);
+                }
                 "adaptive" => c.usb.adaptive = flag()?,
                 "initial" => c.usb.initial_bytes = u32::try_from(n).ok()?,
                 "min" => c.usb.min_bytes = u32::try_from(n).ok()?,
@@ -56,6 +72,14 @@ impl DualConfig {
                 _ => return None,
             }
         }
+        // Old configurations remain fixed at their chosen capacity.
+        c.ssd_min_mib = ssd_min.unwrap_or(c.ssd_mib);
+        c.ssd_max_mib = ssd_max.unwrap_or(c.ssd_mib);
+
+        if c.ssd_min_mib > c.ssd_mib || c.ssd_mib > c.ssd_max_mib {
+            return None;
+        }
+
         c.usb.valid().then_some(c)
     }
 }
@@ -71,6 +95,36 @@ mod tests {
         let c = DualConfig::parse(b"free=0\nlanes=1\nmeter=1\nadaptive=0\ninitial=8388608\n").unwrap();
         assert!(!c.free && c.meter && c.lan_lanes == 1 && !c.usb.adaptive);
         assert_eq!(c.usb.initial_bytes, 8 << 20);
+    }
+
+    #[test]
+    fn legacy_ssd_capacity_remains_fixed() {
+        let c = DualConfig::parse(b"ssd=1\nssd_mib=8192\n").unwrap();
+        assert_eq!(c.ssd_bounds(), (8192, 8192, 8192));
+        assert_eq!(DualConfig::defaults().ssd_bounds(), (1024, 1024, 1024));
+    }
+
+    #[test]
+    fn explicit_ssd_bounds_are_order_independent() {
+        let c = DualConfig::parse(
+            b"ssd_max_mib=8192\nssd_min_mib=512\nssd=1\nssd_mib=2048\n"
+        ).unwrap();
+
+        assert!(c.ssd);
+        assert_eq!(c.ssd_bounds(), (512, 2048, 8192));
+    }
+
+    #[test]
+    fn rejects_invalid_ssd_bounds() {
+        for bad in [
+            &b"ssd_min_mib=2048\nssd_mib=1024\n"[..],
+            b"ssd_max_mib=512\nssd_mib=1024\n",
+            b"ssd_min_mib=63\n",
+            b"ssd_max_mib=16385\n",
+            b"ssd_min_mib=4294967296\n",
+        ] {
+            assert!(DualConfig::parse(bad).is_none());
+        }
     }
 
     #[test]
