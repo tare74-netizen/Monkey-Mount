@@ -234,7 +234,7 @@ impl Session {
         if span == 0
             || span > 5_000_000
             || sample.mode != old.mode
-            || !matches!(sample.mode, 1 | 2)
+            || sample.mode != 2
             || dual > span.saturating_add(1)
             || sample.dual_episodes < old.dual_episodes
             || sample.single_reads < old.single_reads
@@ -250,12 +250,9 @@ impl Session {
             self.reset_wait();
         }
 
-        let pressure = if sample.mode == 2 {
-            dual > 0
-        } else {
-            // Single is cumulative worker-time, not engine wall-time.
-            single > 0
-        };
+        // Only confirmed whole-pool Dual starvation is used here.
+        // Single worker-time remains an independent telemetry metric.
+        let pressure = dual > 0;
 
         self.valid_wait_at = Some(now);
 
@@ -315,6 +312,20 @@ fn valid_name(name: &[u8]) -> bool {
 }
 
 impl SsdPlanner {
+    pub fn has_recent_evidence(
+        &self, key: &SessionKey, now: Instant,
+    ) -> bool {
+        self.sessions.get(key).is_some_and(|s| {
+            now.saturating_duration_since(s.touched) < EVIDENCE_TTL
+        })
+    }
+
+    pub fn current_pressure(
+        &self, key: &SessionKey, now: Instant,
+    ) -> Option<bool> {
+        self.sessions.get(key).and_then(|s| s.pressure(now))
+    }
+
     pub fn tracked_sessions(&self) -> usize {
         self.sessions.len()
     }
@@ -906,6 +917,31 @@ mod tests {
             &key(),
             t + Duration::from_secs(1)
         ).is_empty());
+    }
+
+    #[test]
+    fn single_worker_time_is_not_whole_pool_pressure() {
+        let now = Instant::now();
+        let mut p = SsdPlanner::default();
+
+        let mut first = batch(1, 0);
+        let mut second = batch(2, 0);
+
+        first.data_wait.as_mut().unwrap().mode = 1;
+
+        let wait = second.data_wait.as_mut().unwrap();
+        wait.mode = 1;
+        wait.single_worker_wait_us = 500_000;
+        wait.single_reads = 2;
+
+        p.observe(TelemetryMode::Learn, &first, now);
+
+        let t = now + Duration::from_secs(1);
+
+        p.observe(TelemetryMode::Learn, &second, t);
+
+        assert_eq!(p.current_pressure(&key(), t), None);
+        assert!(p.ranked(&key(), t).is_empty());
     }
 
     #[test]

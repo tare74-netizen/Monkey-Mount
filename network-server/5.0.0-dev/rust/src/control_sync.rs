@@ -163,6 +163,42 @@ impl SyncRegistry {
         Ok(SyncReply::idle(r.session, r.sequence))
     }
 
+    pub fn plan_session(
+        &self,
+        peer: IpAddr,
+        archive: &[u8; 16],
+        root: &[u8],
+        now: Instant,
+    ) -> Option<SessionKey> {
+        let active = |s: &Session| {
+            now.saturating_duration_since(s.touched) < ACTIVE_TIMEOUT
+        };
+
+        let mut matching = self.sessions.iter()
+            .filter(|(k, s)| {
+                k.peer == peer
+                    && &k.session.archive == archive
+                    && k.session.root.as_slice() == root
+                    && active(s)
+            });
+
+        let (key, _) = matching.next()?;
+
+        if matching.next().is_some() {
+            return None;
+        }
+
+        if self.sessions.iter().any(|(other, s)| {
+            other.peer != peer
+                && other.session == key.session
+                && active(s)
+        }) {
+            return None;
+        }
+
+        Some(key.session.clone())
+    }
+
     /// Management snapshot only. Stale and unknown data stay explicit.
     pub fn snapshot(&self, now: Instant) -> serde_json::Value {
         let retained = self.sessions.values()

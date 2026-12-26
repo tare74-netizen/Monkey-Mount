@@ -42,6 +42,7 @@ pub struct LiveTelemetry {
     sessions: SessionTracker,
     blocks: BlockLearning,
     timing: TimingEngine,
+    ssd_plans: crate::ssd_plan_service::SsdPlanService,
     last_session: Option<SessionKey>,
     last_update: Option<SessionUpdate>,
 }
@@ -54,6 +55,7 @@ impl LiveTelemetry {
             sessions: SessionTracker::default(),
             blocks: BlockLearning::default(),
             timing: TimingEngine::default(),
+            ssd_plans: Default::default(),
             last_session: None,
             last_update: None,
         }
@@ -81,7 +83,10 @@ impl LiveTelemetry {
             "observed_bytes": s.observed_bytes,
             "rejected_blocks": s.rejected_blocks,
             "tracked_sessions": self.sessions.len(),
-            "evicted_sessions": self.sessions.evicted()
+            "evicted_sessions": self.sessions.evicted(),
+            "ssd_planner": self.ssd_plans.summary(
+                self.mode, std::time::Instant::now()
+            )
         })
     }
 
@@ -165,6 +170,30 @@ impl LiveTelemetry {
         })
     }
 
+    pub fn ssd_sync(
+        &mut self,
+        request: &crate::control_wire::SyncRequest<'_>,
+        now: std::time::Instant,
+    ) {
+        if self.mode.enabled() {
+            self.ssd_plans.sync(request, now);
+        }
+    }
+
+    pub fn ssd_page(
+        &mut self,
+        key: &SessionKey,
+        start: u32,
+        map_blocks: u32,
+        now: std::time::Instant,
+    ) -> Option<Vec<u8>> {
+        if !self.mode.enabled() {
+            return None;
+        }
+
+        self.ssd_plans.page(key, start, map_blocks, now)
+    }
+
     pub fn last_timing(&self) -> Option<TimingStats> {
         self.timing.snapshot(self.last_session.as_ref()?)
     }
@@ -241,6 +270,9 @@ impl LiveTelemetry {
         }
 
         self.blocks.observe(self.mode, batch);
+        self.ssd_plans.observe(
+            self.mode, batch, std::time::Instant::now()
+        );
 
         // Live timing is independent of persistent learning.
         self.last_session = self.timing.observe(TelemetryMode::DeepLearn, batch);

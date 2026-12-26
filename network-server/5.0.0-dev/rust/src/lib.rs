@@ -81,6 +81,7 @@ pub mod learning_blocks;
 pub mod learning_timing;
 
 pub mod ssd_planner;
+pub mod ssd_plan_service;
 
 pub mod live_telemetry;
 

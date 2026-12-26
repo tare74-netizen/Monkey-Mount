@@ -1245,7 +1245,19 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   </div>
   <div class="line">
    <span>CONTROL plan service</span>
-   <span>Not implemented</span>
+   <span id="intSsdPlannerState">Waiting for CONTROL</span>
+  </div>
+  <div class="line">
+   <span>SSD candidate blocks</span>
+   <span id="intSsdCandidates">—</span>
+  </div>
+  <div class="line">
+   <span>Recommended SSD capacity</span>
+   <span id="intSsdRecommended">—</span>
+  </div>
+  <div class="line">
+   <span>Capacity decision</span>
+   <span id="intSsdReason">—</span>
   </div>
   <div class="line">
    <span>Learned block count</span>
@@ -2571,6 +2583,27 @@ function intelligenceMode(mode){
 function renderLearningStatistics(d){
  const l=d.learning || {};
  const available=l.available===true;
+
+ const p=l.ssd_planner || {};
+ const decision=p.decision || {};
+
+ show('intSsdPlannerState',p.available===true
+  ? 'Online / read-only planning'
+  : 'Waiting for CONTROL or measurement');
+
+ show('intSsdCandidates',
+  Number.isFinite(decision.candidate_blocks)
+   ? decision.candidate_blocks.toLocaleString()
+   : '—');
+
+ show('intSsdRecommended',
+  Number.isFinite(decision.recommended_mib)
+   ? decision.recommended_mib.toLocaleString()+' MiB'
+   : '—');
+
+ show('intSsdReason',
+  String(decision.reason || p.reason || 'Unavailable')
+   .replaceAll('_',' '));
 
  const fields={
   intBlocks:'learned_blocks',

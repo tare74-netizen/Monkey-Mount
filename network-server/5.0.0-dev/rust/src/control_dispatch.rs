@@ -99,6 +99,7 @@ use crate::telemetry_queue::{MAX_EVENT_BYTES, SubmitResult, TelemetrySender};
 pub struct ControlDispatcher {
     telemetry: TelemetrySender,
     sync: std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>>,
+    planner: Option<std::sync::Arc<std::sync::Mutex<crate::live_telemetry::LiveTelemetry>>>,
 }
 
 impl ControlDispatcher {
@@ -106,7 +107,18 @@ impl ControlDispatcher {
         Self {
             telemetry,
             sync: Default::default(),
+            planner: None,
         }
+    }
+
+    pub fn with_ssd_planner(
+        mut self,
+        planner: std::sync::Arc<
+            std::sync::Mutex<crate::live_telemetry::LiveTelemetry>
+        >,
+    ) -> Self {
+        self.planner = Some(planner);
+        self
     }
 
     pub fn sync_registry(
@@ -144,19 +156,77 @@ impl ControlDispatcher {
                 }
             }
 
-            // OP10 is reserved for the SSD Assist worker.
-            Ok(Some(ControlOperation::SsdPlan)) => Reply::error(STATUS_INVALID),
+            Ok(Some(ControlOperation::SsdPlan)) => {
+                let Some(query) =
+                    crate::ssd_plan_service::decode_request(&request.payload)
+                else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let Some(planner) = self.planner.as_ref() else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let now = std::time::Instant::now();
+
+                let key = {
+                    let Ok(registry) = self.sync.try_lock() else {
+                        return Reply::error(STATUS_OVERFLOW);
+                    };
+
+                    registry.plan_session(
+                        peer, &query.archive, query.root, now
+                    )
+                };
+
+                let Some(key) = key else {
+                    return Reply::error(STATUS_INVALID);
+                };
+
+                let Ok(mut engine) = planner.try_lock() else {
+                    return Reply::error(STATUS_OVERFLOW);
+                };
+
+                match engine.ssd_page(
+                    &key, query.start, query.map_blocks, now
+                ) {
+                    Some(body) => Reply::ok(0, body),
+                    None => Reply::error(STATUS_INVALID),
+                }
+            }
 
             Ok(Some(ControlOperation::Sync)) => {
                 let Ok(mut state) = self.sync.lock() else {
                     return Reply::error(STATUS_IO);
                 };
 
-                match state.exchange(
-                    peer,
-                    &request.payload,
-                    std::time::Instant::now(),
-                ) {
+                let now = std::time::Instant::now();
+
+                let result = state.exchange(
+                    peer, &request.payload, now,
+                );
+
+                let reported = result.as_ref().ok()
+                    .and_then(|_| {
+                        crate::control_wire::decode_request(&request.payload)
+                    })
+                    .filter(|r| {
+                        state.plan_session(peer, &r.archive, r.root, now)
+                            .is_some_and(|key| key.session == r.session)
+                    });
+
+                // Never hold both CONTROL and planner locks together.
+                drop(state);
+
+                if let (Some(planner), Some(reported)) =
+                    (self.planner.as_ref(), reported)
+                {
+                    if let Ok(mut engine) = planner.try_lock() {
+                        engine.ssd_sync(&reported, now);
+                    }
+                }
+
+                match result {
                     Ok(reply) => match reply.encode() {
                         Some(body) => Reply::ok(0, body.to_vec()),
                         None => Reply::error(STATUS_IO),
@@ -347,5 +417,179 @@ mod dispatcher_tests {
         assert_eq!(u32::from_be_bytes(wire[8..12].try_into().unwrap()), 42);
 
         assert_eq!(&wire[12..24], &[0u8; 12]);
+    }
+}
+
+#[cfg(test)]
+mod ssd_live_tests {
+    use super::*;
+    use crate::config::TelemetryMode;
+    use crate::control_wire::{SyncRequest, CMD_NONE, MAX_BODY};
+    use crate::live_telemetry::LiveTelemetry;
+    use crate::protocol::*;
+    use crate::telemetry_queue::channel;
+    use std::sync::{Arc, Mutex};
+
+    fn request(op: u32, payload: Vec<u8>) -> Request {
+        Request {
+            op,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload,
+        }
+    }
+
+    fn mtl3(tick: u64, waited: u64) -> Vec<u8> {
+        let mut b = b"MTL3".to_vec();
+
+        b.extend_from_slice(&[7; 16]);
+        b.extend_from_slice(&11u64.to_be_bytes());
+        b.extend_from_slice(&0u64.to_be_bytes());
+
+        b.extend_from_slice(&7u16.to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.extend_from_slice(b"fixture");
+
+        b.push(1);
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.push(8);
+        b.extend_from_slice(b"data.pak");
+
+        let end = tick * 1_000_000 - 100;
+
+        b.extend_from_slice(&end.to_be_bytes());
+        b.extend_from_slice(&0u64.to_be_bytes());
+        b.extend_from_slice(&262144u32.to_be_bytes());
+        b.extend_from_slice(&400u32.to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+
+        b.push(2);
+        b.push(1);
+
+        b.extend_from_slice(&tick.to_be_bytes());
+        b.extend_from_slice(&(end - 500).to_be_bytes());
+        b.extend_from_slice(&(end - 400).to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+
+        b.push(2);
+
+        for word in [
+            tick * 1_000_000,
+            2,
+            waited,
+            u64::from(waited != 0),
+            0,
+            0,
+            0,
+        ] {
+            b.extend_from_slice(&word.to_be_bytes());
+        }
+
+        b
+    }
+
+    #[test]
+    fn ssd_live_wire_plan_is_peer_scoped_and_read_only() {
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Learn)
+        ));
+
+        {
+            let mut s = engine.lock().unwrap();
+            s.process(&mtl3(1, 0)).unwrap();
+            s.process(&mtl3(2, 20_000)).unwrap();
+        }
+
+        let (tx, _rx) = channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(Arc::clone(&engine));
+
+        let mut query = b"SSD1".to_vec();
+
+        query.extend_from_slice(&[7; 16]);
+        query.push(0);
+        query.extend_from_slice(&0u32.to_be_bytes());
+        query.extend_from_slice(&0u32.to_be_bytes());
+        query.extend_from_slice(&7u16.to_be_bytes());
+        query.extend_from_slice(b"fixture");
+
+        assert_eq!(
+            dispatcher.execute(
+                request(OP_SSD_PLAN, query.clone())
+            ).status,
+            STATUS_INVALID
+        );
+
+        let status = SyncRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 2,
+            usb_state: 2,
+            learning_mode: 1,
+            used_blocks: 0,
+            min_mib: 0,
+            target_mib: 8,
+            max_mib: 64,
+            free_bytes: 2 * 1024 * 1024 * 1024,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        };
+
+        let mut body = [0; MAX_BODY];
+        let n = status.encode(&mut body).unwrap();
+
+        let reply = dispatcher.execute(
+            request(OP_CONTROL_SYNC, body[..n].to_vec())
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        assert_eq!(
+            crate::control_wire::decode_reply(&reply.body)
+                .unwrap().command,
+            CMD_NONE
+        );
+
+        let reply = dispatcher.execute(
+            request(OP_SSD_PLAN, query.clone())
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+        assert_eq!(reply.body.len(), 13);
+        assert_eq!(&reply.body[1..9], b"data.pak");
+        assert_eq!(&reply.body[9..13], &[0; 4]);
+
+        let other = "127.0.0.2".parse().unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_PLAN, query.clone()),
+                other
+            ).status,
+            STATUS_INVALID
+        );
+
+        let summary = engine.lock().unwrap().learning_summary();
+
+        assert_eq!(summary["ssd_planner"]["available"], true);
+        assert_eq!(summary["ssd_planner"]["execution_enabled"], false);
+        assert_eq!(
+            summary["ssd_planner"]["decision"]["candidate_blocks"],
+            1
+        );
+
+        query[20] = 1;
+
+        assert_eq!(
+            dispatcher.execute(request(OP_SSD_PLAN, query)).status,
+            STATUS_INVALID
+        );
     }
 }

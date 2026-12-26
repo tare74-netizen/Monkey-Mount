@@ -65,7 +65,8 @@ impl ControlService {
             state.process(payload)
         })?;
 
-        let dispatcher = ControlDispatcher::new(sender);
+        let dispatcher = ControlDispatcher::new(sender)
+            .with_ssd_planner(Arc::clone(&telemetry));
         let sync = dispatcher.sync_registry();
 
         let runtime =
