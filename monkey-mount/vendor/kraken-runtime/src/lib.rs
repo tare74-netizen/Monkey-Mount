@@ -22,6 +22,8 @@ mod network;
 mod network_launch;
 mod dual_free;
 mod ssd_prepare;
+mod ssd_control_wire;
+mod ssd_control;
 mod network_cleanup;
 mod source_guard;
 mod register;

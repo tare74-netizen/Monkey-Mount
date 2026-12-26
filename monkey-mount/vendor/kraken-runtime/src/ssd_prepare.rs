@@ -200,6 +200,10 @@ pub(crate) struct VerifiedReplica {
 }
 
 impl VerifiedReplica {
+    pub(crate) fn archive_id(&self) -> [u8; 16] {
+        self.archive
+    }
+
     pub(crate) fn from_plan(
         plan: &[u8],
         archive: [u8; 16],
