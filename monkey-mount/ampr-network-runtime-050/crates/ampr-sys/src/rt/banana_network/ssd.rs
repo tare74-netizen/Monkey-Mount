@@ -14,6 +14,10 @@ static MAP: Map = Map::new();
 static DATA: AtomicI32 = AtomicI32::new(-1);
 static META: AtomicI32 = AtomicI32::new(-1);
 
+/// Stable local cache ownership, held for the runtime lifetime.
+/// Never unlink or replace banana-ssd.lock while this cache exists.
+static OWNER: AtomicI32 = AtomicI32::new(-1);
+
 /// Zero means the configured initial target. Updated by CONTROL only.
 static RUN_TARGET_MIB: AtomicU32 = AtomicU32::new(0);
 
@@ -68,8 +72,35 @@ fn sync(fd: c_int) -> bool {
     unsafe { sys::resolve_kernel::<Fsync>(c"fsync") }.is_some_and(|f| unsafe { f(fd) } == 0)
 }
 fn open(path: &CStr) -> c_int {
-    // RDWR|CREAT. Truncation is explicitly ordered below.
-    unsafe { sys::real_posix_open(path.as_ptr(), 0x202, 0o644) }
+    // RDWR|CREAT|NOFOLLOW. Never truncate while opening.
+    unsafe { sys::real_posix_open(path.as_ptr(), 0x302, 0o644) }
+}
+
+/// The Manager uses this same physical lock file before preparing
+/// the cache outside gameplay. Unsupported locking disables SSD
+/// assist, not the normal LAN/USB read chain.
+fn lock_cache() -> c_int {
+    type Flock = unsafe extern "C" fn(c_int, c_int) -> c_int;
+
+    let Some(flock) =
+        (unsafe { sys::resolve_kernel::<Flock>(c"flock") })
+    else {
+        return -1;
+    };
+
+    let fd = open(c"/app0/banana-ssd.lock");
+
+    if fd < 0 {
+        return -1;
+    }
+
+    // FreeBSD LOCK_EX | LOCK_NB.
+    if unsafe { flock(fd, 2 | 4) } != 0 {
+        unsafe { sys::real_physical_close(fd); }
+        return -1;
+    }
+
+    fd
 }
 
 type Lseek = unsafe extern "C" fn(c_int, i64, c_int) -> i64;
@@ -106,16 +137,26 @@ pub(crate) fn init(index: &ZstdIndex) {
         return;
     }
 
+    let owner = lock_cache();
+
+    if owner < 0 {
+        return;
+    }
+
     let meta = open(c"/app0/banana-ssd.map");
 
     if meta < 0 {
+        unsafe { sys::real_physical_close(owner); }
         return;
     }
 
     let data = open(c"/app0/banana-ssd.dat");
 
     if data < 0 {
-        unsafe { sys::real_physical_close(meta); }
+        unsafe {
+            sys::real_physical_close(meta);
+            sys::real_physical_close(owner);
+        }
         return;
     }
 
@@ -183,11 +224,13 @@ pub(crate) fn init(index: &ZstdIndex) {
         unsafe {
             sys::real_physical_close(meta);
             sys::real_physical_close(data);
+            sys::real_physical_close(owner);
         }
 
         return;
     }
 
+    OWNER.store(owner, Ordering::Release);
     META.store(meta, Ordering::Release);
     DATA.store(data, Ordering::Release);
 }

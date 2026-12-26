@@ -41,3 +41,18 @@ _Static_assert((available_type)-1 < 0,
 static int (*const checked_fstatfs_signature)(
     int, struct statfs *
 ) = fstatfs;
+
+
+/* Stable local cache ownership and physical-file opening ABI. */
+#include <sys/file.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+
+_Static_assert(LOCK_EX == 2, "Unexpected LOCK_EX");
+_Static_assert(LOCK_NB == 4, "Unexpected LOCK_NB");
+_Static_assert(O_RDWR == 2, "Unexpected O_RDWR");
+_Static_assert(O_CREAT == 0x200, "Unexpected O_CREAT");
+_Static_assert(O_NOFOLLOW == 0x100, "Unexpected O_NOFOLLOW");
+_Static_assert(SYS_flock == 131, "Unexpected flock syscall");
+
+static int (*const checked_flock_signature)(int, int) = flock;

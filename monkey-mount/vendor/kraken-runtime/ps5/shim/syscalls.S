@@ -30,6 +30,7 @@ PS5_CHECKED __wrap_fchmodat, 490
 PS5_CHECKED __wrap_fchown, 123
 PS5_CHECKED __wrap_fchownat, 491
 PS5_CHECKED __wrap_fexecve, 492
+PS5_CHECKED __wrap_flock, 131
 PS5_CHECKED __wrap_fpathconf, 192
 PS5_CHECKED __wrap_fstatat, 493
 PS5_CHECKED __wrap_fstatfs, 397

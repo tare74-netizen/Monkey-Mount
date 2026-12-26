@@ -9,6 +9,7 @@
 -Wl,--wrap=fchown
 -Wl,--wrap=fchownat
 -Wl,--wrap=fexecve
+-Wl,--wrap=flock
 -Wl,--wrap=fork
 -Wl,--wrap=fpathconf
 -Wl,--wrap=fstatat
