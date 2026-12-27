@@ -1291,6 +1291,15 @@ pub(crate) unsafe fn dual_drain_usb(
 
     let count = {
         let _lock = PACK_M.lock();
+
+        // FREE USB parking and claims are serialized by PACK_M.
+        // Inline (FREE off) retains its existing scheduling.
+        if adaptive.is_some()
+            && !super::worker::dual_readers::usb_claim_allowed()
+        {
+            return 0;
+        }
+
         unsafe {
             let Some(head) = dual_head_locked(state) else {
                 return 0;

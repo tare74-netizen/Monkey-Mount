@@ -492,6 +492,8 @@ pub(crate) fn telemetry_run(
     stop: &dyn Fn() -> bool,
     pause_ms: &dyn Fn(u32),
     status: &dyn Fn() -> (u8, u8),
+    apply_mode: &dyn Fn(u8, u64) -> bool,
+    restore_mode: &dyn Fn(),
 ) {
     use ampr_format::control_wire as cw;
     use crate::rt::ssd_copy::PreparedBuild;
@@ -669,33 +671,59 @@ pub(crate) fn telemetry_run(
                     ).ok_or(Error::Invalid)?;
 
                     if !cursor.observe_with(session, &reply, |command, argument| {
-                        if command != cw::CMD_SSD_CAPACITY
-                            || sent_at == 0
+                        if sent_at == 0
                             || stop()
                             || build.is_some()
                             || !ssd::control_worker_idle()
-                        {
-                            return cw::ACK_REJECTED;
-                        }
-
-                        let (mode, usb) = status();
-
-                        if mode != 2
-                            || usb != 2
                             || !matches!(dual_config().telemetry, 1 | 2)
                         {
                             return cw::ACK_REJECTED;
                         }
 
-                        // Conservatively include the complete request RTT.
+                        // Count the complete request RTT against the lease.
                         let deadline = sent_at.saturating_add(
                             u64::from(reply.lease_ms) * 1_000_000
                         );
 
-                        if ssd::apply_capacity(argument, deadline) {
-                            cw::ACK_DONE
-                        } else {
-                            cw::ACK_REJECTED
+                        let now = sys::monotonic_ns();
+
+                        if now == 0 || now >= deadline {
+                            return cw::ACK_REJECTED;
+                        }
+
+                        match command {
+                            cw::CMD_SINGLE | cw::CMD_DUAL => {
+                                let target = if command == cw::CMD_SINGLE {
+                                    1
+                                } else {
+                                    2
+                                };
+
+                                if argument != 0
+                                    || !split_enabled()
+                                    || !dual_config().free
+                                    || !apply_mode(target, deadline)
+                                {
+                                    cw::ACK_REJECTED
+                                } else {
+                                    cw::ACK_DONE
+                                }
+                            }
+
+                            cw::CMD_SSD_CAPACITY => {
+                                let (mode, usb) = status();
+
+                                if mode == 2
+                                    && usb == 2
+                                    && ssd::apply_capacity(argument, deadline)
+                                {
+                                    cw::ACK_DONE
+                                } else {
+                                    cw::ACK_REJECTED
+                                }
+                            }
+
+                            _ => cw::ACK_REJECTED,
                         }
                     }) {
                         return Err(Error::Invalid);
@@ -897,6 +925,7 @@ pub(crate) fn telemetry_run(
                         }
                     }
                 } else {
+                    restore_mode();
                     cancel_ssd_build(&mut build);
                     inventory.reset();
                 }
@@ -905,6 +934,7 @@ pub(crate) fn telemetry_run(
             })();
 
             if synced.is_err() {
+                restore_mode();
                 cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
@@ -991,6 +1021,7 @@ pub(crate) fn telemetry_run(
                     }
 
                     Err(_) => {
+                        restore_mode();
                         inventory.reset();
                         conn = None;
 
@@ -1095,7 +1126,19 @@ pub(crate) fn telemetry_run(
         let len = if wait_due {
             let (mode, _) = status();
 
-            if let Some(sample) = super::pack::data_wait_snapshot(mode) {
+            // CONTROL reports the active reader assignment.
+            // MTL3 mode 2 identifies the shared-queue wait measurement,
+            // including runtime Single on that same queue. Never mix
+            // this wall-clock counter with legacy Single summed times.
+            let measurement_mode = if mode == 1 && split_enabled() {
+                2
+            } else {
+                mode
+            };
+
+            if let Some(sample) =
+                super::pack::data_wait_snapshot(measurement_mode)
+            {
                 if let Some(extended) = telemetry::append_wait(
                     &mut body,
                     len,
@@ -1145,6 +1188,7 @@ pub(crate) fn telemetry_run(
             Err(_) => {
                 // Ambiguous delivery must not cause duplicate learning.
                 TELEMETRY.lose(n as u64);
+                restore_mode();
                 cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
@@ -1155,6 +1199,7 @@ pub(crate) fn telemetry_run(
         }
     }
 
+    restore_mode();
     cancel_ssd_build(&mut build);
     TELEMETRY.enabled.store(false, Ordering::Release);
 }

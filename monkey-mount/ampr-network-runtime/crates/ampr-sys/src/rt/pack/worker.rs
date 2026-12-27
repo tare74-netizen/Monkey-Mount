@@ -1397,17 +1397,115 @@ pub(crate) mod dual_readers {
                 return false;
             }
             // Recheck under PACK_M: a pause request broadcasts while holding it.
-            if USB_GATE.running() || USB_GATE.parked() {
+            if !USB_GATE.pause_requested() {
                 DUAL_CV.wait(&mut g);
             }
         }
     }
 
-    /// Stops new USB claims. Poll `usb_parked` before using the volume.
-    pub(crate) fn pause_usb() {
+    /// Stops new FREE USB claims under the same lock as the claim.
+    /// The caller owns the SSD builder reservation only on success.
+    pub(crate) fn pause_usb() -> bool {
         let _g = PACK_M.lock();
-        USB_GATE.request();
+
+        if WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            || STATE.load(Ordering::Acquire) != READY
+            || !USB_GATE.request()
+        {
+            return false;
+        }
+
         DUAL_CV.notify_all();
+        true
+    }
+
+    /// Called by the FREE reader with PACK_M already held.
+    pub(crate) fn usb_claim_allowed() -> bool {
+        USB_GATE.running()
+    }
+
+    /// Release only a runtime mode reservation, never the SSD builder.
+    fn restore_runtime_mode() {
+        let _g = PACK_M.lock();
+
+        if USB_GATE.resume_mode() {
+            DUAL_CV.notify_all();
+        }
+    }
+
+    /// Keep the existing shared FREE queue and LAN readers.
+    /// Mode 1 parks USB; mode 2 restores its normal participation.
+    ///
+    /// The control thread waits only for a bounded reader handshake.
+    /// It never waits with PACK_M held and never performs disk I/O.
+    fn apply_runtime_mode(
+        mode: u8,
+        deadline: u64,
+        sleep: &dyn Fn(u32),
+    ) -> bool {
+        let now = crate::rt::sys::monotonic_ns();
+
+        if now == 0 || now >= deadline || !matches!(mode, 1 | 2) {
+            return false;
+        }
+
+        // Do not monopolize the CONTROL telemetry sender.
+        let until = deadline.min(now.saturating_add(500_000_000));
+
+        {
+            let _g = PACK_M.lock();
+            let now = crate::rt::sys::monotonic_ns();
+
+            if now == 0
+                || now >= until
+                || STATE.load(Ordering::Acquire) != READY
+                || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            {
+                return false;
+            }
+
+            if mode == 2 {
+                if USB_GATE.running() {
+                    return true;
+                }
+
+                if USB_GATE.resume_mode() {
+                    DUAL_CV.notify_all();
+                    return true;
+                }
+
+                // Builder ownership cannot be overridden.
+                return false;
+            }
+
+            if USB_GATE.mode_parked() {
+                return true;
+            }
+
+            if !USB_GATE.request_mode() {
+                return false;
+            }
+
+            DUAL_CV.notify_all();
+        }
+
+        loop {
+            let now = crate::rt::sys::monotonic_ns();
+
+            if now == 0
+                || now >= until
+                || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            {
+                restore_runtime_mode();
+                return false;
+            }
+
+            if USB_GATE.mode_parked() {
+                return true;
+            }
+
+            sleep(10);
+        }
     }
 
     pub(crate) fn usb_parked() -> bool {
@@ -1432,15 +1530,11 @@ pub(crate) mod dual_readers {
         };
 
         let take = || {
-            if stop()
-                || STATE.load(Ordering::Acquire) != READY
-                || !USB_GATE.running()
-            {
+            if stop() {
                 return false;
             }
 
-            pause_usb();
-            true
+            pause_usb()
         };
 
         crate::rt::banana_network::ssd::run_copy_worker(
@@ -1493,7 +1587,9 @@ pub(crate) mod dual_readers {
         let status = || {
             let ready = STATE.load(Ordering::Acquire) == READY;
 
-            let mode = if !crate::rt::banana_network::split_enabled() {
+            let mode = if !crate::rt::banana_network::split_enabled()
+                || (ready && USB_GATE.mode_parked())
+            {
                 1
             } else if ready {
                 2
@@ -1509,7 +1605,7 @@ pub(crate) mod dual_readers {
             {
                 // Builder owns the USB reservation, including parking.
                 4
-            } else if ready && USB_GATE.parked() {
+            } else if ready && (USB_GATE.parked() || USB_GATE.mode_parked()) {
                 3
             } else if ready && USB_GATE.running() {
                 2
@@ -1520,7 +1616,17 @@ pub(crate) mod dual_readers {
             (mode, usb)
         };
 
-        telemetry_run(&stop, &sleep, &status);
+        let apply = |mode, deadline| {
+            apply_runtime_mode(mode, deadline, &sleep)
+        };
+
+        telemetry_run(
+            &stop,
+            &sleep,
+            &status,
+            &apply,
+            &restore_runtime_mode,
+        );
         core::ptr::null_mut()
     }
 
