@@ -208,6 +208,15 @@ impl LiveTelemetry {
         }
     }
 
+    pub fn ssd_reserve_shrink(
+        &mut self,
+        key: &SessionKey,
+        sequence: u64,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        self.ssd_plans.reserve_shrink(key, sequence, now)
+    }
+
     pub fn ssd_prepared_exchange(
         &mut self,
         key: &SessionKey,

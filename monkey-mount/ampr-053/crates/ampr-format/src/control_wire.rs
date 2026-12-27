@@ -870,6 +870,7 @@ pub const BUILD_CANCEL: u8 = 5;
 // Read-only inspection of a fresh, reconciled preparation inventory.
 // Does not grant a ticket or authorize writes.
 pub const BUILD_INSPECT: u8 = 6;
+pub const BUILD_SHRINK: u8 = 7;
 
 pub const BUILD_REQUEST_LEN: usize = 49;
 pub const BUILD_REPLY_HEAD: usize = 33;
@@ -898,7 +899,7 @@ impl BuildRequest {
         }
 
         match self.action {
-            BUILD_BEGIN | BUILD_INSPECT => {
+            BUILD_BEGIN | BUILD_INSPECT | BUILD_SHRINK => {
                 self.ticket == 0 && self.start == 0
             }
 
@@ -1299,5 +1300,175 @@ mod preparation_wire_tests {
             decode_preparation_status(&status.encode().unwrap()),
             Some(status)
         );
+    }
+}
+
+
+// Offline-only bounded physical eviction grant.
+// Rows contain an exact physical slot and its BSSD0001 record.
+pub const SHRINK_MAX_ROWS: usize = 32;
+pub const SHRINK_LEASE_MS: u32 = 4000;
+pub const SHRINK_ROW_BYTES: usize = 20;
+pub const SHRINK_REPLY_HEAD: usize = 24;
+pub const SHRINK_REPLY_MAX: usize =
+    SHRINK_REPLY_HEAD + SHRINK_MAX_ROWS * SHRINK_ROW_BYTES;
+
+pub fn decode_shrink_row(
+    row: &[u8],
+) -> Option<(u32, [u8; INVENTORY_RECORD])> {
+    if row.len() != SHRINK_ROW_BYTES {
+        return None;
+    }
+
+    let slot = get32(row, 0)?;
+
+    let record: [u8; INVENTORY_RECORD] =
+        row[4..].try_into().ok()?;
+
+    let block = u32::from_le_bytes(
+        record[4..8].try_into().ok()?
+    );
+
+    let length = u32::from_le_bytes(
+        record[8..12].try_into().ok()?
+    );
+
+    if slot >= INVENTORY_MAX_BLOCKS
+        || record[2..4] != [0; 2]
+        || block >= 1 << 24
+        || !(1..=262144).contains(&length)
+    {
+        return None;
+    }
+
+    Some((slot, record))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShrinkGrant<'a> {
+    pub sequence: u64,
+    pub base_used: u32,
+    pub target_mib: u32,
+    pub lease_ms: u32,
+    pub rows: &'a [u8],
+}
+
+impl ShrinkGrant<'_> {
+    pub fn valid(&self) -> bool {
+        if self.sequence == 0
+            || self.base_used > INVENTORY_MAX_BLOCKS
+            || !(1..=INVENTORY_MAX_BLOCKS / 4).contains(&self.target_mib)
+            || self.rows.len() % SHRINK_ROW_BYTES != 0
+            || self.rows.len() > SHRINK_MAX_ROWS * SHRINK_ROW_BYTES
+        {
+            return false;
+        }
+
+        if self.rows.is_empty() {
+            return self.lease_ms == 0;
+        }
+
+        if self.lease_ms == 0 || self.lease_ms > SHRINK_LEASE_MS {
+            return false;
+        }
+
+        let mut previous = self.base_used;
+
+        for (i, row) in self.rows.chunks_exact(SHRINK_ROW_BYTES).enumerate() {
+            let Some((slot, _)) = decode_shrink_row(row) else {
+                return false;
+            };
+
+            if slot >= previous
+                || slot >= self.base_used.saturating_sub(i as u32)
+            {
+                return false;
+            }
+
+            previous = slot;
+        }
+
+        true
+    }
+
+    pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+        if !self.valid() {
+            return None;
+        }
+
+        let n = SHRINK_REPLY_HEAD + self.rows.len();
+        let b = out.get_mut(..n)?;
+
+        b[..4].copy_from_slice(b"MSE1");
+        b[4..12].copy_from_slice(&self.sequence.to_be_bytes());
+        b[12..16].copy_from_slice(&self.base_used.to_be_bytes());
+        b[16..20].copy_from_slice(&self.target_mib.to_be_bytes());
+        b[20..24].copy_from_slice(&self.lease_ms.to_be_bytes());
+        b[24..].copy_from_slice(self.rows);
+
+        Some(n)
+    }
+}
+
+pub fn decode_shrink_grant(b: &[u8]) -> Option<ShrinkGrant<'_>> {
+    if b.len() < SHRINK_REPLY_HEAD
+        || b.len() > SHRINK_REPLY_MAX
+        || &b[..4] != b"MSE1"
+    {
+        return None;
+    }
+
+    let grant = ShrinkGrant {
+        sequence: get64(b, 4)?,
+        base_used: get32(b, 12)?,
+        target_mib: get32(b, 16)?,
+        lease_ms: get32(b, 20)?,
+        rows: &b[SHRINK_REPLY_HEAD..],
+    };
+
+    grant.valid().then_some(grant)
+}
+
+#[cfg(test)]
+mod shrink_wire_tests {
+    use super::*;
+
+    #[test]
+    fn shrink_grant_requires_exact_descending_slots() {
+        let mut rows = [0u8; 2 * SHRINK_ROW_BYTES];
+
+        rows[0..4].copy_from_slice(&3u32.to_be_bytes());
+        rows[12..16].copy_from_slice(&262144u32.to_le_bytes());
+
+        rows[20..24].copy_from_slice(&1u32.to_be_bytes());
+        rows[28..32].copy_from_slice(&1u32.to_le_bytes());
+        rows[32..36].copy_from_slice(&262144u32.to_le_bytes());
+
+        let grant = ShrinkGrant {
+            sequence: 10,
+            base_used: 4,
+            target_mib: 1,
+            lease_ms: SHRINK_LEASE_MS,
+            rows: &rows,
+        };
+
+        let mut b = [0; SHRINK_REPLY_MAX];
+        let n = grant.encode(&mut b).unwrap();
+
+        assert_eq!(decode_shrink_grant(&b[..n]), Some(grant));
+
+        let mut expired = grant;
+        expired.lease_ms = 0;
+        assert!(expired.encode(&mut b).is_none());
+
+        let mut duplicate_rows = rows;
+        duplicate_rows[20..24].copy_from_slice(&3u32.to_be_bytes());
+
+        let duplicate = ShrinkGrant {
+            rows: &duplicate_rows,
+            ..grant
+        };
+
+        assert!(!duplicate.valid());
     }
 }

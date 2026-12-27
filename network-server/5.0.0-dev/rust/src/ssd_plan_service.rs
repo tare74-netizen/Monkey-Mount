@@ -207,6 +207,8 @@ struct Console {
     last_capacity_attempt: Option<Instant>,
     plan: Option<FrozenPlan>,
     build: Option<BuildLease>,
+    shrink_until: Option<Instant>,
+    last_shrink_sequence: u64,
     reported_done: Option<u32>,
     reported_total: Option<u32>,
     last_prepared_sequence: u64,
@@ -320,10 +322,11 @@ impl SsdPlanService {
         {
             let victim = self.consoles.iter()
                 .filter(|(_, c)| {
-                    now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
-                        || c.build.as_ref().map_or(true, |b| {
-                            !b.usable(c.state, now)
-                        })
+                    !c.shrink_until.is_some_and(|until| now < until)
+                        && (now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+                            || c.build.as_ref().map_or(true, |b| {
+                                !b.usable(c.state, now)
+                            }))
                 })
                 .min_by_key(|(_, c)| c.touched)
                 .map(|(k, _)| k.clone());
@@ -347,6 +350,8 @@ impl SsdPlanService {
                 last_capacity_attempt: None,
                 plan: None,
                 build: None,
+                shrink_until: None,
+                last_shrink_sequence: 0,
                 reported_done: None,
                 reported_total: None,
                 last_prepared_sequence: 0,
@@ -552,6 +557,7 @@ impl SsdPlanService {
 
         if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
             || c.state.used_blocks != Some(map_blocks)
+            || c.shrink_until.is_some_and(|until| now < until)
             || c.build.as_ref().is_some_and(|b| b.usable(c.state, now))
         {
             return None;
@@ -603,6 +609,52 @@ impl SsdPlanService {
         encode_page(&c.plan.as_ref()?.rows, start)
     }
 
+    /// A short, non-renewable offline shrink window.
+    /// No simultaneous copy reservation is allowed.
+    pub fn reserve_shrink(
+        &mut self,
+        key: &SessionKey,
+        sequence: u64,
+        now: Instant,
+    ) -> Option<Instant> {
+        let c = self.consoles.get_mut(key)?;
+
+        if c.sequence != sequence
+            || sequence <= c.last_shrink_sequence
+            || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
+            || c.state.usb_state != USB_PREPARATION
+            || c.state.learning_mode != 0
+            || c.reported_done != Some(0)
+            || c.reported_total != Some(0)
+            || c.shrink_until.is_some_and(|until| now < until)
+            || c.build.as_ref().is_some_and(|b| b.usable(c.state, now))
+        {
+            return None;
+        }
+
+        c.state.copy_room_blocks()?;
+
+        let used = c.state.used_blocks?;
+        let target = c.state.target_mib?;
+        let free = c.state.free_bytes?;
+
+        if used <= target.checked_mul(4)?
+            && free >= crate::ssd_planner::FREE_RESERVE_BYTES
+        {
+            return None;
+        }
+
+        let deadline = now.checked_add(Duration::from_millis(
+            u64::from(crate::control_wire::SHRINK_LEASE_MS)
+        ))?;
+
+        c.plan = None;
+        c.shrink_until = Some(deadline);
+        c.last_shrink_sequence = sequence;
+
+        Some(deadline)
+    }
+
     /// Internal reservation API. No CONTROL command is issued here.
     pub fn begin_build(
         &mut self,
@@ -615,6 +667,7 @@ impl SsdPlanService {
             || c.state.usb_state != 2
             || !matches!(c.state.learning_mode, 1 | 2)
             || self.planner.current_pressure(key, now) != Some(true)
+            || c.shrink_until.is_some_and(|until| now < until)
             || c.build.as_ref().is_some_and(|b| b.usable(c.state, now))
         {
             return None;
@@ -686,6 +739,7 @@ impl SsdPlanService {
         let c = self.consoles.get_mut(key)?;
 
         if c.sequence != sequence
+            || c.shrink_until.is_some_and(|until| now < until)
             || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
             || !matches!(c.state.usb_state, 2 | USB_PREPARATION)
             || !matches!(c.state.learning_mode, 0..=2)
@@ -775,7 +829,7 @@ impl SsdPlanService {
         use crate::control_wire::*;
 
         if !request.valid()
-            || request.action == BUILD_INSPECT
+            || matches!(request.action, BUILD_INSPECT | BUILD_SHRINK)
             || request.archive != key.archive
             || request.session != key.session
         {
@@ -1133,6 +1187,68 @@ mod tests {
                 single_reads: 0,
             }),
         }
+    }
+
+    #[test]
+    fn shrink_reservation_excludes_copy_until_expiry() {
+        let now = Instant::now();
+
+        let mut service = SsdPlanService::default();
+        let mut report = status();
+
+        report.active_mode = crate::control_wire::MODE_PREPARATION;
+        report.usb_state = USB_PREPARATION;
+        report.learning_mode = 0;
+        report.used_blocks = 1;
+        report.free_bytes = crate::ssd_planner::FREE_RESERVE_BYTES - 1;
+
+        let key = SessionKey {
+            archive: report.archive,
+            root: report.root.to_vec(),
+            session: report.session,
+        };
+
+        service.sync(&report, now);
+
+        assert!(
+            service.reserve_shrink(&key, 1, now).is_some()
+        );
+
+        assert!(
+            service.reserve_shrink(&key, 1, now).is_none()
+        );
+
+        report.sequence = 2;
+        report.free_bytes = 1024 * 1024 * 1024;
+
+        let next = now + Duration::from_secs(1);
+
+        service.sync(&report, next);
+
+        let rows = vec![crate::ssd_planner::Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block: 1,
+        }];
+
+        let peer = "127.0.0.1".parse().unwrap();
+
+        assert!(
+            service.begin_prepared(
+                &key, peer, 2, Some(rows.clone()), next,
+            ).is_none()
+        );
+
+        report.sequence = 3;
+
+        let later = now + Duration::from_secs(5);
+
+        service.sync(&report, later);
+
+        assert!(
+            service.begin_prepared(
+                &key, peer, 3, Some(rows), later,
+            ).is_some()
+        );
     }
 
     #[test]

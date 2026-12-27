@@ -272,6 +272,95 @@ impl ControlDispatcher {
                     return Reply::error(STATUS_INVALID);
                 };
 
+                if build.action == crate::control_wire::BUILD_SHRINK {
+                    use crate::control_wire::*;
+
+                    let Some((store, snapshot)) = self.inventory.as_ref() else {
+                        return Reply::error(STATUS_INVALID);
+                    };
+
+                    let deadline = {
+                        let Ok(mut engine) = planner.try_lock() else {
+                            return Reply::error(STATUS_OVERFLOW);
+                        };
+
+                        let Some(deadline) = engine.ssd_reserve_shrink(
+                            &key.session,
+                            build.sequence,
+                            std::time::Instant::now(),
+                        ) else {
+                            return Reply::error(STATUS_INVALID);
+                        };
+
+                        deadline
+                    };
+
+                    // No planner or registry lock held during disk I/O.
+                    let reservation = {
+                        let Ok(mut store) = store.try_lock() else {
+                            return Reply::error(STATUS_OVERFLOW);
+                        };
+
+                        let catalogue = snapshot();
+
+                        match store.reserve_shrink_for_report(
+                            &catalogue,
+                            &key,
+                            build.sequence,
+                            std::time::Instant::now(),
+                            deadline,
+                        ) {
+                            Ok(value) => value,
+
+                            Err(e) if e.kind() ==
+                                std::io::ErrorKind::InvalidData =>
+                            {
+                                return Reply::error(STATUS_INVALID);
+                            }
+
+                            Err(_) => {
+                                return Reply::error(STATUS_IO);
+                            }
+                        }
+                    };
+
+                    let lease_ms = if reservation.rows.is_empty() {
+                        0
+                    } else {
+                        let remaining = deadline
+                            .saturating_duration_since(
+                                std::time::Instant::now()
+                            )
+                            .as_millis()
+                            .min(u128::from(SHRINK_LEASE_MS))
+                            as u32;
+
+                        if remaining == 0 {
+                            return Reply::error(STATUS_INVALID);
+                        }
+
+                        remaining
+                    };
+
+                    let grant = ShrinkGrant {
+                        sequence: build.sequence,
+                        base_used: reservation.base_used,
+                        target_mib: reservation.target_mib,
+                        lease_ms,
+                        rows: &reservation.rows,
+                    };
+
+                    let mut body = vec![0; SHRINK_REPLY_MAX];
+
+                    return match grant.encode(&mut body) {
+                        Some(n) => {
+                            body.truncate(n);
+                            Reply::ok(0, body)
+                        }
+                        None => Reply::error(STATUS_INVALID),
+                    };
+                }
+
                 if build.action == crate::control_wire::BUILD_INSPECT {
                     let Some((store, _)) = self.inventory.as_ref() else {
                         return Reply::error(STATUS_INVALID);

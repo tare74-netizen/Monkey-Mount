@@ -899,7 +899,7 @@ impl PersistentLearning {
             "history_error": self.history_error,
             "storage": self.base.display().to_string(),
             "map_synchronized": false,
-            "persistent_eviction_history": false
+            "persistent_eviction_history": true
         })
     }
 }
@@ -1064,6 +1064,198 @@ fn write_desired(
     atomic_write(&desired_path(base, &resolved.id), &bytes)
 }
 
+// Separate, title/revision-scoped durable eviction history.
+// 0: reserved, not proof of deletion.
+// 1: subsequently observed absent in a complete title inventory.
+// 2: subsequently observed resident again.
+//
+// Every state permanently protects the row from a new automatic
+// eviction grant. Learning observations remain completely unchanged.
+type EvictionHistory = BTreeMap<DesiredBlock, u8>;
+
+const EVICTION_MAGIC: &[u8; 8] = b"MSEVG001";
+
+fn eviction_path(base: &Path, id: &ProfileId) -> PathBuf {
+    id.directory(base).join("ssd-map").join("eviction-guard.bin")
+}
+
+fn read_evictions(
+    base: &Path,
+    resolved: &Resolved,
+) -> io::Result<EvictionHistory> {
+    let path = eviction_path(base, &resolved.id);
+
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(BTreeMap::new());
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut bytes = Vec::new();
+
+    file.take(DESIRED_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+
+    if bytes.len() < DESIRED_HEAD + 32
+        || bytes.len() > DESIRED_LIMIT
+        || &bytes[..8] != EVICTION_MAGIC
+        || &bytes[8..40] != resolved.id.archive.as_bytes()
+        || &bytes[40..104] != resolved.id.revision.as_bytes()
+    {
+        return Err(invalid("Invalid eviction history identity"));
+    }
+
+    let count = u32::from_be_bytes(
+        bytes[104..108].try_into().unwrap()
+    ) as usize;
+
+    if count > DESIRED_MAX
+        || bytes.len() != DESIRED_HEAD + count * DESIRED_RECORD + 32
+    {
+        return Err(invalid("Invalid eviction history size"));
+    }
+
+    let end = bytes.len() - 32;
+
+    if Sha256::digest(&bytes[..end]).as_slice() != &bytes[end..] {
+        return Err(invalid("Eviction history checksum mismatch"));
+    }
+
+    let sizes = volume_sizes(resolved);
+    let mut history = BTreeMap::new();
+
+    for raw in bytes[DESIRED_HEAD..end].chunks_exact(DESIRED_RECORD) {
+        let row = (
+            u16::from_le_bytes(raw[..2].try_into().unwrap()),
+            le32(raw, 4),
+        );
+
+        if raw[2] > 2
+            || raw[3] != 0
+            || !valid_desired_block(&sizes, row)
+            || history.insert(row, raw[2]).is_some()
+        {
+            return Err(invalid("Invalid eviction history row"));
+        }
+    }
+
+    Ok(history)
+}
+
+fn write_evictions(
+    base: &Path,
+    resolved: &Resolved,
+    history: &EvictionHistory,
+) -> io::Result<()> {
+    if history.len() > DESIRED_MAX {
+        return Err(invalid("Eviction protection history is full"));
+    }
+
+    let sizes = volume_sizes(resolved);
+
+    let mut bytes = EVICTION_MAGIC.to_vec();
+
+    bytes.extend_from_slice(resolved.id.archive.as_bytes());
+    bytes.extend_from_slice(resolved.id.revision.as_bytes());
+    bytes.extend_from_slice(&(history.len() as u32).to_be_bytes());
+
+    for (&row, &state) in history {
+        if state > 2 || !valid_desired_block(&sizes, row) {
+            return Err(invalid("Invalid eviction protection record"));
+        }
+
+        bytes.extend_from_slice(&row.0.to_le_bytes());
+        bytes.extend_from_slice(&[state, 0]);
+        bytes.extend_from_slice(&row.1.to_le_bytes());
+    }
+
+    let checksum = Sha256::digest(&bytes);
+    bytes.extend_from_slice(&checksum);
+
+    ensure_manifest(base, &resolved.id)?;
+    atomic_write(&eviction_path(base, &resolved.id), &bytes)
+}
+
+fn observe_evictions(
+    base: &Path,
+    resolved: &Resolved,
+    observed: &BTreeSet<DesiredBlock>,
+) -> io::Result<serde_json::Value> {
+    let mut history = read_evictions(base, resolved)?;
+    let mut changed = false;
+
+    for (&row, stage) in history.iter_mut() {
+        if *stage == 0 && !observed.contains(&row) {
+            *stage = 1;
+            changed = true;
+        } else if *stage == 1 && observed.contains(&row) {
+            *stage = 2;
+            changed = true;
+        }
+    }
+
+    if changed {
+        write_evictions(base, resolved, &history)?;
+    }
+
+    Ok(serde_json::json!({
+        "available": true,
+        "protected_blocks": history.len(),
+        "subsequently_observed_absent": history.values()
+            .filter(|&&stage| stage >= 1).count(),
+        "subsequently_observed_resident_again": history.values()
+            .filter(|&&stage| stage == 2).count(),
+        "protected_resident_blocks": history.keys()
+            .filter(|row| observed.contains(*row)).count(),
+        "scope": "verified_title_revision_inventories",
+        "automatic_repeat_eviction_allowed": false
+    }))
+}
+
+fn historically_protected(
+    base: &Path,
+    resolved: &Resolved,
+    row: DesiredBlock,
+) -> io::Result<bool> {
+    let key = ShardKey {
+        id: resolved.id.clone(),
+        volume: u32::from(row.0),
+        shard: row.1 / SHARD_BLOCKS,
+    };
+
+    let rows = read_shard(&key.path(base))?;
+
+    let Some(stats) = rows.get(&(row.1 % SHARD_BLOCKS)) else {
+        return Ok(false);
+    };
+
+    if stats[0] >= MIN_HITS {
+        return Ok(true);
+    }
+
+    if stats[0] == 0 {
+        return Ok(false);
+    }
+
+    // Unknown observation time cannot establish that a used block is old.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|t| t.as_secs());
+
+    Ok(stats[11] == 0 || now.is_none_or(|now| {
+        now.saturating_sub(stats[11]) < 24 * 60 * 60
+    }))
+}
+
+pub struct ShrinkReservation {
+    pub base_used: u32,
+    pub target_mib: u32,
+    pub rows: Vec<u8>,
+}
+
 /// Read-only physical shrink proposal. Neither a reservation
 /// nor a command, and never evidence of measured SSD benefit.
 struct ShrinkPreview {
@@ -1103,6 +1295,17 @@ fn preview_shrink(
     desired: &[DesiredBlock],
     records: &[u8],
     state: crate::ssd_planner::ConsoleState,
+) -> Option<ShrinkPreview> {
+    preview_shrink_filtered(
+        desired, records, state, &BTreeSet::new(),
+    )
+}
+
+fn preview_shrink_filtered(
+    desired: &[DesiredBlock],
+    records: &[u8],
+    state: crate::ssd_planner::ConsoleState,
+    guard: &BTreeSet<DesiredBlock>,
 ) -> Option<ShrinkPreview> {
     use crate::control_wire::INVENTORY_RECORD;
     use crate::ssd_planner::{
@@ -1178,7 +1381,9 @@ fn preview_shrink(
 
         let block = le32(row, 4);
 
-        if protected.contains(&(volume, block)) {
+        if protected.contains(&(volume, block))
+            || guard.contains(&(volume, block))
+        {
             continue;
         }
 
@@ -1331,6 +1536,7 @@ pub struct InventoryStore {
     base: PathBuf,
     uploads: BTreeMap<crate::control_sync::SyncKey, InventoryUpload>,
     latest: Option<serde_json::Value>,
+    last_shrink: Option<serde_json::Value>,
 }
 
 impl InventoryStore {
@@ -1339,6 +1545,7 @@ impl InventoryStore {
             base,
             uploads: BTreeMap::new(),
             latest: None,
+            last_shrink: None,
         }
     }
 
@@ -1543,6 +1750,14 @@ impl InventoryStore {
             upload.current = true;
             upload.last_report_sequence = page.sequence;
 
+            let eviction_status = observe_evictions(
+                &self.base, &verified, &upload.keys,
+            ).unwrap_or_else(|e| serde_json::json!({
+                "available": false,
+                "error": e.to_string(),
+                "automatic_repeat_eviction_allowed": false
+            }));
+
             self.latest = Some(serde_json::json!({
                 "title_id": verified.id.title_id,
                 "archive": verified.id.archive,
@@ -1556,6 +1771,7 @@ impl InventoryStore {
                     .duration_since(UNIX_EPOCH)
                     .ok()
                     .map(|t| t.as_secs()),
+                "eviction_guard": eviction_status,
                 "payload_crc_remeasured": false
             }));
         }
@@ -1737,6 +1953,139 @@ impl InventoryStore {
             })
     }
 
+    /// Called only after the independent planner has reserved an
+    /// exclusive short offline shrink window.
+    pub fn reserve_shrink_for_report(
+        &mut self,
+        catalogue: &Catalogue,
+        key: &crate::control_sync::SyncKey,
+        sequence: u64,
+        now: Instant,
+        deadline: Instant,
+    ) -> io::Result<ShrinkReservation> {
+        use crate::control_wire::{
+            INVENTORY_RECORD, SHRINK_MAX_ROWS,
+        };
+
+        let upload = self.uploads.get(key)
+            .ok_or_else(|| invalid("Missing shrink inventory"))?;
+
+        if now >= deadline
+            || upload.last_report_sequence != sequence
+            || !Self::comparison_current(upload, now)
+        {
+            return Err(invalid("Stale shrink inventory"));
+        }
+
+        let state = upload.shrink_basis
+            .ok_or_else(|| invalid("Shrink requires idle preparation"))?;
+
+        let target = state.target_mib
+            .filter(|target| *target != 0)
+            .ok_or_else(|| invalid("Unknown shrink target"))?;
+
+        let verified = resolve_identity(
+            catalogue, &key.session.root, &key.session.archive,
+        )?;
+
+        if verified.id != upload.resolved.id
+            || verified.volumes != upload.resolved.volumes
+        {
+            return Err(invalid("Shrink archive revision changed"));
+        }
+
+        let desired = read_desired(&self.base, &verified)?
+            .unwrap_or_default();
+
+        // Invalid history must never silently become an empty guard.
+        let mut history = read_evictions(&self.base, &verified)?;
+
+        let guard: BTreeSet<_> = history.keys().copied().collect();
+
+        let mut result = ShrinkReservation {
+            base_used: upload.total,
+            target_mib: target,
+            rows: Vec::new(),
+        };
+
+        let preview = preview_shrink_filtered(
+            &desired, &upload.records, state, &guard,
+        );
+
+        let reason = preview.as_ref()
+            .map_or("no_eligible_blocks", |plan| plan.reason);
+
+        if let Some(plan) = preview {
+            // Bound synchronous history reads on the CONTROL worker.
+            // Additional candidates can be considered on later slices.
+            for slot in plan.candidate_slots.into_iter().take(128) {
+                if Instant::now() >= deadline {
+                    return Err(invalid("Shrink reservation expired"));
+                }
+
+                if result.rows.len() / 20 >= SHRINK_MAX_ROWS
+                    || history.len() >= DESIRED_MAX
+                {
+                    break;
+                }
+
+                let start = slot as usize * INVENTORY_RECORD;
+
+                let record = upload.records.get(
+                    start..start + INVENTORY_RECORD
+                ).ok_or_else(|| invalid("Shrink slot outside inventory"))?;
+
+                let row = (
+                    u16::from_le_bytes(record[..2].try_into().unwrap()),
+                    le32(record, 4),
+                );
+
+                // Real pressure alone does not demote repeatedly or
+                // recently used blocks, even outside the desired map.
+                if plan.reason == "filesystem_reserve"
+                    && historically_protected(
+                        &self.base, &verified, row,
+                    )?
+                {
+                    continue;
+                }
+
+                if history.contains_key(&row) {
+                    continue;
+                }
+
+                history.insert(row, 0);
+
+                result.rows.extend_from_slice(&slot.to_be_bytes());
+                result.rows.extend_from_slice(record);
+            }
+        }
+
+        if !result.rows.is_empty() {
+            if Instant::now() >= deadline {
+                return Err(invalid("Shrink grant expired before persistence"));
+            }
+
+            // Persist first, before any response authorizes deletion.
+            // Even an ambiguous or interrupted grant is conservatively
+            // protected against another automatic eviction.
+            write_evictions(&self.base, &verified, &history)?;
+        }
+
+        self.last_shrink = Some(serde_json::json!({
+            "title_id": verified.id.title_id,
+            "revision": verified.id.revision,
+            "reason": reason,
+            "base_blocks": result.base_used,
+            "reserved_blocks": result.rows.len() / 20,
+            "protected_blocks": history.len(),
+            "execution_confirmed": false,
+            "persistent_repeat_eviction_guard": true
+        }));
+
+        Ok(result)
+    }
+
     /// Future builder input. The caller must still acquire a build lease
     /// and revalidate actual device capacity before performing writes.
     pub fn preparation_copy_list(
@@ -1885,6 +2234,8 @@ impl InventoryStore {
             "last_observed": self.latest,
             "live_residency_authority": false,
             "desired_map_enabled": true,
+            "reserved_offline_shrink_enabled": true,
+            "last_shrink_reservation": self.last_shrink,
             "desired_map": self.desired_summary(now)
         })
     }
@@ -2564,6 +2915,262 @@ mod tests {
         assert!(preview_shrink(
             &desired, &records, state,
         ).is_none());
+    }
+
+    #[test]
+    fn eviction_guard_protects_recent_and_repeated_usage() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        let key = ShardKey {
+            id: resolved.id.clone(),
+            volume: 0,
+            shard: 0,
+        };
+
+        let mut stats = [0; COUNTERS];
+        stats[0] = MIN_HITS;
+
+        let mut rows = BTreeMap::from([(0, stats)]);
+
+        write_shard(&key.path(&base), &rows).unwrap();
+
+        assert!(
+            historically_protected(&base, &resolved, (0, 0)).unwrap()
+        );
+
+        // A successful use with unknown time cannot be declared old.
+        rows.get_mut(&0).unwrap()[0] = 1;
+
+        write_shard(&key.path(&base), &rows).unwrap();
+
+        assert!(
+            historically_protected(&base, &resolved, (0, 0)).unwrap()
+        );
+
+        assert!(
+            !historically_protected(&base, &resolved, (0, 1)).unwrap()
+        );
+    }
+
+    #[test]
+    fn shrink_dispatch_persists_guard_before_authorization() {
+        use crate::control_sync::SyncKey;
+        use crate::control_wire::*;
+        use crate::control_dispatch::ControlDispatcher;
+        use crate::live_telemetry::LiveTelemetry;
+        use crate::protocol::{Request, STATUS_OK, STATUS_INVALID};
+        use std::sync::Mutex;
+
+        let fixture = Fixture::new();
+        let base = fixture.root.join("learning");
+
+        let resolved = resolve(
+            &fixture.catalogue, &fixture.batch,
+        ).unwrap();
+
+        write_desired(
+            &base, &resolved, &[(0, 1), (0, 2)],
+        ).unwrap();
+
+        let desired_path = desired_path(&base, &resolved.id);
+        let original_desired = fs::read(&desired_path).unwrap();
+
+        let store = Arc::new(Mutex::new(
+            InventoryStore::new(base.clone())
+        ));
+
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Off)
+        ));
+
+        let catalogue = Arc::clone(&fixture.catalogue);
+        let (tx, _rx) = crate::telemetry_queue::channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(engine)
+            .with_ssd_inventory(
+                Arc::clone(&store),
+                move || Arc::clone(&catalogue),
+            );
+
+        let peer = "127.0.0.1".parse().unwrap();
+
+        let request = |op, payload: Vec<u8>| Request {
+            op,
+            id: 1,
+            offset: 0,
+            length: 0,
+            payload,
+        };
+
+        let mut report = SyncRequest {
+            archive: fixture.batch.archive,
+            session: fixture.batch.session,
+            sequence: 1,
+            ack_id: 0,
+            ack_state: ACK_NONE,
+            active_mode: MODE_PREPARATION,
+            usb_state: USB_PREPARATION,
+            learning_mode: 0,
+            used_blocks: 1,
+            min_mib: 0,
+            target_mib: 1,
+            max_mib: 8,
+            free_bytes:
+                crate::ssd_planner::FREE_RESERVE_BYTES - 1,
+            build_done: 0,
+            build_total: 0,
+            root: &fixture.batch.root,
+        };
+
+        let heartbeat = |r: &SyncRequest<'_>| {
+            let mut body = [0; MAX_BODY];
+            let n = r.encode(&mut body).unwrap();
+
+            dispatcher.execute_from(
+                request(OP_CONTROL_SYNC, body[..n].to_vec()),
+                peer,
+            )
+        };
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        let records = shrink_test_records(1);
+
+        let page = InventoryPage {
+            archive: report.archive,
+            session: report.session,
+            sequence: 1,
+            epoch: 1,
+            total: 1,
+            start: 0,
+            records: &records,
+        };
+
+        let mut body = [0; MAX_BODY];
+        let n = page.encode(&mut body).unwrap();
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_INVENTORY, body[..n].to_vec()),
+                peer,
+            ).status,
+            STATUS_OK,
+        );
+
+        report.sequence = 2;
+
+        assert_eq!(heartbeat(&report).status, STATUS_OK);
+
+        let grant_request = BuildRequest {
+            archive: report.archive,
+            session: report.session,
+            sequence: report.sequence,
+            action: BUILD_SHRINK,
+            ticket: 0,
+            start: 0,
+        };
+
+        let encoded = grant_request.encode().unwrap();
+
+        let reply = dispatcher.execute_from(
+            request(OP_SSD_BUILD, encoded.to_vec()),
+            peer,
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        let grant = decode_shrink_grant(&reply.body).unwrap();
+
+        assert_eq!(grant.base_used, 1);
+        assert_eq!(grant.rows.len(), SHRINK_ROW_BYTES);
+        assert_eq!(
+            decode_shrink_row(grant.rows).unwrap().0, 0
+        );
+
+        assert_eq!(
+            read_evictions(&base, &resolved).unwrap().get(&(0, 0)),
+            Some(&0),
+        );
+
+        assert_eq!(
+            dispatcher.execute_from(
+                request(OP_SSD_BUILD, encoded.to_vec()),
+                peer,
+            ).status,
+            STATUS_INVALID,
+        );
+
+        // Restart the inventory store. Protection must survive.
+        let mut restarted = InventoryStore::new(base.clone());
+
+        let key = SyncKey::from_request(peer, &report);
+        let now = Instant::now();
+
+        let absent = InventoryPage {
+            archive: page.archive,
+            session: page.session,
+            sequence: 3,
+            epoch: 3,
+            total: 0,
+            start: 0,
+            records: &[],
+        };
+
+        restarted.accept(
+            &fixture.catalogue, &key, &absent, now,
+        ).unwrap();
+
+        assert_eq!(
+            read_evictions(&base, &resolved).unwrap().get(&(0, 0)),
+            Some(&1),
+        );
+
+        let returned = InventoryPage {
+            archive: page.archive,
+            session: page.session,
+            sequence: 4,
+            epoch: 4,
+            total: 1,
+            start: 0,
+            records: &records,
+        };
+
+        restarted.accept(
+            &fixture.catalogue, &key, &returned, now,
+        ).unwrap();
+
+        assert_eq!(
+            read_evictions(&base, &resolved).unwrap().get(&(0, 0)),
+            Some(&2),
+        );
+
+        report.sequence = 5;
+
+        assert!(restarted.reconcile_due(&key, &report, now));
+
+        restarted.reconcile(
+            &fixture.catalogue, &key, &report, None,
+        ).unwrap();
+
+        let reservation = restarted.reserve_shrink_for_report(
+            &fixture.catalogue,
+            &key,
+            report.sequence,
+            now,
+            now + Duration::from_secs(4),
+        ).unwrap();
+
+        assert!(reservation.rows.is_empty());
+
+        assert_eq!(
+            fs::read(&desired_path).unwrap(), original_desired,
+        );
     }
 
     #[test]

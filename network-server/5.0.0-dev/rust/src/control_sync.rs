@@ -306,7 +306,7 @@ impl SyncRegistry {
             return None;
         }
 
-        if request.action == BUILD_INSPECT
+        if matches!(request.action, BUILD_INSPECT | BUILD_SHRINK)
             && report.active_mode != MODE_PREPARATION
         {
             return None;
@@ -318,7 +318,8 @@ impl SyncRegistry {
             return None;
         }
 
-        if matches!(request.action, BUILD_BEGIN | BUILD_INSPECT)
+        if matches!(request.action,
+            BUILD_BEGIN | BUILD_INSPECT | BUILD_SHRINK)
             && (
                 !matches!(report.usb_state, 2 | USB_PREPARATION)
                 || report.build_done != 0
