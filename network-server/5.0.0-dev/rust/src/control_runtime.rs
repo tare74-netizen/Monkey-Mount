@@ -134,7 +134,7 @@ fn spawn_client(
             let _guard = guard;
             let _connection = connection;
 
-            if control_handler::handle(stream, &dispatcher).is_err()
+            if control_handler::handle_interruptible(stream, &dispatcher, &state.stopping).is_err()
                 && !state.stopping.load(Ordering::Acquire)
             {
                 state.handler_errors.fetch_add(1, Ordering::Relaxed);
@@ -288,7 +288,9 @@ mod tests {
 
         wait_until(|| runtime.active_clients() == 1);
 
+        let stop_started = Instant::now();
         runtime.stop().unwrap();
+        assert!(stop_started.elapsed() < Duration::from_secs(5), "CONTROL stop must not wait for the full I/O deadline");
 
         assert_eq!(runtime.active_clients(), 0);
         assert_eq!(runtime.connection_stats().active, 0);

@@ -5,6 +5,7 @@ use crate::protocol::Request;
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -22,13 +23,48 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     Ok(duration)
 }
 
+// Windows duplicated socket handles do not reliably wake another thread's
+// blocked recv on shutdown. In the runtime only, poll nonblocking CONTROL
+// I/O with the same absolute deadline and an explicit cancellation flag.
+// Partial request/response progress remains in the existing protocol reader.
+const STOP_POLL: Duration = Duration::from_millis(5);
+
+fn poll_control<T>(
+    deadline: Instant,
+    stopping: &AtomicBool,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    loop {
+        if stopping.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "CONTROL stopping",
+            ));
+        }
+        remaining(deadline)?;
+        match operation() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(remaining(deadline)?.min(STOP_POLL));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
 struct ControlReader<'a> {
     stream: &'a mut TcpStream,
     deadline: Instant,
+    stopping: Option<&'a AtomicBool>,
 }
 
 impl Read for ControlReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if cfg!(target_os = "windows") {
+            if let Some(stopping) = self.stopping {
+                return poll_control(self.deadline, stopping, || self.stream.read(buffer));
+            }
+        }
         self.stream
             .set_read_timeout(Some(remaining(self.deadline)?))?;
 
@@ -39,10 +75,16 @@ impl Read for ControlReader<'_> {
 struct ControlWriter<'a> {
     stream: &'a mut TcpStream,
     deadline: Instant,
+    stopping: Option<&'a AtomicBool>,
 }
 
 impl Write for ControlWriter<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if cfg!(target_os = "windows") {
+            if let Some(stopping) = self.stopping {
+                return poll_control(self.deadline, stopping, || self.stream.write(buffer));
+            }
+        }
         self.stream
             .set_write_timeout(Some(remaining(self.deadline)?))?;
 
@@ -58,12 +100,32 @@ pub fn handle(stream: TcpStream, dispatcher: &ControlDispatcher) -> io::Result<(
     handle_with_timeout(stream, dispatcher, CONTROL_TIMEOUT)
 }
 
+pub(crate) fn handle_interruptible(
+    stream: TcpStream,
+    dispatcher: &ControlDispatcher,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
+    handle_impl(stream, dispatcher, CONTROL_TIMEOUT, Some(stopping))
+}
+
 fn handle_with_timeout(
-    mut stream: TcpStream,
+    stream: TcpStream,
     dispatcher: &ControlDispatcher,
     timeout: Duration,
 ) -> io::Result<()> {
+    handle_impl(stream, dispatcher, timeout, None)
+}
+
+fn handle_impl(
+    mut stream: TcpStream,
+    dispatcher: &ControlDispatcher,
+    timeout: Duration,
+    stopping: Option<&AtomicBool>,
+) -> io::Result<()> {
     stream.set_nodelay(true)?;
+    if cfg!(target_os = "windows") && stopping.is_some() {
+        stream.set_nonblocking(true)?;
+    }
     let peer = stream.peer_addr()?.ip();
 
     loop {
@@ -71,6 +133,7 @@ fn handle_with_timeout(
             let mut reader = ControlReader {
                 stream: &mut stream,
                 deadline: Instant::now() + timeout,
+                stopping,
             };
 
             match Request::read_from(&mut reader) {
@@ -91,6 +154,7 @@ fn handle_with_timeout(
         let mut writer = ControlWriter {
             stream: &mut stream,
             deadline: Instant::now() + timeout,
+            stopping,
         };
 
         reply.write(&mut writer, id)?;
