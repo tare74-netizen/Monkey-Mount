@@ -1,0 +1,14 @@
+[Unit]
+Description=Monkey Network Server (desktop)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/monkey-network-server --config %h/.local/share/monkey-network-server/monkey-server.json
+WorkingDirectory=%h/.local/share/monkey-network-server
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,144 @@
+name: Network Server Rust distribution
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/rc491-next]
+    paths:
+      - 'packaging/**'
+      - 'network-server/5.0.0-dev/rust/**'
+      - 'network-server/5.0.0-dev/COPYING'
+      - '.github/workflows/network-server-packages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-server-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo test --locked --manifest-path network-server/5.0.0-dev/rust/Cargo.toml
+          cargo build --release --locked --manifest-path network-server/5.0.0-dev/rust/Cargo.toml
+          python3 packaging/smoke.py network-server/5.0.0-dev/rust/target/release/monkey-network-server
+      - name: Package native server
+        run: |
+          python3 packaging/build-linux.py --binary network-server/5.0.0-dev/rust/target/release/monkey-network-server --arch ${{ matrix.arch }} --out dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          for package in dist/*.deb; do
+            dpkg-deb --info "$package"
+            dpkg-deb --contents "$package"
+            stage="$(mktemp -d)"
+            dpkg-deb -x "$package" "$stage"
+            cmp network-server/5.0.0-dev/rust/target/release/monkey-network-server "$stage/usr/bin/monkey-network-server"
+            rm -r "$stage"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monkey-network-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Rust
+        shell: pwsh
+        run: |
+          rustup update stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          cargo test --locked --manifest-path network-server/5.0.0-dev/rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path network-server/5.0.0-dev/rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/smoke.py network-server/5.0.0-dev/rust/target/release/monkey-network-server.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path packaging/windows/launch.ps1),[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found" }
+          $payload = (New-Item -ItemType Directory -Force payload).FullName
+          $out = (New-Item -ItemType Directory -Force dist).FullName
+          Copy-Item network-server/5.0.0-dev/rust/target/release/monkey-network-server.exe (Join-Path $payload 'MonkeyNetworkServer.exe')
+          Copy-Item packaging/windows/launch.ps1,packaging/default-config.json,packaging/README.md,network-server/5.0.0-dev/COPYING $payload
+          & $iscc "/DPayload=$payload" "/DOutput=$out" packaging/windows/setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Join-Path $out 'MonkeyNetworkServer-Windows-x64-Setup.exe'
+          if (!(Test-Path $installer)) { throw 'Installer not produced' }
+          Compress-Archive -Path "$payload/*" -DestinationPath (Join-Path $out 'MonkeyNetworkServer-Windows-x64-Portable.zip')
+          $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(),$_.Name }
+          $lines | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
+      - name: Test silent installation, launch and uninstall
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path dist/MonkeyNetworkServer-Windows-x64-Setup.exe).Path
+          $app = Join-Path $env:RUNNER_TEMP 'monkey-installer-test'
+          $log = Join-Path $env:RUNNER_TEMP 'monkey-installer.log'
+          $installation = Start-Process $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="" /DIR="' + $app + '" /LOG="' + $log + '"') -Wait -PassThru
+          if ($installation.ExitCode -ne 0) { Get-Content $log; throw 'Installer failed' }
+          if ((Get-FileHash (Join-Path $app 'MonkeyNetworkServer.exe')).Hash -ne (Get-FileHash payload/MonkeyNetworkServer.exe).Hash) { throw 'Installed binary mismatch' }
+          $env:CI = 'true'
+          $script = Join-Path $app 'launch.ps1'
+          try {
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Start
+              if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
+              $state = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18774/api/state
+              if ($state.StatusCode -ne 200) { throw 'Dashboard failed' }
+          } finally {
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Stop
+              if ($LASTEXITCODE -ne 0) { throw 'Stop failed' }
+          }
+          $data = Join-Path $env:LOCALAPPDATA 'MonkeyNetworkServer'
+          $learning = (New-Item -ItemType Directory -Force (Join-Path $data 'learning')).FullName
+          $marker = Join-Path $learning 'installer-preservation-test.txt'
+          Set-Content $marker 'preserve'
+          $uninstaller = Join-Path $app 'unins000.exe'
+          $removal = Start-Process $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($removal.ExitCode -ne 0) { throw 'Uninstall failed' }
+          if (!(Test-Path $marker) -or !(Test-Path (Join-Path $data 'monkey-server.json'))) { throw 'Uninstaller removed persistent state' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monkey-network-windows-x64
+          path: dist/
+          if-no-files-found: error
+  source:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir dist
+          git archive --format=tar.gz --prefix=monkey-network-server/ -o dist/MonkeyNetworkServer-source.tar.gz HEAD network-server/5.0.0-dev/rust network-server/5.0.0-dev/COPYING packaging .github/workflows/network-server-packages.yml
+          git rev-parse HEAD > dist/SOURCE-COMMIT.txt
+          (cd dist && sha256sum MonkeyNetworkServer-source.tar.gz SOURCE-COMMIT.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monkey-network-source
+          path: dist/
+          if-no-files-found: error

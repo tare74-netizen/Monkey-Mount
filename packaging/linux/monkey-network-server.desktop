@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Monkey Network Server
+Comment=Open the local server dashboard
+Exec=/usr/bin/monkey-network-desktop open
+Icon=network-server
+Terminal=false
+Categories=Network;
+Actions=Restart;Stop;Autostart;DisableAutostart;
+
+[Desktop Action Restart]
+Name=Restart Server
+Exec=/usr/bin/monkey-network-desktop restart
+
+[Desktop Action Stop]
+Name=Stop Server
+Exec=/usr/bin/monkey-network-desktop stop
+
+[Desktop Action Autostart]
+Name=Start automatically at login
+Exec=/usr/bin/monkey-network-desktop enable
+
+[Desktop Action DisableAutostart]
+Name=Disable automatic start
+Exec=/usr/bin/monkey-network-desktop disable

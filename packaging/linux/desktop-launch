@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+data="$HOME/.local/share/monkey-network-server"
+mkdir -p "$data"
+chmod 700 "$data"
+if [ ! -e "$data/monkey-server.json" ]; then
+    (umask 077; set -C; cat /usr/share/monkey-network-server/default-config.json > "$data/monkey-server.json") || :
+fi
+case "${1:-open}" in
+    open) systemctl --user start monkey-network-server-desktop.service ;;
+    restart) systemctl --user restart monkey-network-server-desktop.service ;;
+    stop) systemctl --user stop monkey-network-server-desktop.service; exit ;;
+    enable) systemctl --user enable --now monkey-network-server-desktop.service; exit ;;
+    disable) systemctl --user disable monkey-network-server-desktop.service; exit ;;
+    *) exit 2 ;;
+esac
+for i in $(seq 1 45); do
+    systemctl --user is-active --quiet monkey-network-server-desktop.service || exit 1
+    if curl --silent --fail --max-time 2 http://127.0.0.1:18774/api/state >/dev/null; then
+        exec xdg-open http://127.0.0.1:18774/
+    fi
+    sleep 1
+done
+printf '%s\n' 'Management did not become ready; see journalctl --user -u monkey-network-server-desktop.' >&2
+exit 1

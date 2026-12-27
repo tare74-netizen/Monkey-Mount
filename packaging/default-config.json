@@ -1,0 +1,15 @@
+{
+  "roots": [],
+  "bind": "127.0.0.1",
+  "port": 18773,
+  "allowed": ["127.0.0.1"],
+  "cache_mib": 128,
+  "prefetch_mib": 8,
+  "adaptive": true,
+  "connections": 4,
+  "depth": 5,
+  "memory_guard": true,
+  "reserve_mib": 512,
+  "control_enabled": false,
+  "telemetry_mode": "off"
+}

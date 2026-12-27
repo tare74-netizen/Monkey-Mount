@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    if ! getent passwd monkey-network >/dev/null; then
+        adduser --system --group --no-create-home --home /var/lib/monkey-network-server monkey-network
+    fi
+    install -d -m 0750 -o monkey-network -g monkey-network /var/lib/monkey-network-server
+    path=/var/lib/monkey-network-server/monkey-server.json
+    if [ ! -e "$path" ]; then
+        install -m 0640 -o monkey-network -g monkey-network /usr/share/monkey-network-server/default-config.json "$path"
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        # Upgrades preserve the operator's enabled/disabled state.
+        if [ -n "${2:-}" ]; then
+            systemctl try-restart monkey-network-server.service
+        elif [ -n "$(ss -H -ltn '( sport = :18773 or sport = :18774 or sport = :18775 )')" ]; then
+            printf '%s\n' 'Existing server detected. Stop it, migrate settings, then enable the new service.' >&2
+        else
+            systemctl start monkey-network-server.service
+            systemctl enable monkey-network-server.service
+        fi
+    fi
+fi
