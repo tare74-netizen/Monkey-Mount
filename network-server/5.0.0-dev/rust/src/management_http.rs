@@ -32,6 +32,141 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) -> io::Result<()> 
     stream.write_all(body)
 }
 
+/// Enumerate directories only. No file contents, configuration
+/// changes, mounts or scans are performed by this endpoint.
+fn browse_folders(request: &Value) -> io::Result<Value> {
+    use std::path::{Component, Path};
+
+    const MAX_DIRS: usize = 1024;
+    const MAX_VISITED: usize = 8192;
+
+    let invalid = || io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Invalid folder selection",
+    );
+
+    let object = request.as_object().ok_or_else(invalid)?;
+
+    if object.len() != 1 {
+        return Err(invalid());
+    }
+
+    let selection = object.get("path").ok_or_else(invalid)?;
+
+    if selection.is_null() {
+        let mut entries = Vec::new();
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+
+            let drives = unsafe { GetLogicalDrives() };
+
+            if drives == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            for i in 0..26u32 {
+                if drives & (1u32 << i) != 0 {
+                    let path = format!("{}:\\", char::from(b'A' + i as u8));
+
+                    entries.push(serde_json::json!({
+                        "name": path,
+                        "path": path
+                    }));
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            entries.push(serde_json::json!({
+                "name": "/",
+                "path": "/"
+            }));
+        }
+
+        return Ok(serde_json::json!({
+            "path": null,
+            "parent": null,
+            "entries": entries,
+            "truncated": false
+        }));
+    }
+
+    let selected = selection.as_str().ok_or_else(invalid)?;
+
+    if selected.is_empty()
+        || selected.len() > 4096
+        || selected.contains('\0')
+    {
+        return Err(invalid());
+    }
+
+    let path = Path::new(selected);
+
+    if !path.is_absolute()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(invalid());
+    }
+
+    let mut list = Vec::<(String, String)>::new();
+    let mut truncated = false;
+
+    for (index, item) in std::fs::read_dir(path)?.enumerate() {
+        if index >= MAX_VISITED || list.len() >= MAX_DIRS {
+            truncated = true;
+            break;
+        }
+
+        let Ok(item) = item else { continue };
+
+        // Do not follow symbolic links while enumerating.
+        let Ok(kind) = item.file_type() else { continue };
+
+        if !kind.is_dir() {
+            continue;
+        }
+
+        let name = item.file_name();
+        let full = item.path();
+
+        let (Some(name), Some(full)) =
+            (name.to_str(), full.to_str())
+        else {
+            continue;
+        };
+
+        if full.len() <= 4096 {
+            list.push((name.to_owned(), full.to_owned()));
+        }
+    }
+
+    list.sort_by(|a, b| {
+        a.0.to_lowercase().cmp(&b.0.to_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let entries: Vec<Value> = list.into_iter()
+        .map(|(name, path)| serde_json::json!({
+            "name": name,
+            "path": path
+        }))
+        .collect();
+
+    let parent = path.parent()
+        .filter(|p| p.is_absolute())
+        .and_then(Path::to_str);
+
+    Ok(serde_json::json!({
+        "path": selected,
+        "parent": parent,
+        "entries": entries,
+        "truncated": truncated
+    }))
+}
+
 fn handle(
     stream: &mut TcpStream,
     snapshot: &Snapshot,
@@ -234,7 +369,9 @@ fn handle(
         return respond(stream, "200 OK", br#"{"cleared":true}"#);
     }
 
-    if parts[0] == "POST" && parts[1] == "/api/settings" {
+    if parts[0] == "POST"
+        && matches!(parts[1], "/api/settings" | "/api/browse-folders")
+    {
         let Some(settings) = settings else {
             return respond(
                 stream,
@@ -317,6 +454,30 @@ fn handle(
                 return respond(stream, "400 Bad Request", br#"{"error":"invalid JSON"}"#);
             }
         };
+
+        if parts[1] == "/api/browse-folders" {
+            if !stream.peer_addr()?.ip().is_loopback() {
+                return respond(
+                    stream,
+                    "403 Forbidden",
+                    br#"{"error":"local management required"}"#,
+                );
+            }
+
+            return match browse_folders(&value) {
+                Ok(result) => {
+                    let body = serde_json::to_vec(&result)
+                        .map_err(io::Error::other)?;
+
+                    respond(stream, "200 OK", &body)
+                }
+                Err(_) => respond(
+                    stream,
+                    "400 Bad Request",
+                    br#"{"error":"Cannot open the selected folder"}"#,
+                ),
+            };
+        }
 
         // Require a complete configuration, not a partial replacement.
         let expected = serde_json::to_value(Config::default()).map_err(io::Error::other)?;
@@ -829,6 +990,128 @@ mod settings_http_tests {
             let _ = self.server.stop();
             let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
         }
+    }
+
+    fn browse_request(
+        f: &Fixture,
+        value: Value,
+        management_header: bool,
+        origin: &str,
+    ) -> String {
+        let body = serde_json::to_vec(&value).unwrap();
+
+        let header = if management_header {
+            "X-Monkey-Management: 1\r\n"
+        } else {
+            ""
+        };
+
+        let mut packet = format!(
+            "POST /api/browse-folders HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             Content-Type: application/json\r\n\
+             {}{}Content-Length: {}\r\n\r\n",
+            header, origin, body.len()
+        ).into_bytes();
+
+        packet.extend_from_slice(&body);
+
+        f.request(&packet)
+    }
+
+    #[test]
+    fn folder_browser_http_lists_only_directories() {
+        let f = Fixture::new();
+        let root = f.path.parent().unwrap();
+
+        std::fs::create_dir(root.join("Games")).unwrap();
+        std::fs::create_dir(root.join("Archives")).unwrap();
+        std::fs::write(root.join("not-a-folder.txt"), b"fixture").unwrap();
+
+        let response = browse_request(
+            &f,
+            serde_json::json!({"path": root}),
+            true,
+            "",
+        );
+
+        assert!(response.starts_with("HTTP/1.1 200"));
+
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        let result: Value = serde_json::from_str(body).unwrap();
+
+        let names: Vec<_> = result["entries"].as_array().unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+
+        assert_eq!(names, vec!["Archives", "Games"]);
+
+        assert_eq!(f.settings.snapshot().unwrap(), Config::default());
+    }
+
+    #[test]
+    fn folder_browser_http_lists_roots() {
+        let f = Fixture::new();
+
+        let response = browse_request(
+            &f,
+            serde_json::json!({"path": null}),
+            true,
+            "",
+        );
+
+        assert!(response.starts_with("HTTP/1.1 200"));
+
+        let result: Value = serde_json::from_str(
+            response.split_once("\r\n\r\n").unwrap().1
+        ).unwrap();
+
+        let roots = result["entries"].as_array().unwrap();
+
+        assert!(!roots.is_empty());
+
+        for row in roots {
+            assert!(std::path::Path::new(
+                row["path"].as_str().unwrap()
+            ).is_absolute());
+        }
+    }
+
+    #[test]
+    fn folder_browser_http_requires_local_management_header() {
+        let f = Fixture::new();
+        let query = serde_json::json!({"path": null});
+
+        assert!(browse_request(
+            &f, query.clone(), false, ""
+        ).starts_with("HTTP/1.1 403"));
+
+        assert!(browse_request(
+            &f,
+            query,
+            true,
+            "Origin: https://example.com\r\n",
+        ).starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn folder_browser_http_rejects_invalid_paths() {
+        let f = Fixture::new();
+
+        assert!(browse_request(
+            &f,
+            serde_json::json!({"path": "relative/path"}),
+            true,
+            "",
+        ).starts_with("HTTP/1.1 400"));
+
+        assert!(browse_request(
+            &f,
+            serde_json::json!({"path": 123}),
+            true,
+            "",
+        ).starts_with("HTTP/1.1 400"));
     }
 
     #[test]

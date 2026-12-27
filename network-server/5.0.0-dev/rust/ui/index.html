@@ -124,6 +124,28 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 }
 .root-row div{min-width:0;overflow-wrap:anywhere}
 .root-row:last-child{border:0}
+.folder-browser{
+ border:1px solid var(--line);
+ border-radius:8px;
+ padding:12px;
+ margin:12px 0;
+}
+.folder-browser[hidden]{display:none}
+.folder-browser-list{
+ max-height:320px;
+ overflow:auto;
+ display:flex;
+ flex-direction:column;
+ gap:6px;
+ margin:12px 0;
+}
+.folder-browser-list button{
+ text-align:left;
+ overflow-wrap:anywhere;
+}
+#folderBrowserLocation{
+ overflow-wrap:anywhere;
+}
 .error{color:#ff9292}
 .success{color:var(--green)}
 
@@ -809,10 +831,30 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   <div id="folderList">Loading...</div>
 
   <label class="field">
-   Server folder path
-   <input id="folderPath" type="text"
-    placeholder="D:\Games or /data/Games">
+   Selected server folder
+   <input id="folderPath" type="text" readonly
+    placeholder="Choose a folder using Browse">
   </label>
+
+  <button class="action" id="browseFolder">
+   Browse...
+  </button>
+
+  <div id="folderBrowser" class="folder-browser" hidden>
+   <div class="toolbar">
+    <button class="action" id="folderBrowserRoots">Drives / Root</button>
+    <button class="action" id="folderBrowserUp">Up</button>
+    <button class="action" id="folderBrowserCancel">Cancel</button>
+   </div>
+
+   <p id="folderBrowserLocation" class="muted"></p>
+
+   <div id="folderBrowserList" class="folder-browser-list"></div>
+
+   <button class="action primary" id="folderBrowserSelect">
+    Select this folder
+   </button>
+  </div>
 
   <label class="field">
    Alias (optional)
@@ -1372,6 +1414,7 @@ let folderBaseline = null;
 let libraryBusy = false;
 let scanRunning = false;
 let libraryOnline = false;
+let folderBrowserState = null;
 
 const clone = value => JSON.parse(JSON.stringify(value));
 
@@ -1434,6 +1477,19 @@ function updateLibraryButtons(){
  $('clearCache').disabled = !ready;
 
  $('folderPath').disabled = !ready;
+ $('browseFolder').disabled = !ready;
+
+ $('folderBrowserRoots').disabled = !ready;
+ $('folderBrowserUp').disabled =
+  !ready || !folderBrowserState || !folderBrowserState.parent;
+
+ $('folderBrowserSelect').disabled =
+  !ready || !folderBrowserState || !folderBrowserState.path;
+
+ $('folderBrowserCancel').disabled = libraryBusy;
+
+ $('folderBrowserList').querySelectorAll('button')
+  .forEach(button => { button.disabled = !ready; });
  $('folderAlias').disabled = !ready;
 
  $('folderList').querySelectorAll('button')
@@ -1513,14 +1569,106 @@ async function libraryAction(action){
  }
 }
 
+async function openFolderBrowser(path){
+ if(libraryBusy || !libraryOnline || folderDraft === null) return;
+
+ $('folderBrowser').hidden = false;
+ folderBrowserState = null;
+
+ show('folderBrowserLocation','Loading folders...');
+ $('folderBrowserList').replaceChildren();
+
+ await libraryAction(async () => {
+  try{
+   const result = await managementApi(
+    '/api/browse-folders',true,{path}
+   );
+
+   if(!result || !Array.isArray(result.entries)
+      || (result.path !== null && typeof result.path !== 'string')
+      || (result.parent !== null && typeof result.parent !== 'string')){
+    throw new Error('Invalid folder browser response');
+   }
+
+   folderBrowserState = result;
+
+   let location = result.path || 'Available drives / filesystem roots';
+
+   if(result.truncated){
+    location += ' - directory listing limit reached';
+   }
+
+   show('folderBrowserLocation',location);
+
+   const list = $('folderBrowserList');
+
+   for(const entry of result.entries){
+    if(typeof entry.name !== 'string' ||
+       typeof entry.path !== 'string') continue;
+
+    const button = document.createElement('button');
+
+    button.className = 'action';
+    button.type = 'button';
+    button.textContent = entry.name;
+    button.addEventListener('click',() => {
+     openFolderBrowser(entry.path);
+    });
+
+    list.appendChild(button);
+   }
+
+   if(!list.children.length){
+    list.textContent = 'No subfolders.';
+   }
+  }catch(error){
+   folderBrowserState = null;
+   show('folderBrowserLocation','Unable to open folder.');
+   throw error;
+  }
+ });
+}
+
+$('browseFolder').addEventListener('click',() => {
+ openFolderBrowser(null);
+});
+
+$('folderBrowserRoots').addEventListener('click',() => {
+ openFolderBrowser(null);
+});
+
+$('folderBrowserUp').addEventListener('click',() => {
+ if(folderBrowserState && folderBrowserState.parent){
+  openFolderBrowser(folderBrowserState.parent);
+ }
+});
+
+$('folderBrowserCancel').addEventListener('click',() => {
+ $('folderBrowser').hidden = true;
+ folderBrowserState = null;
+ updateLibraryButtons();
+});
+
+$('folderBrowserSelect').addEventListener('click',() => {
+ if(libraryBusy || !libraryOnline ||
+    !folderBrowserState || !folderBrowserState.path) return;
+
+ $('folderPath').value = folderBrowserState.path;
+ $('folderBrowser').hidden = true;
+ folderBrowserState = null;
+
+ libraryMessage('Folder selected. Click Add Folder to continue.');
+ updateLibraryButtons();
+});
+
 $('addFolder').addEventListener('click',() => {
  if(libraryBusy || !libraryOnline || !folderDraft) return;
 
- const path = $('folderPath').value.trim();
+ const path = $('folderPath').value;
  const alias = $('folderAlias').value.trim();
 
  if(!path){
-  libraryMessage('Enter a server folder path.',true);
+  libraryMessage('Choose a server folder using Browse.',true);
   return;
  }
 
