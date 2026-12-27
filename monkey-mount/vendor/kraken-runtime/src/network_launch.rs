@@ -379,6 +379,7 @@ fn io_sample(dir: &Path) -> io::Result<Value> {
         "available": true, "age_ms": age_ms, "session": s.session.to_string(),
         "sample_us": s.sample_us, "span_us": s.span_us,
         "active_mode": s.active_mode, "usb_state": s.usb_state,
+        "ssd_gate": crate::ssd_control_wire::ssd_gate_reason(s.ssd_gate),
         "lan": row(0), "usb": row(1), "ssd": row(2)
     }))
 }

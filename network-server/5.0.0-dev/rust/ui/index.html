@@ -1308,8 +1308,40 @@ footer{padding:16px;color:var(--muted);font-size:12px}
    <span id="intAssistBlocks">—</span>
   </div>
   <div class="line">
+   <span>PS5 copy prerequisite</span>
+   <span id="intSsdGate">—</span>
+  </div>
+  <div class="line">
+   <span>Build requests observed</span>
+   <span id="intSsdAttempts">—</span>
+  </div>
+  <div class="line">
+   <span>Last authorization response</span>
+   <span id="intSsdAuthorization">—</span>
+  </div>
+  <div class="line">
+   <span>Missing / copyable blocks</span>
+   <span id="intSsdMissing">—</span>
+  </div>
+  <div class="line">
    <span>Plan execution</span>
-   <span>Not available</span>
+   <span id="intSsdExecution">—</span>
+  </div>
+  <div class="line">
+   <span>Reported progress</span>
+   <span id="intSsdProgress">—</span>
+  </div>
+  <div class="line">
+   <span>Published SSD blocks</span>
+   <span id="intSsdPublished">—</span>
+  </div>
+  <div class="line">
+   <span>Last confirmed build result</span>
+   <span id="intSsdTerminal">—</span>
+  </div>
+  <div class="line">
+   <span>Actual SSD reads / sampled interval</span>
+   <span id="intSsdReads">—</span>
   </div>
  </div>
 </section>
@@ -2047,7 +2079,7 @@ class MonitorHistory {
   const sources = {};
 
   for(const name of ['lan','usb','ssd']){
-   const a=available&&m[name] ? m[name] : {};
+   const a=fresh&&m[name] ? m[name] : {};
    sources[name] = {
     receivedBps:fresh ? Q(a.interval_bytes,m.span_us/1000000) : null,
     intervalLatencyUs:fresh ? Q(a.interval_latency_us,a.interval_reads) : null,
@@ -2720,6 +2752,37 @@ function intelligenceMode(mode){
  })[mode] || '—';
 }
 
+// Actual session-scoped SSD execution diagnostics. A plan or a local
+// prerequisite is not proof of authorization or a physical SSD read.
+function ssdExecutionView(d){
+ const p=d.learning?.ssd_planner || {};
+ const e=p.build_execution || {};
+ const inv=d.ssd_inventory?.desired_map || {};
+ const io=d.client_io || {};
+ const live=e.available===true && typeof e.session==='string';
+ const sameIo=live&&io.available===true&&io.session===e.session&&
+  Number.isFinite(io.age_ms)&&io.age_ms>=0&&io.age_ms<=3000;
+ const sameInv=live&&inv.available===true&&inv.fresh===true&&inv.session===e.session;
+ const count=n=>Number.isFinite(n)&&n>=0?n.toLocaleString():'—';
+ const reason=r=>typeof r==='string'?r.replaceAll('_',' '):'—';
+ const available=live?({authorized:'Authorized (lease active)',
+  copy_worker_owns_usb:'Copy worker owns USB',blocked:'Blocked',idle:'Idle'})[e.state]||'Unknown':'Unavailable';
+ const execution=live?available+' · '+reason(e.reason):reason(e.reason);
+ return {
+  gate:sameIo?reason(io.ssd_gate):'—',
+  attempts:live?count(e.begin_attempts):'—',
+  authorization:live?reason(e.last_begin?.result):'—',
+  missing:sameInv?count(inv.missing_blocks)+' / '+count(inv.copy_candidates):'—',
+  execution,
+  progress:live&&Number.isFinite(e.reported_total)&&e.reported_total>0
+   ?count(e.reported_done)+' / '+count(e.reported_total):'—',
+  published:live?count(e.published_blocks):'—',
+  terminal:live&&e.last_terminal?reason(e.last_terminal.result)+' · '+count(e.last_terminal.blocks)+' blocks':'—',
+  reads:sameIo&&io.ssd&&Number.isFinite(io.ssd.interval_reads)
+   ?count(io.ssd.interval_reads):'—'
+ };
+}
+
 // KABOOM 10H2: existing learning counters.
 function renderLearningStatistics(d){
  const l=d.learning || {};
@@ -2729,8 +2792,14 @@ function renderLearningStatistics(d){
  const decision=p.decision || {};
 
  show('intSsdPlannerState',p.available===true
-  ? 'Online / read-only planning'
-  : 'Waiting for CONTROL or measurement');
+  ? 'Online / planning'
+  : p.reason==='learning_off'?'Learning OFF':'Waiting for CONTROL or measurement');
+ const execution=ssdExecutionView(d);
+ for(const [id,key] of Object.entries({
+  intSsdGate:'gate',intSsdAttempts:'attempts',intSsdAuthorization:'authorization',
+  intSsdMissing:'missing',intSsdExecution:'execution',intSsdProgress:'progress',
+  intSsdPublished:'published',intSsdTerminal:'terminal',intSsdReads:'reads'
+ }))show(id,execution[key]);
 
  show('intSsdCandidates',
   Number.isFinite(decision.candidate_blocks)

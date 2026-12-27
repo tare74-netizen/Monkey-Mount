@@ -48,6 +48,11 @@ async function compare(m,t,now,expected,network){
  await compare(fixture,{available:true,batches:500,lan:row(999999999,42,42)},1237,[70,20,5,95],50000000);
  // Stale readings and absent source values are gaps, not zeros.
  await compare({...fixture,age_ms:3001},{available:true},2400,[null,null,null,null],51000000);
+ const stale=sample({...fixture,age_ms:3001},{available:true},2500,51000000);
+ for(const k of ['lan','usb','ssd']){
+  for(const field of ['bytes','reads','errors','peakLatencyUs','averageLatencyUs'])
+   assert.equal(stale.sources[k][field],null);
+ }
  await compare({...fixture,usb:null},{available:false},3600,[70,null,5,null],52000000);
  await compare({...fixture,lan:row(0,0,0),usb:row(0,0,0),ssd:row(0,0,0)},{available:false},4800,[0,0,0,0],53000000);
  await compare({available:false},{available:true,batches:900},6000,[null,null,null,null],54000000);

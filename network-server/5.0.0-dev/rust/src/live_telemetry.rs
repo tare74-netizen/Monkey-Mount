@@ -299,12 +299,13 @@ impl LiveTelemetry {
             "session": s.session.to_string(), "sample_us": s.sample_us,
             "span_us": s.span_us, "active_mode": s.active_mode,
             "usb_state": s.usb_state,
+            "ssd_gate": crate::control_wire::ssd_gate_reason(s.ssd_gate),
             "lan": row(0), "usb": row(1), "ssd": row(2)
         })
     }
 
     pub fn process(&mut self, payload: &[u8]) -> io::Result<()> {
-        if payload.starts_with(crate::control_wire::IO_MAGIC) {
+        if crate::control_wire::is_io_snapshot(payload) {
             let Some(sample) = crate::control_wire::IoSnapshot::decode(payload) else {
                 self.stats.invalid_batches = self.stats.invalid_batches.saturating_add(1);
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid I/O snapshot"));
@@ -471,12 +472,13 @@ mod tests {
         let sample = IoSnapshot {
             archive: [42; 16], session: 1000, sample_us: 1_000_001,
             span_us: 1_000_000, active_mode: 1, usb_state: 0,
-            measured: 7, rows: [row, IoRow::default(), IoRow::default()],
+            measured: 7, ssd_gate: crate::control_wire::SSD_GATE_WORKER_NOT_READY, rows: [row, IoRow::default(), IoRow::default()],
         };
         let bytes = sample.encode().unwrap();
         engine.process(&bytes).unwrap();
         assert_eq!(engine.io_summary()["lan"]["interval_bytes"], 1024);
         assert_eq!(engine.io_summary()["span_us"], 1_000_000);
+        assert_eq!(engine.io_summary()["ssd_gate"], "copy_worker_not_ready");
         assert_eq!(engine.stats().batches, 0);
         assert_eq!(engine.learned_blocks(), 0);
         let received = engine.io_snapshot.as_ref().unwrap().1;

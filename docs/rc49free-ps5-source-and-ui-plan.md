@@ -288,7 +288,7 @@ Preserve the original read chain whenever no change is required.
 The same PS5 measurement feeds its local I/O display and server I/O
 Monitor/Storage Sources. Server monitor remains host-specific. A
 display ON/OFF switch affects presentation only. Base measurements
-continue independently of OFF/LEARN/DEEP LEARN. The MIO1 interval,
+continue independently of OFF/LEARN/DEEP LEARN. The MIO2 interval,
 source identity, counts and age are authoritative; unmeasured decoder
 throughput is not inferred. Retire D1/MTL2 meter compatibility output
 only after the replacement is verified on all five runtimes.
@@ -312,3 +312,54 @@ not a separate planner.
 
 These requirements do not imply completed hardware acceptance. Validate
 each coordinated batch with full Rust/SDK checks and real PS5 testing.
+
+### SSD execution visibility and incomplete evidence
+
+MIO2 adds a versioned local SSD prerequisite byte. MIO1 is accepted
+with that prerequisite unknown. The same fresh, session-scoped sample
+is shown on PS5 and server; it does not authorize operations. The
+server distinguishes current reservation, reported progress and
+published inventory from plan previews. Learning OFF does not hide
+execution of an already authorized prepared plan. Record received
+BEGIN attempts and refusal reasons; missing reports are unknown.
+
+A discontinuous PS5 dropped-event counter invalidates current SSD
+ranking and starvation/quiet intervals. Keep persistent title history,
+published maps and frozen reservations intact; resume fresh live
+evidence on subsequent clean intervals. Actual disk-space safety
+remains independent. No destructive changes to the DATA chain.
+
+### Measurement provenance and acceptance matrix (work branch)
+
+Scope: current shared I/O and SSD execution displays. "Fixture" means
+the production JavaScript functions were exercised with supplied
+synthetic snapshots, not a Rust or console PASS. All console entries
+remain unverified. Host-only Rust metrics must never substitute for
+missing PS5 measurements.
+
+| Displayed value | Origin and transport | UI calculation | Code | Tested here | Console |
+| --- | --- | --- | --- | --- | --- |
+| LAN, USB, SSD bytes/s | completion hooks -> IoAccumulator -> MIO2 interval_bytes and span_us -> client_io; same local banana-io.stats | bytes / measured seconds | yes | shared I/O fixture | not verified |
+| Total bytes/s | same three rows, same window | sum only when every required row is measured | yes | fixture, missing row | not verified |
+| LAN, USB, SSD interval latency | completion monotonic timestamps -> interval_latency_us and interval_reads | elapsed us / completed logical windows | yes | fixture, missing and zero reads | not verified |
+| Cumulative bytes, successful windows, errors | source-specific IoAccumulator -> MIO2 totals | direct; stale/unknown is missing | yes | fixture | not verified |
+| Average and peak source latency | MIO2 total latency/read count, measured maximum | no manufactured interval peak | yes | fixture for stale, Rust tests pending | not verified |
+| Sample age and interval | console monotonic interval; server receive age or local console clock | freshness gate; distinct clock domains | yes | stale fixture | not verified |
+| Actual Single/Dual and USB gate | active reader status at MIO2 sample; OP11 heartbeat | explicit mapping, unknown stays unknown | yes | partial fixture | not verified |
+| Local SSD prerequisite | config, cache availability, copy worker state, mode/USB/inventory/socket -> MIO2 ssd_gate | fresh session-scoped label | yes | SSD execution fixture | not verified |
+| Build attempts and authorization | validated BUILD_BEGIN reaching reservation service -> build_execution | count, last result; not inferred from hits | yes | SSD fixture; Rust tests pending | not verified |
+| Published blocks and progress | OP11 actual used_blocks, build_done, build_total -> build_execution | current physical map report | yes | SSD fixture | not verified |
+| Last completed or cancelled reservation | server-validated BUILD_FINISH/CANCEL -> build_execution | terminal result, not a throughput estimate | yes | SSD fixture | not verified |
+| Missing/copyable blocks | verified server desired map reconciled with console inventory | fresh matching session only | yes | SSD fixture | not verified |
+| Actual SSD reads | MIO2 SSD interval_reads | never equated with build success | yes | SSD fixture | not verified |
+| Decoder throughput | no verified measurement point yet | unavailable | no | no | not verified |
+| Data starvation | MTL3 wait snapshot -> checked counter delta, distinct shared-queue vs summed Single worker time | separate metrics | yes | earlier tests reported, rerun pending | not verified |
+| Queue/overlap/parallel depth | MTL3 per-event timestamps, request IDs, queue fields -> timing engine -> timing JSON | real observations, separate from base I/O | yes | audit and full regressions pending | not verified |
+| Learning counts and persistent hot blocks | OP9 successful events -> learning and verified title store | read-event evidence, not MIO totals | yes | full regressions pending | not verified |
+| Server network, disk, prefetch rates | Rust host stats counters -> management state | host counter delta / poll interval; not PS5 throughput | yes | host provenance/timing audit pending | not verified |
+| Server read latency, connections, active reads, cache, RAM, errors, byte totals | Rust host stats -> management state | host-only deltas/ratios or direct values | yes | host audit pending | not verified |
+
+Order: finish telemetry provenance and tests first, then authoritative
+settings over CONTROL. Add verified LAN-to-USB failure fallback as
+a separate audited step. USB-first startup is deferred to a separate
+update; no USB-first changes in this measurement batch.

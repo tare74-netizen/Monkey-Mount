@@ -193,7 +193,7 @@ impl ControlDispatcher {
             Ok(Some(ControlOperation::Telemetry)) => {
                 // Latest-value base measurement bypasses the potentially
                 // backlogged learning queue. Never wait for the planner.
-                if request.payload.starts_with(crate::control_wire::IO_MAGIC) {
+                if crate::control_wire::is_io_snapshot(&request.payload) {
                     let Some(report) = crate::control_wire::IoSnapshot::decode(&request.payload)
                     else { return Reply::error(STATUS_INVALID); };
                     let accepted = match self.sync.try_lock() {
@@ -904,7 +904,7 @@ mod ssd_live_tests {
         let snapshot = IoSnapshot {
             archive: [7; 16], session: 11, sample_us: 1_000_000,
             span_us: 1_000_000, active_mode: 1, usb_state: 0,
-            measured: 7, rows: [IoRow::default(); 3],
+            measured: 7, ssd_gate: crate::control_wire::SSD_GATE_WORKER_NOT_READY, rows: [IoRow::default(); 3],
         }.encode().unwrap().to_vec();
         let other = "127.0.0.2".parse().unwrap();
         assert_eq!(dispatcher.execute_from(request(OP_TELEMETRY, snapshot.clone()), other).status, STATUS_INVALID);

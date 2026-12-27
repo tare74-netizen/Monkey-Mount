@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SSD planning and logical capacity recommendations. No builder commands.
+//! SSD planning, capacity decisions and peer-scoped build reservations.
 
 use crate::config::TelemetryMode;
 use crate::control_sync::ACTIVE_TIMEOUT;
@@ -203,6 +203,9 @@ struct Console {
     sequence: u64,
     touched: Instant,
     state: ConsoleState,
+    active_mode: u8,
+    begin_attempts: u64,
+    last_begin: Option<(Instant, &'static str)>,
     decision: Option<(Instant, CapacityDecision)>,
     last_capacity_attempt: Option<Instant>,
     plan: Option<FrozenPlan>,
@@ -346,6 +349,9 @@ impl SsdPlanService {
                 sequence: 0,
                 touched: now,
                 state,
+                active_mode: r.active_mode,
+                begin_attempts: 0,
+                last_begin: None,
                 decision: None,
                 last_capacity_attempt: None,
                 plan: None,
@@ -385,6 +391,7 @@ impl SsdPlanService {
         c.sequence = r.sequence;
         c.touched = now;
         c.state = state;
+        c.active_mode = r.active_mode;
 
         c.reported_done =
             (r.build_done != crate::control_wire::UNKNOWN_U32)
@@ -487,14 +494,91 @@ impl SsdPlanService {
         })
     }
 
+    /// Execution state remains observable even when learning is OFF.
+    /// No reservation means no claim that copying is currently running.
+    fn execution_summary(&self, now: Instant) -> serde_json::Value {
+        let Some(key) = self.latest.as_ref() else {
+            return serde_json::json!({"available": false, "reason": "waiting_for_control"});
+        };
+        let Some(c) = self.consoles.get(key) else {
+            return serde_json::json!({"available": false, "reason": "waiting_for_control"});
+        };
+        let age = now.saturating_duration_since(c.touched);
+        if age >= ACTIVE_TIMEOUT {
+            return serde_json::json!({"available": false, "reason": "control_stale"});
+        }
+        let lease = c.build.as_ref().filter(|b| b.usable(c.state, now));
+        let terminal = c.prepared_terminal.map(|(_, _, action, ticket)| {
+            serde_json::json!({
+                "result": if action == crate::control_wire::BUILD_FINISH {
+                    "published"
+                } else {
+                    "cancelled"
+                },
+                "ticket": ticket.id.to_string(),
+                "blocks": ticket.total_rows
+            })
+        });
+        let (state, reason) = if lease.is_some() {
+            if c.state.usb_state == 4 {
+                ("copy_worker_owns_usb", "authorized")
+            } else {
+                ("authorized", "authorized")
+            }
+        } else if c.state.used_blocks.is_none() {
+            ("blocked", "cache_not_initialized_or_unavailable")
+        } else if c.state.free_bytes.is_none() {
+            ("blocked", "free_space_unknown")
+        } else if c.active_mode != 2
+            && c.active_mode != crate::control_wire::MODE_PREPARATION
+        {
+            ("blocked", "requires_dual_or_preparation")
+        } else if !matches!(c.state.usb_state, 2 | USB_PREPARATION) {
+            ("blocked", "usb_not_available")
+        } else if c.state.copy_room_blocks() == Some(0) {
+            ("idle", "no_copy_room")
+        } else if let Some((_, reason)) = c.last_begin {
+            if reason == "authorized" {
+                ("idle", "no_active_reservation")
+            } else {
+                ("blocked", reason)
+            }
+        } else {
+            ("idle", "no_begin_request_observed")
+        };
+        serde_json::json!({
+            "available": true,
+            "session": key.session.to_string(),
+            "heartbeat_age_ms": age.as_millis() as u64,
+            "state": state,
+            "reason": reason,
+            "active_reservation": lease.is_some(),
+            "begin_attempts": c.begin_attempts,
+            "last_begin": c.last_begin.map(|(at, result)| serde_json::json!({
+                "result": result,
+                "age_ms": now.saturating_duration_since(at).as_millis() as u64
+            })),
+            "reported_done": c.reported_done,
+            "reported_total": c.reported_total,
+            "published_blocks": c.state.used_blocks,
+            "copy_room_blocks": c.state.copy_room_blocks(),
+            "last_terminal": terminal,
+            "ticket": lease.map(|b| b.ticket.id.to_string())
+        })
+    }
+
     pub fn summary(&self, mode: TelemetryMode, now: Instant)
         -> serde_json::Value
     {
+        let execution = self.execution_summary(now);
+        let active = execution["active_reservation"].as_bool().unwrap_or(false);
         let unavailable = |reason: &str| {
             serde_json::json!({
                 "available": false,
                 "enabled": mode.enabled(),
-                "execution_enabled": false,
+                "execution_enabled": active,
+                "legacy_preview_read_only": true,
+                "build_execution": execution,
                 "capacity_commands_enabled": false,
                 "reason": reason
             })
@@ -529,7 +613,9 @@ impl SsdPlanService {
         serde_json::json!({
             "available": true,
             "enabled": true,
-            "execution_enabled": false,
+            "execution_enabled": active,
+            "legacy_preview_read_only": true,
+            "build_execution": execution,
             "capacity_commands_enabled": true,
             "session": key.session.to_string(),
             "evidence_available": evidence,
@@ -760,85 +846,93 @@ impl SsdPlanService {
         rows: Option<Vec<crate::ssd_planner::Block>>,
         now: Instant,
     ) -> Option<BuildTicket> {
+        let last_build_id = &mut self.last_build_id;
         let c = self.consoles.get_mut(key)?;
+        c.begin_attempts = c.begin_attempts.saturating_add(1);
 
-        if c.sequence != sequence
-            || c.shrink_until.is_some_and(|until| now < until)
-            || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
-            || !matches!(c.state.usb_state, 2 | USB_PREPARATION)
-            || !matches!(c.state.learning_mode, 0..=2)
-            || c.reported_done != Some(0)
-            || c.reported_total != Some(0)
-        {
-            return None;
-        }
-
-        if let Some(b) = c.build.as_ref() {
-            if b.usable(c.state, now) {
-                // An identical BEGIN retry cannot create a new reservation
-                // or extend the existing expiry.
-                return (
-                    b.prepared_owner() == Some(owner)
-                        && b.last_sequence == sequence
-                        && b.done == 0
-                ).then_some(b.ticket);
-            }
-        }
-
-        if sequence <= c.last_prepared_sequence {
-            return None;
-        }
-
-        let rows = rows?;
-        let used = c.state.used_blocks?;
-        let target = c.state.target_mib?;
-        let room = c.state.copy_room_blocks()?;
-
-        if rows.is_empty()
-            || rows.len() > room as usize
-            || rows.len() > MAX_MAP_BLOCKS as usize
-        {
-            return None;
-        }
-
-        let mut seen = std::collections::BTreeSet::new();
-
-        for row in &rows {
-            let volume = packed_volume_number(&row.volume)?;
-
-            if row.block >= 1 << 24
-                || !seen.insert((volume, row.block))
+        // Diagnostics describe the existing authorization checks, not a
+        // separate planner or any permission to bypass those checks.
+        let result = (|| -> Result<BuildTicket, &'static str> {
+            if c.sequence != sequence
+                || now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
             {
-                return None;
+                return Err("control_stale");
             }
-        }
+            if c.shrink_until.is_some_and(|until| now < until) {
+                return Err("shrink_reserved");
+            }
+            if !matches!(c.state.usb_state, 2 | USB_PREPARATION) {
+                return Err("usb_not_available");
+            }
+            if !matches!(c.state.learning_mode, 0..=2) {
+                return Err("learning_mode_unknown");
+            }
+            if c.reported_done != Some(0) || c.reported_total != Some(0) {
+                return Err("console_build_not_idle");
+            }
+            if let Some(b) = c.build.as_ref() {
+                if b.usable(c.state, now) {
+                    // Same retry cannot extend an existing reservation.
+                    return if b.prepared_owner() == Some(owner)
+                        && b.last_sequence == sequence && b.done == 0
+                    {
+                        Ok(b.ticket)
+                    } else {
+                        Err("build_already_reserved")
+                    };
+                }
+            }
+            if sequence <= c.last_prepared_sequence {
+                return Err("sequence_already_used");
+            }
+            let rows = rows.ok_or("verified_copy_plan_unavailable")?;
+            let used = c.state.used_blocks.ok_or("cache_not_initialized")?;
+            let target = c.state.target_mib.ok_or("capacity_unknown")?;
+            let room = c.state.copy_room_blocks().ok_or("capacity_unknown")?;
+            if rows.is_empty() {
+                return Err("no_missing_copyable_blocks");
+            }
+            if rows.len() > room as usize {
+                return Err("insufficient_copy_room");
+            }
+            if rows.len() > MAX_MAP_BLOCKS as usize {
+                return Err("invalid_copy_plan");
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for row in &rows {
+                let volume = packed_volume_number(&row.volume)
+                    .ok_or("invalid_copy_plan")?;
+                if row.block >= 1 << 24 || !seen.insert((volume, row.block)) {
+                    return Err("invalid_copy_plan");
+                }
+            }
+            let id = last_build_id.checked_add(1).ok_or("build_id_exhausted")?;
+            let ticket = BuildTicket {
+                id,
+                total_rows: rows.len() as u32,
+                base_used_blocks: used,
+                target_mib: target,
+            };
+            let expires = now.checked_add(BUILD_LEASE).ok_or("invalid_lease")?;
+            c.plan = None;
+            c.last_prepared_sequence = sequence;
+            c.prepared_terminal = None;
+            c.build = Some(BuildLease {
+                ticket,
+                rows: BuildRows::Prepared { owner, rows },
+                expires,
+                last_sequence: sequence,
+                done: 0,
+            });
+            *last_build_id = id;
+            Ok(ticket)
+        })();
 
-        let id = self.last_build_id.checked_add(1)?;
-
-        let ticket = BuildTicket {
-            id,
-            total_rows: rows.len() as u32,
-            base_used_blocks: used,
-            target_mib: target,
-        };
-
-        let expires = now.checked_add(BUILD_LEASE)?;
-
-        c.plan = None;
-        c.last_prepared_sequence = sequence;
-        c.prepared_terminal = None;
-
-        c.build = Some(BuildLease {
-            ticket,
-            rows: BuildRows::Prepared { owner, rows },
-            expires,
-            last_sequence: sequence,
-            done: 0,
-        });
-
-        self.last_build_id = id;
-
-        Some(ticket)
+        c.last_begin = Some((now, match &result {
+            Ok(_) => "authorized",
+            Err(reason) => *reason,
+        }));
+        result.ok()
     }
 
     /// Explicit CONTROL reservation requests only.
@@ -1553,6 +1647,41 @@ mod tests {
         assert!(summary["decision"]["recommended_mib"].is_null());
     }
 
+
+    #[test]
+    fn build_execution_summary_distinguishes_attempt_grant_and_stale() {
+        let now = Instant::now();
+        let mut service = SsdPlanService::default();
+        let mut report = status();
+        report.learning_mode = 0;
+        service.sync(&report, now);
+        let k = key();
+        let peer = "127.0.0.1".parse().unwrap();
+
+        let initial = service.summary(TelemetryMode::Off, now);
+        assert_eq!(initial["build_execution"]["begin_attempts"], 0);
+        assert_eq!(initial["build_execution"]["reason"], "no_begin_request_observed");
+        assert_eq!(initial["execution_enabled"], false);
+
+        assert!(service.begin_prepared(&k, peer, 1, None, now).is_none());
+        let blocked = service.summary(TelemetryMode::Off, now);
+        assert_eq!(blocked["build_execution"]["begin_attempts"], 1);
+        assert_eq!(blocked["build_execution"]["last_begin"]["result"],
+            "verified_copy_plan_unavailable");
+
+        let rows = vec![crate::ssd_planner::Block {
+            volume: b"ampr_zstd-000.pak".to_vec(), block: 1,
+        }];
+        assert!(service.begin_prepared(&k, peer, 1, Some(rows), now).is_some());
+        let granted = service.summary(TelemetryMode::Off, now);
+        assert_eq!(granted["build_execution"]["begin_attempts"], 2);
+        assert_eq!(granted["build_execution"]["state"], "authorized");
+        assert_eq!(granted["execution_enabled"], true);
+        assert_eq!(granted["build_execution"]["published_blocks"], report.used_blocks);
+        let stale = service.summary(TelemetryMode::Off, now + ACTIVE_TIMEOUT);
+        assert_eq!(stale["build_execution"]["reason"], "control_stale");
+        assert_eq!(stale["execution_enabled"], false);
+    }
 
     #[test]
     fn prepared_build_is_frozen_peer_scoped_and_renewable() {

@@ -1413,7 +1413,9 @@ async function ioPoll(epoch){
     $('io-errors').textContent=sum(errors)??'—';
     const mode=({1:'Single',2:'Dual FREE'})[sample.active_mode]||'Unknown';
     const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[sample.usb_state]||'Unknown';
-    $('io-active').textContent='Runtime: '+mode+' · USB '+usb;
+    const gate=typeof sample.ssd_gate==='string'
+      ?' · SSD '+sample.ssd_gate.replace(/_/g,' '):'';
+    $('io-active').textContent='Runtime: '+mode+' · USB '+usb+gate;
     $('io-status').textContent='Measured '+(sample.span_us/1000000).toFixed(2)+
       ' s · age '+(sample.age_ms/1000).toFixed(1)+' s';
   }

@@ -197,6 +197,7 @@ struct Session {
     blocks: BTreeMap<Block, Evidence>,
     history: Option<ProfileHistory>,
     previous_wait: Option<DataWaitSample>,
+    dropped: Option<u64>,
     valid_wait_at: Option<Instant>,
     positive_wait_at: Option<Instant>,
     quiet_since: Option<Instant>,
@@ -209,6 +210,7 @@ impl Session {
             blocks: BTreeMap::new(),
             history: None,
             previous_wait: None,
+            dropped: None,
             valid_wait_at: None,
             positive_wait_at: None,
             quiet_since: None,
@@ -417,6 +419,16 @@ impl SsdPlanner {
             .or_insert_with(|| Session::new(now));
 
         s.touched = now;
+
+        // A changed drop counter or reset makes the previous live interval
+        // incomplete. Do not rank stale blocks or treat the gap as quiet.
+        // Keep verified title history and existing reservations intact.
+        if s.dropped.is_some_and(|previous| previous != batch.dropped) {
+            s.blocks.clear();
+            s.previous_wait = None;
+            s.reset_wait();
+        }
+        s.dropped = Some(batch.dropped);
 
         if let Some(sample) = batch.data_wait {
             s.observe_wait(sample, now);
@@ -1174,6 +1186,48 @@ mod tests {
 
         assert_eq!(p.current_pressure(&key(), t), None);
         assert!(p.ranked(&key(), t).is_empty());
+    }
+
+    #[test]
+    fn lost_telemetry_restarts_live_evidence_without_losing_history() {
+        let now = Instant::now();
+        let k = key();
+        let mut p = learned(now);
+        let at = now + Duration::from_secs(1);
+        assert_eq!(p.current_pressure(&k, at), Some(true));
+        assert!(!p.ranked(&k, at).is_empty());
+
+        let history = ProfileHistory {
+            title_id: "PPSA00001".into(),
+            revision: "fixture".into(),
+            total_hot: 1,
+            rows: BTreeMap::from([(Block {
+                volume: b"data.pak".to_vec(),
+                block: 1,
+            }, HistoricalEvidence { hits: MIN_HITS, last_seen_unix: 1 })]),
+        };
+        assert!(p.install_history(&k, Some(history.clone())));
+
+        let mut lost = batch(3, 40_000);
+        lost.dropped = 1;
+        let lost_at = now + Duration::from_secs(2);
+        p.observe(TelemetryMode::Learn, &lost, lost_at);
+        assert_eq!(p.current_pressure(&k, lost_at), None);
+        assert!(p.ranked(&k, lost_at).is_empty());
+        assert_eq!(p.history(&k), Some(&history));
+
+        let mut next = batch(4, 60_000);
+        next.dropped = 1;
+        let next_at = now + Duration::from_secs(3);
+        p.observe(TelemetryMode::Learn, &next, next_at);
+        assert_eq!(p.current_pressure(&k, next_at), Some(true));
+        assert!(!p.ranked(&k, next_at).is_empty());
+
+        let reset = batch(5, 80_000);
+        let reset_at = now + Duration::from_secs(4);
+        p.observe(TelemetryMode::Learn, &reset, reset_at);
+        assert_eq!(p.current_pressure(&k, reset_at), None);
+        assert!(p.ranked(&k, reset_at).is_empty());
     }
 
     #[test]

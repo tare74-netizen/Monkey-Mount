@@ -656,9 +656,35 @@ pub(crate) fn telemetry_run(
                     }
                 }
                 let (active_mode, usb_state) = status();
+                // Report actual local prerequisites, without authorizing
+                // any new SSD work. Rust remains the sole decision maker.
+                let policy = dual_config();
+                let ssd_gate = if !policy.ssd {
+                    cw::SSD_GATE_DISABLED
+                } else if !policy.ssd_update_during_game {
+                    cw::SSD_GATE_OUTSIDE_GAME
+                } else if build.is_some() {
+                    cw::SSD_GATE_RESERVED
+                } else if active_mode != 2 {
+                    cw::SSD_GATE_NEEDS_DUAL
+                } else if usb_state != 2 {
+                    cw::SSD_GATE_USB_NOT_READY
+                } else if ssd::control_used_blocks().is_none() {
+                    cw::SSD_GATE_CACHE_UNAVAILABLE
+                } else if !ssd::control_worker_ready() {
+                    cw::SSD_GATE_WORKER_NOT_READY
+                } else if !ssd::control_worker_idle() {
+                    cw::SSD_GATE_WORKER_BUSY
+                } else if conn.is_none() {
+                    cw::SSD_GATE_NO_CONTROL_SOCKET
+                } else if inventory.pending().is_some() {
+                    cw::SSD_GATE_INVENTORY_PENDING
+                } else {
+                    cw::SSD_GATE_WAITING_FOR_SERVER
+                };
                 let snapshot = IoSnapshot {
                     archive, session, sample_us: stamp, span_us,
-                    active_mode, usb_state, measured, rows: samples,
+                    active_mode, usb_state, measured, ssd_gate, rows: samples,
                 };
                 if let Some(bytes) = snapshot.encode() {
                     publish_io_sample(&bytes);

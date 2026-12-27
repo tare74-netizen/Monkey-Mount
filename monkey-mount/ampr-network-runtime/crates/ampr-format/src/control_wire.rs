@@ -1857,7 +1857,40 @@ mod shrink_wire_tests {
 // RC49FREE shared base I/O measurement. The same bytes are published
 // locally and sent on CONTROL; neither consumer invents its own interval.
 // Counts represent completed logical read windows, not physical syscalls.
-pub const IO_MAGIC: &[u8; 4] = b"MIO1";
+pub const IO_MAGIC: &[u8; 4] = b"MIO2";
+pub const SSD_GATE_UNKNOWN: u8 = 0;
+pub const SSD_GATE_DISABLED: u8 = 1;
+pub const SSD_GATE_OUTSIDE_GAME: u8 = 2;
+pub const SSD_GATE_NEEDS_DUAL: u8 = 3;
+pub const SSD_GATE_USB_NOT_READY: u8 = 4;
+pub const SSD_GATE_CACHE_UNAVAILABLE: u8 = 5;
+pub const SSD_GATE_WORKER_NOT_READY: u8 = 6;
+pub const SSD_GATE_RESERVED: u8 = 7;
+pub const SSD_GATE_WORKER_BUSY: u8 = 8;
+pub const SSD_GATE_INVENTORY_PENDING: u8 = 9;
+pub const SSD_GATE_NO_CONTROL_SOCKET: u8 = 10;
+pub const SSD_GATE_WAITING_FOR_SERVER: u8 = 11;
+
+pub fn is_io_snapshot(b: &[u8]) -> bool {
+    b.starts_with(IO_MAGIC) || b.starts_with(b"MIO1")
+}
+
+pub fn ssd_gate_reason(gate: u8) -> Option<&'static str> {
+    Some(match gate {
+        SSD_GATE_DISABLED => "ssd_assist_disabled",
+        SSD_GATE_OUTSIDE_GAME => "outside_game_updates_only",
+        SSD_GATE_NEEDS_DUAL => "requires_dual",
+        SSD_GATE_USB_NOT_READY => "usb_not_ready",
+        SSD_GATE_CACHE_UNAVAILABLE => "cache_not_initialized_or_unavailable",
+        SSD_GATE_WORKER_NOT_READY => "copy_worker_not_ready",
+        SSD_GATE_RESERVED => "local_reservation_present",
+        SSD_GATE_WORKER_BUSY => "copy_worker_busy",
+        SSD_GATE_INVENTORY_PENDING => "inventory_pending",
+        SSD_GATE_NO_CONTROL_SOCKET => "no_control_socket",
+        SSD_GATE_WAITING_FOR_SERVER => "waiting_for_server_plan",
+        _ => return None,
+    })
+}
 pub const IO_SOURCE_COUNT: usize = 3;
 pub const IO_SNAPSHOT_LEN: usize = 48 + IO_SOURCE_COUNT * 72;
 pub const IO_MAX_SPAN_US: u64 = 60_000_000;
@@ -1914,6 +1947,8 @@ pub struct IoSnapshot {
     pub usb_state: u8,
     /// Bit 0 LAN, bit 1 USB, bit 2 SSD. Clear means unmeasured.
     pub measured: u8,
+    /// Local execution prerequisite, not a server authorization. Zero is unknown.
+    pub ssd_gate: u8,
     pub rows: [IoRow; IO_SOURCE_COUNT],
 }
 
@@ -1927,6 +1962,7 @@ impl IoSnapshot {
             && self.active_mode <= 2
             && self.usb_state <= 4
             && self.measured & !7 == 0
+            && self.ssd_gate <= SSD_GATE_WAITING_FOR_SERVER
             && self.rows.iter().enumerate().all(|(i, row)| {
                 if self.measured & (1 << i) != 0 {
                     row.valid()
@@ -1949,6 +1985,7 @@ impl IoSnapshot {
         b[44] = self.active_mode;
         b[45] = self.usb_state;
         b[46] = self.measured;
+        b[47] = self.ssd_gate;
         for (i, row) in self.rows.iter().enumerate() {
             let at = 48 + i * 72;
             let fields = [
@@ -1965,7 +2002,9 @@ impl IoSnapshot {
     }
 
     pub fn decode(b: &[u8]) -> Option<Self> {
-        if b.len() != IO_SNAPSHOT_LEN || &b[..4] != IO_MAGIC || b[47] != 0 {
+        if b.len() != IO_SNAPSHOT_LEN || !is_io_snapshot(b)
+            || (&b[..4] == b"MIO1" && b[47] != SSD_GATE_UNKNOWN)
+        {
             return None;
         }
         let mut rows = [IoRow::default(); IO_SOURCE_COUNT];
@@ -1991,6 +2030,7 @@ impl IoSnapshot {
             active_mode: b[44],
             usb_state: b[45],
             measured: b[46],
+            ssd_gate: b[47],
             rows,
         };
         snapshot.valid().then_some(snapshot)
@@ -2015,6 +2055,7 @@ mod io_snapshot_tests {
             active_mode: 2,
             usb_state: 2,
             measured: 1,
+            ssd_gate: SSD_GATE_WORKER_NOT_READY,
             rows: [row, IoRow::default(), IoRow::default()],
         };
         let bytes = s.encode().unwrap();
@@ -2023,8 +2064,13 @@ mod io_snapshot_tests {
             assert!(IoSnapshot::decode(&bytes[..n]).is_none());
         }
         let mut bad = bytes;
-        bad[47] = 1;
+        bad[47] = 255;
         assert!(IoSnapshot::decode(&bad).is_none());
+        let mut legacy = bytes;
+        legacy[..4].copy_from_slice(b"MIO1");
+        assert!(IoSnapshot::decode(&legacy).is_none());
+        legacy[47] = SSD_GATE_UNKNOWN;
+        assert_eq!(IoSnapshot::decode(&legacy).unwrap().ssd_gate, SSD_GATE_UNKNOWN);
         let mut bad = s;
         bad.span_us = 0;
         assert!(bad.encode().is_none());

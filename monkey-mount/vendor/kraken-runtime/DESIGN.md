@@ -422,7 +422,7 @@ stage 1. The pushed stage 2 saves stage 1 to `/data/krakenmount/kraken-mount.elf
 
 Network reader completions record one common LAN/USB/SSD measurement,
 independent of the learning preference and of whether a display is open.
-MIO1 samples carry the console's measured interval, source counters and
+MIO2 samples carry the console's measured interval, source counters and
 actual reported reader assignment. They are produced on the metadata
 worker, not by either UI. The staged writable `banana-io.stats` holds
 two identical encoded copies; Manager rejects torn or invalid samples.
@@ -437,3 +437,5 @@ Existing D1/MTL2 compatibility output remains during validation;
 it must not be used by the new I/O display. Decoder throughput requires
 its own actual measurement and is not inferred from compressed input.
 USB-only startup support remains part of the RC49FREE source plan.
+
+MIO2 includes a local SSD-copy prerequisite code; legacy MIO1 has unknown prerequisite. The UI displays it without granting work permissions.
