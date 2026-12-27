@@ -74,25 +74,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
  -e HOME=/tmp -e CARGO_HOME=/work/build/network-cargo -e CARGO_NET_OFFLINE=true \
  -e CARGO_BUILD_JOBS=3 -v "$PWD:/work" -w /work sha256:807e69f20166ac113cf1756432f5dcbdca36ee9249900a1641105d92a5a1d4b8 \
  bash /work/scripts/build_network_in_docker.sh
-python3 - "$elf" <<'PY'
-from pathlib import Path
-import sys
-data=Path(sys.argv[1]).read_bytes()
-if not data.startswith(b'\x7fELF') or b'Dual ON' not in data:raise SystemExit('Dual ELF missing')
-base=Path('vendor/kraken-runtime/vendor')
-for i in range(5):
-    folder='banana-ampr-network'+('' if i==2 else '-05'+str(i))
-    normal='libSceAmpr'+('' if i==0 else '-0.5.'+str(i))+'.sprx'
-    for p in (base/folder/'libSceAmpr.sprx',base/'ampr-emu-ng'/normal):
-        blob=p.read_bytes()
-        if len(blob)<100000 or blob not in data:raise SystemExit('Missing: '+str(p))
-        if p.parent.name.startswith('banana-ampr-network'):
-            if b'/app0/banana-ssd.lock\\x00' not in blob:
-                raise SystemExit('Missing shared SSD ownership marker: '+str(p))
-            if b'/app0/banana-ssd.shrink\x00' not in blob:
-                raise SystemExit('Missing SSD shrink recovery marker: '+str(p))
-        print('EMBEDDED',p)
-PY
+python3 scripts/verify_rc491_elf.py "$PWD" "$elf"
 cp "$elf" "$out/"
 cd "$out"
 sha256sum "monkey mount v4.4-rc49.1-dual-ll.elf" | tee elf.sha256
