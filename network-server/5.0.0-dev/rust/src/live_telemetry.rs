@@ -484,9 +484,22 @@ mod tests {
         let received = engine.io_snapshot.as_ref().unwrap().1;
         engine.process(&bytes).unwrap();
         assert_eq!(engine.io_snapshot.as_ref().unwrap().1, received);
+        // MIO2 byte 47 is a real SSD prerequisite, not reserved padding.
+        // Confirm that value 1 is legitimate before testing an invalid code.
+        let mut disabled = sample;
+        disabled.sample_us += 1_000_000;
+        disabled.ssd_gate = crate::control_wire::SSD_GATE_DISABLED;
+        let bytes = disabled.encode().unwrap();
+        engine.process(&bytes).unwrap();
+        assert_eq!(engine.io_summary()["ssd_gate"], "ssd_assist_disabled");
+
+        let received = engine.io_snapshot.as_ref().unwrap().1;
         let mut malformed = bytes;
-        malformed[47] = 1;
+        malformed[47] = u8::MAX;
         assert!(engine.process(&malformed).is_err());
+        assert_eq!(engine.stats().invalid_batches, 1);
+        assert_eq!(engine.io_snapshot.as_ref().unwrap().1, received);
+        assert_eq!(engine.io_summary()["ssd_gate"], "ssd_assist_disabled");
     }
 
     #[test]
