@@ -127,6 +127,8 @@ fn handle_impl(
         stream.set_nonblocking(true)?;
     }
     let peer = stream.peer_addr()?.ip();
+    let mut source_session: Option<crate::control_stream::Session> = None;
+    let mut bound: Option<([u8; 16], u64, Vec<u8>)> = None;
 
     loop {
         let request = {
@@ -149,7 +151,51 @@ fn handle_impl(
 
         let id = request.id;
 
-        let reply = dispatcher.execute_from(request, peer);
+        // A negotiated stream record is strictly one-way. Never put a
+        // response on this socket: that would corrupt the next legacy
+        // CONTROL response. Invalid stream data closes the connection.
+        if request.op == crate::control_stream::OP_STREAM_RECORD {
+            let session = source_session.as_mut().ok_or_else(||
+                io::Error::new(io::ErrorKind::InvalidData, "CONTROL stream not negotiated"))?;
+            let payload = session.decode(&request)?;
+            match dispatcher.submit_stream(payload) {
+                crate::telemetry_queue::SubmitResult::Accepted
+                | crate::telemetry_queue::SubmitResult::Full => continue,
+                _ => return Err(io::Error::other("CONTROL telemetry queue unavailable")),
+            }
+        }
+
+        let reply = if request.op == crate::control_stream::OP_STREAM_OPEN {
+            // Bind the stream to a successful game CONTROL_SYNC on THIS
+            // socket (same peer, archive, root and session). No new lease
+            // or optimization permission is granted by stream negotiation.
+            match crate::control_stream::Session::open(&request) {
+                Ok(session) if source_session.is_none() && bound.as_ref().is_some_and(
+                    |(archive, id, root)| session.archive() == archive
+                        && session.id() == *id && session.root() == root.as_slice()
+                ) => {
+                    source_session = Some(session);
+                    crate::data_dispatch::Reply::ok(0, Vec::new())
+                }
+                _ => crate::data_dispatch::Reply::error(crate::protocol::STATUS_INVALID),
+            }
+        } else {
+            // Preserve all legacy control calls, including OP9.
+            let reported = if request.op == crate::protocol::OP_CONTROL_SYNC {
+                crate::control_wire::decode_request(&request.payload)
+                    .filter(|r| r.active_mode != crate::control_wire::MODE_PREPARATION)
+                    .map(|r| (r.archive, r.session, r.root.to_vec()))
+            } else { None };
+            let sync = request.op == crate::protocol::OP_CONTROL_SYNC;
+            let response = dispatcher.execute_from(request, peer);
+            if sync && response.status == crate::protocol::STATUS_OK {
+                if bound != reported {
+                    source_session = None;
+                }
+                bound = reported;
+            }
+            response
+        };
 
         let mut writer = ControlWriter {
             stream: &mut stream,
@@ -220,6 +266,98 @@ mod tests {
         assert_eq!(&header[12..24], &[0u8; 12]);
 
         u32::from_be_bytes(header[4..8].try_into().unwrap())
+    }
+
+    fn stream_sync(client: &mut TcpStream) {
+        use crate::control_wire::{SyncRequest, UNKNOWN_U32, UNKNOWN_U64, MAX_BODY};
+        let sync = SyncRequest {
+            archive: [42;16], session: 123, sequence: 1, ack_id: 0,
+            ack_state: 0, active_mode: 2, usb_state: 2, learning_mode: 0,
+            used_blocks: UNKNOWN_U32, min_mib: 0, target_mib: 0,
+            max_mib: 0, free_bytes: UNKNOWN_U64, build_done: 0,
+            build_total: 0, root: b"root",
+        };
+        let mut b=[0;MAX_BODY];
+        let n=sync.encode(&mut b).unwrap();
+        client.write_all(&frame(OP_CONTROL_SYNC, 10, &b[..n])).unwrap();
+        let mut reply=[0;RESPONSE_SIZE];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply[..4],MAGIC);
+        assert_eq!(u32::from_be_bytes(reply[4..8].try_into().unwrap()),STATUS_OK);
+        assert_eq!(u32::from_be_bytes(reply[8..12].try_into().unwrap()),10);
+        let n=u32::from_be_bytes(reply[20..24].try_into().unwrap()) as usize;
+        assert_eq!(n,crate::control_wire::REPLY_LEN);
+        client.read_exact(&mut vec![0;n]).unwrap();
+        let request=crate::control_stream::tests::open_request();
+        client.write_all(&frame(request.op,11,&request.payload)).unwrap();
+        assert_eq!(response(client,11),STATUS_OK);
+    }
+
+    #[test]
+    fn one_way_records_coexist_with_legacy_control_replies() {
+        let (tx,rx)=channel(8);
+        let dispatcher=ControlDispatcher::new(tx);
+        let (mut client,server)=socket_pair();
+        let worker=thread::spawn(move || handle(server,&dispatcher));
+        stream_sync(&mut client);
+        let mut bytes=Vec::new();
+        for seq in 1..=3 {
+            let r=crate::control_stream::tests::read_request(seq,seq as u8);
+            bytes.extend_from_slice(&frame(r.op,0,&r.payload));
+        }
+        // Split a TCP header, then send multiple records in one write.
+        // Neither framing case may create a per-record response.
+        client.write_all(&bytes[..13]).unwrap();
+        client.write_all(&bytes[13..]).unwrap();
+        client.write_all(&frame(OP_TELEMETRY,99,&[7])).unwrap();
+        assert_eq!(response(&mut client,99),STATUS_OK);
+        for source in [crate::telemetry_decode::Source::Lan,
+            crate::telemetry_decode::Source::Usb,crate::telemetry_decode::Source::Ssd]
+        {
+            let body=rx.try_receive().unwrap();
+            let b=crate::telemetry_decode::decode(&body).unwrap();
+            assert_eq!(b.events[0].source,source);
+            assert_eq!(b.events[0].latency_us,400);
+        }
+        assert_eq!(rx.try_receive().unwrap(),vec![7]);
+        drop(client);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn stream_full_queue_does_not_send_overflow_reply() {
+        let (tx,rx)=channel(1);
+        let observer=tx.clone();
+        let dispatcher=ControlDispatcher::new(tx);
+        let (mut client,server)=socket_pair();
+        let worker=thread::spawn(move || handle(server,&dispatcher));
+        stream_sync(&mut client);
+        for seq in 1..=3 {
+            let r=crate::control_stream::tests::read_request(seq,1);
+            client.write_all(&frame(r.op,0,&r.payload)).unwrap();
+        }
+        // Existing command synchronizes the assertion with the reader;
+        // the next response must be this command, not the stream events.
+        client.write_all(&frame(OP_CATALOG,99,&[])).unwrap();
+        assert_eq!(response(&mut client,99),STATUS_INVALID);
+        assert_eq!(observer.stats().dropped_full,2);
+        assert_eq!(crate::telemetry_decode::decode(&rx.try_receive().unwrap()).unwrap().events.len(),1);
+        drop(client);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn stream_requires_negotiation() {
+        let (tx,_)=channel(4);
+        let dispatcher=ControlDispatcher::new(tx);
+        let (mut client,server)=socket_pair();
+        let worker=thread::spawn(move || handle(server,&dispatcher));
+        let r=crate::control_stream::tests::open_request();
+        client.write_all(&frame(r.op,1,&r.payload)).unwrap();
+        assert_eq!(response(&mut client,1),STATUS_INVALID);
+        let r=crate::control_stream::tests::read_request(1,1);
+        client.write_all(&frame(r.op,0,&r.payload)).unwrap();
+        assert!(worker.join().unwrap().is_err());
     }
 
     #[test]

@@ -449,6 +449,7 @@ pub(crate) fn telemetry_record_at(
     else { return; };
     if started == 0 || finished < started {
         counter.invalidate();
+        TELEMETRY.lose(1);
         return;
     }
     let elapsed_us = (finished / 1000).saturating_sub(started / 1000);
@@ -458,6 +459,7 @@ pub(crate) fn telemetry_record_at(
     }
     let latency_us = u32::try_from(elapsed_us).unwrap_or(u32::MAX);
     TELEMETRY.push(telemetry::Event {
+        start_us: started / 1000,
         end_us: finished / 1000,
         offset,
         length: bytes as u32,
@@ -548,11 +550,9 @@ pub(crate) fn telemetry_run(
     };
 
     let root = &cfg.root[..cfg.root_len];
-    let limit = if dual_config().telemetry > 0 {
-        telemetry::batch_limit(root.len())
-    } else {
-        0
-    };
+    // Monitoring is not a Learning setting. Legacy OP9 is retained only
+    // for a server that does not support the stream extension.
+    let limit = telemetry::batch_limit(root.len());
     let archive = *index.archive_id();
     let session = sys::monotonic_ns();
 
@@ -579,6 +579,8 @@ pub(crate) fn telemetry_run(
     let mut next_inventory = 0u64;
 
     let mut conn: Option<Conn> = None;
+    let mut stream_mode: Option<bool> = None;
+    let mut stream_sequence = 0u64;
     let mut id = 0u32;
 
     let mut next_sync = 0u64;
@@ -595,7 +597,7 @@ pub(crate) fn telemetry_run(
     let mut io_previous = (session / 1000, io_totals());
     let mut next_io = session.saturating_add(SYNC_NS);
     let mut pending_io: Option<[u8; IO_SNAPSHOT_LEN]> = None;
-    IO_DETAIL.store(limit > 0, Ordering::Release);
+    IO_DETAIL.store(true, Ordering::Release);
     TELEMETRY.enabled.store(true, Ordering::Release);
 
     while !stop() {
@@ -1044,6 +1046,7 @@ pub(crate) fn telemetry_run(
                 cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
+                stream_mode = None;
 
                 reconnect_at = sys::monotonic_ns()
                     .saturating_add(SYNC_NS);
@@ -1130,6 +1133,7 @@ pub(crate) fn telemetry_run(
                         restore_mode();
                         inventory.reset();
                         conn = None;
+                        stream_mode = None;
 
                         reconnect_at = sys::monotonic_ns()
                             .saturating_add(SYNC_NS);
@@ -1187,10 +1191,110 @@ pub(crate) fn telemetry_run(
                     cancel_ssd_build(&mut build);
                     inventory.reset();
                     conn = None;
+                    stream_mode = None;
                     reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
                     continue;
                 }
             }
+        }
+
+
+        // Negotiate on the already established CONTROL socket. One reply at
+        // negotiation only; old server versions keep OP9 compatibility.
+        if stream_mode.is_none() {
+            if let Some(c) = conn.as_mut() {
+                let opened = (|| -> Result<bool> {
+                    let Some(n) = telemetry::raw_open(&mut body, &archive, session, root)
+                    else { return Ok(false) };
+                    c.reset()?;
+                    id = id.wrapping_add(1);
+                    Ok(banana_wire::fetch(c, id, banana_wire::OP_STREAM_OPEN,
+                        &body[..n], &mut [])? == Some(0))
+                })();
+                match opened {
+                    Ok(value) => stream_mode = Some(value),
+                    Err(_) => {
+                        restore_mode();
+                        cancel_ssd_build(&mut build);
+                        inventory.reset();
+                        conn = None;
+                        stream_mode = None;
+                        reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if stream_mode == Some(true) {
+            let mut raw = [0u8; telemetry::RAW_RECORD_MAX];
+            let mut drained = 0usize;
+            let mut transport_error = false;
+            if let Some(c) = conn.as_mut() {
+                for _ in 0..telemetry::BATCH {
+                    let Some(event) = TELEMETRY.pop() else { break };
+                    drained += 1;
+                    let mut name = [0u8; 32];
+                    let Some(name_len) = ampr_format::zstd::volume_name(
+                        u32::from(event.volume), &mut name
+                    ).ok().map(str::len) else {
+                        TELEMETRY.lose(1);
+                        continue;
+                    };
+                    let Some(sequence) = stream_sequence.checked_add(1) else {
+                        TELEMETRY.lose(1);
+                        transport_error = true;
+                        break;
+                    };
+                    let Some(len) = telemetry::raw_read(&mut raw, sequence,
+                        TELEMETRY.dropped(), &event, &name[..name_len]) else {
+                        TELEMETRY.lose(1);
+                        continue;
+                    };
+                    stream_sequence = sequence;
+                    if c.reset().and_then(|_| banana_wire::stream_record(c, &raw[..len])).is_err() {
+                        // Do not replay an ambiguously delivered record.
+                        TELEMETRY.lose(1);
+                        transport_error = true;
+                        break;
+                    }
+                }
+
+                // Preserve the existing measured wait counter during the
+                // transport migration. Idle ticks are not synthetic reads.
+                if !transport_error && sys::monotonic_ns() >= next_wait_sample {
+                    let (mode, _) = status();
+                    let measurement_mode = if mode == 1 && split_enabled() { 2 } else { mode };
+                    let stamp = sys::monotonic_ns();
+                    next_wait_sample = stamp.saturating_add(SYNC_NS);
+                    let seq = stream_sequence.checked_add(1);
+                    let len = seq.and_then(|seq| {
+                        if let Some(sample) = super::pack::data_wait_snapshot(measurement_mode) {
+                            telemetry::raw_wait(&mut raw, seq, TELEMETRY.dropped(), &sample)
+                        } else {
+                            telemetry::raw_tick(&mut raw, seq, TELEMETRY.dropped(), stamp / 1000)
+                        }
+                    });
+                    if let (Some(seq), Some(len)) = (seq, len) {
+                        stream_sequence = seq;
+                        if c.reset().and_then(|_| banana_wire::stream_record(c, &raw[..len])).is_err() {
+                            transport_error = true;
+                        }
+                    } else { transport_error = true; }
+                }
+            }
+            if transport_error {
+                restore_mode();
+                cancel_ssd_build(&mut build);
+                inventory.reset();
+                conn = None;
+                stream_mode = None;
+                reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
+            } else if drained == 0 {
+                // Yield only when no events are available; no timed batch.
+                pause_ms(1);
+            }
+            continue;
         }
 
         if sys::monotonic_ns() < telemetry_retry_at {
@@ -1324,6 +1428,7 @@ pub(crate) fn telemetry_run(
                 cancel_ssd_build(&mut build);
                 inventory.reset();
                 conn = None;
+                stream_mode = None;
 
                 reconnect_at = sys::monotonic_ns()
                     .saturating_add(SYNC_NS);

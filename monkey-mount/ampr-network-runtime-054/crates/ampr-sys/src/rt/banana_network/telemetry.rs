@@ -155,6 +155,7 @@ impl DispatchTiming {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Event {
+    pub start_us: u64,
     pub end_us: u64,
     pub offset: u64,
     pub length: u32,
@@ -167,7 +168,7 @@ pub(crate) struct Event {
 }
 impl Event {
     pub(crate) const EMPTY: Self =
-        Self { end_us: 0, offset: 0, length: 0, latency_us: 0, volume: 0, source: 0, ok: false,
+        Self { start_us: 0, end_us: 0, offset: 0, length: 0, latency_us: 0, volume: 0, source: 0, ok: false,
             request_id: 0, dispatch: DispatchTiming::UNKNOWN };
 }
 
@@ -248,6 +249,74 @@ impl Ring {
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
+}
+
+
+// MTS1 stream. Preserve actual start/end timestamps; the server computes
+// elapsed time. One record per event, independent of any display interval.
+pub(crate) const RAW_MAX_ROOT: usize = BODY_MAX - (40 + 1 + 3 + 32 + 56 + 1);
+pub(crate) const RAW_RECORD_MAX: usize = 128;
+
+pub(crate) fn raw_open(buf: &mut [u8], archive: &[u8;16], session: u64,
+    root: &[u8]) -> Option<usize> {
+    if session == 0 || root.len() > RAW_MAX_ROOT { return None; }
+    let len = 30 + root.len();
+    let b = buf.get_mut(..len)?;
+    b[..4].copy_from_slice(b"MTS1");
+    b[4..20].copy_from_slice(archive);
+    b[20..28].copy_from_slice(&session.to_be_bytes());
+    b[28..30].copy_from_slice(&(root.len() as u16).to_be_bytes());
+    b[30..].copy_from_slice(root);
+    Some(len)
+}
+
+fn raw_prefix(buf: &mut [u8], kind: u8, sequence: u64, dropped: u64) -> Option<()> {
+    if sequence == 0 || buf.len() < 17 { return None; }
+    buf[0] = kind;
+    buf[1..9].copy_from_slice(&sequence.to_be_bytes());
+    buf[9..17].copy_from_slice(&dropped.to_be_bytes());
+    Some(())
+}
+
+pub(crate) fn raw_read(buf: &mut [u8;RAW_RECORD_MAX], sequence: u64, dropped: u64,
+    e: &Event, name: &[u8]) -> Option<usize> {
+    if name.is_empty() || name.len() > NAME_MAX || e.start_us == 0
+        || e.end_us < e.start_us || e.length == 0 || !matches!(e.source, 1..=3)
+    { return None; }
+    raw_prefix(buf, 1, sequence, dropped)?;
+    let b = &mut buf[17..];
+    b[..8].copy_from_slice(&e.start_us.to_be_bytes());
+    b[8..16].copy_from_slice(&e.end_us.to_be_bytes());
+    b[16..24].copy_from_slice(&e.offset.to_be_bytes());
+    b[24..28].copy_from_slice(&e.length.to_be_bytes());
+    b[28..30].copy_from_slice(&e.volume.to_be_bytes());
+    b[30] = e.source;
+    b[31] = u8::from(e.ok);
+    b[32..40].copy_from_slice(&e.request_id.to_be_bytes());
+    b[40..48].copy_from_slice(&e.dispatch.queued_at_us.to_be_bytes());
+    b[48..56].copy_from_slice(&e.dispatch.claimed_at_us.to_be_bytes());
+    b[56..58].copy_from_slice(&e.dispatch.queued_windows.to_be_bytes());
+    b[58..60].copy_from_slice(&e.dispatch.claimed_windows.to_be_bytes());
+    b[60] = name.len() as u8;
+    b[61..61+name.len()].copy_from_slice(name);
+    Some(17 + 61 + name.len())
+}
+
+pub(crate) fn raw_wait(buf: &mut [u8;RAW_RECORD_MAX], sequence: u64, dropped: u64,
+    sample: &[u64; WAIT_WORDS]) -> Option<usize> {
+    raw_prefix(buf, 2, sequence, dropped)?;
+    for (out,value) in buf[17..17+WAIT_BYTES].chunks_exact_mut(8).zip(sample) {
+        out.copy_from_slice(&value.to_be_bytes());
+    }
+    Some(17 + WAIT_BYTES)
+}
+
+pub(crate) fn raw_tick(buf: &mut [u8;RAW_RECORD_MAX], sequence: u64, dropped: u64,
+    sample_us: u64) -> Option<usize> {
+    if sample_us == 0 { return None; }
+    raw_prefix(buf, 3, sequence, dropped)?;
+    buf[17..25].copy_from_slice(&sample_us.to_be_bytes());
+    Some(25)
 }
 
 /// Largest batch that fits one request whatever volumes it names.
@@ -414,9 +483,27 @@ mod tests {
     }
 
     #[test]
+    fn mts1_wire_contains_actual_start_and_end() {
+        let mut buf=[0;RAW_RECORD_MAX];
+        let event=Event { start_us:1000, end_us:1400, offset:262144,
+            length:4096, volume:9, source:SOURCE_USB, ok:true, request_id:77,
+            dispatch:DispatchTiming { queued_at_us:800, claimed_at_us:900,
+                queued_windows:3, claimed_windows:2 }, ..Event::EMPTY };
+        let n=raw_read(&mut buf,1,7,&event,b"data.pak").unwrap();
+        assert_eq!(n,86);
+        assert_eq!(buf[0],1);
+        assert_eq!(&buf[1..9],&1u64.to_be_bytes());
+        assert_eq!(&buf[9..17],&7u64.to_be_bytes());
+        assert_eq!(&buf[17..25],&1000u64.to_be_bytes());
+        assert_eq!(&buf[25..33],&1400u64.to_be_bytes());
+        assert_eq!(&buf[78..86],b"data.pak");
+    }
+
+    #[test]
     fn mtl3_wire_layout() {
         let mut buf = [0; BODY_MAX];
         let event = Event {
+            start_us: 4800,
             end_us: 5000,
             offset: 262144,
             length: 262144,

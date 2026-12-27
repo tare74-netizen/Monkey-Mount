@@ -31,6 +31,9 @@ pub struct LiveStats {
     pub mtl2_batches: u64,
     pub dropped_events: u64,
     pub counter_resets: u64,
+    pub stream_records: u64,
+    pub stream_read_events: u64,
+    pub stream_last_processed: Option<std::time::Instant>,
     pub lan: SourceStats,
     pub usb: SourceStats,
     pub ssd: SourceStats,
@@ -333,6 +336,12 @@ impl LiveTelemetry {
             }
         };
 
+        if payload.starts_with(b"MTS3") {
+            self.stats.stream_records = self.stats.stream_records.saturating_add(1);
+            self.stats.stream_read_events = self.stats.stream_read_events
+                .saturating_add(batch.events.len() as u64);
+            self.stats.stream_last_processed = Some(std::time::Instant::now());
+        }
         self.observe(&batch);
 
         Ok(())

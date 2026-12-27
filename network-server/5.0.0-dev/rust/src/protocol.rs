@@ -77,7 +77,7 @@ impl Request {
     }
 
     pub fn is_control(&self) -> bool {
-        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN | OP_CONTROL_SYNC | OP_SSD_INVENTORY | OP_SSD_BUILD)
+        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN | OP_CONTROL_SYNC | OP_SSD_INVENTORY | OP_SSD_BUILD | crate::control_stream::OP_STREAM_OPEN | crate::control_stream::OP_STREAM_RECORD)
     }
 }
 

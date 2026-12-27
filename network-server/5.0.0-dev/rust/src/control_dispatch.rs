@@ -177,6 +177,12 @@ impl ControlDispatcher {
         std::sync::Arc::clone(&self.sync)
     }
 
+    /// CONTROL handler only: validated stream input, no synchronous reply.
+    /// Full queues keep their existing separate overflow counters.
+    pub(crate) fn submit_stream(&self, body: Vec<u8>) -> SubmitResult {
+        self.telemetry.submit(body)
+    }
+
     pub fn execute(&self, request: Request) -> Reply {
         self.execute_from(
             request,
@@ -216,7 +222,11 @@ impl ControlDispatcher {
                         Err(_) => Reply::error(STATUS_OVERFLOW),
                     };
                 }
-                if request.payload.len() > MAX_EVENT_BYTES {
+                // MTS3 is reserved for the validated server-side stream
+                // adapter. An OP9 client cannot spoof stream provenance.
+                if request.payload.len() > MAX_EVENT_BYTES
+                    || request.payload.starts_with(b"MTS3")
+                {
                     return Reply::error(STATUS_INVALID);
                 }
 

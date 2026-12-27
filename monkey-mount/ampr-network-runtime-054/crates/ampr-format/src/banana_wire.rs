@@ -67,6 +67,27 @@ pub fn post<T: Transport>(io: &mut T, id: u32, body: &[u8]) -> Result<bool> {
     Ok(r[4..8] == [0; 4])
 }
 
+
+/// CONTROL-only streaming extension. Negotiate once using fetch, then write
+/// single raw records without a per-record response. The existing commands
+/// keep their request/reply framing on the same connection.
+pub const OP_STREAM_OPEN: u32 = 14;
+pub const OP_STREAM_RECORD: u32 = 15;
+pub const MAX_STREAM_RECORD: usize = 128;
+
+pub fn stream_record<T: Transport>(io: &mut T, body: &[u8]) -> Result<()> {
+    if body.is_empty() || body.len() > MAX_STREAM_RECORD {
+        return Err(Error::Invalid);
+    }
+    let mut frame = [0u8; 28 + MAX_STREAM_RECORD];
+    frame[..4].copy_from_slice(b"BNP2");
+    frame[4..8].copy_from_slice(&OP_STREAM_RECORD.to_be_bytes());
+    frame[20..24].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    frame[28..28 + body.len()].copy_from_slice(body);
+    // One complete record; never read an application-level reply here.
+    io.write_all(&frame[..28 + body.len()])
+}
+
 pub const OP_SSD_PLAN: u32 = 10;
 
 /// "SSD1" archive[16] state u8 start u32 map_blocks u32 root_len u16 root.

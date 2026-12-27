@@ -134,7 +134,7 @@ pub fn decode(body: &[u8]) -> Result<Batch, DecodeError> {
     let version = match input.take(4)? {
         b"MTL1" => 1,
         b"MTL2" => 2,
-        b"MTL3" => 3,
+        b"MTL3" | b"MTS3" => 3,
         _ => return Err(DecodeError::Magic),
     };
 

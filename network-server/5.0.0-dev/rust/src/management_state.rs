@@ -34,6 +34,10 @@ pub fn telemetry_state(live: Option<&LiveStats>) -> Value {
             "mtl2_batches": s.mtl2_batches,
             "dropped_events": s.dropped_events,
             "counter_resets": s.counter_resets,
+            "stream_records": s.stream_records,
+            "stream_read_events": s.stream_read_events,
+            "stream_processed_age_ms": s.stream_last_processed
+                .map(|t| t.elapsed().as_millis() as u64),
             "lan": source_state(&s.lan),
             "usb": source_state(&s.usb),
             "ssd": source_state(&s.ssd)

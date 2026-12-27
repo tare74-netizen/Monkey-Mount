@@ -1449,6 +1449,16 @@ pub(crate) unsafe fn dual_drain_usb(
             0
         };
 
+        if observed && usable && !usb_ok {
+            let request_id = net::telemetry::next_request_id();
+            for job in group {
+                net::telemetry_record_at(
+                    job.2, job.3, job.4, started, finished,
+                    net::telemetry::SOURCE_USB, false, request_id, job.6,
+                );
+            }
+        }
+
         if usb_ok {
             if let Some(a) = adaptive.as_deref_mut() {
                 let elapsed = super::super::sys::monotonic_ns()
