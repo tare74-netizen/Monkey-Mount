@@ -516,6 +516,12 @@ impl ManagementHttp {
                 while !flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Windows may inherit nonblocking mode from the
+                            // listener. The HTTP handler owns a bounded
+                            // blocking request/write deadline on every host.
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
                             let _ = handle(
                                 &mut stream,
                                 snapshot.as_ref(),
@@ -591,6 +597,21 @@ mod tests {
         stream.read_to_string(&mut response).unwrap();
 
         response
+    }
+
+    #[test]
+    fn management_waits_for_request_after_accept() {
+        let server = server();
+        let mut stream = TcpStream::connect(server.local_addr()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Force accept to occur before the first bytes arrive.
+        thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        // A later browser request must still be served independently.
+        assert!(request(&server, b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
     }
 
     #[test]
