@@ -20,6 +20,17 @@ pub(crate) struct Recovery {
     pub data_bytes: u64,
 }
 
+/// Mount-time recovery never changes physical cache files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartupAccess {
+    /// A valid prefix can be read, but the physical files must not
+    /// be appended to until the Manager repairs the remaining tail.
+    ReadOnly,
+    /// The existing files exactly match the published prefix.
+    /// This does not authorize writes without a live build lease.
+    AppendReady,
+}
+
 /// Record `n` of the map file describes slot `n` of the data file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Record {
@@ -78,6 +89,49 @@ impl Map {
             length.store(0, Ordering::Relaxed);
         }
         self.count.store(0, Ordering::Release);
+    }
+
+    /// Inspect an existing cache without creating, resizing or writing
+    /// either physical file. Foreign or incomplete identities are
+    /// never accepted. An invalid tail does not hide a valid prefix.
+    pub(crate) fn recover_existing(
+        &self,
+        archive: &[u8],
+        meta_bytes: u64,
+        data_bytes: u64,
+        mut read: impl FnMut(u64, &mut [u8]) -> bool,
+        volume_size: impl FnMut(u16) -> Option<u64>,
+    ) -> Option<StartupAccess> {
+        if self.count() != 0
+            || archive.len() != HEADER - 8
+            || meta_bytes < HEADER as u64
+        {
+            return None;
+        }
+
+        let mut header = [0u8; HEADER];
+
+        if !read(0, &mut header)
+            || &header[..8] != b"BSSD0001"
+            || &header[8..] != archive
+        {
+            return None;
+        }
+
+        let recovered = self.recover_prefix(
+            meta_bytes,
+            data_bytes,
+            read,
+            volume_size,
+        )?;
+
+        if recovered.meta_bytes == meta_bytes
+            && recovered.data_bytes == data_bytes
+        {
+            Some(StartupAccess::AppendReady)
+        } else {
+            Some(StartupAccess::ReadOnly)
+        }
     }
 
     /// Recover only a contiguous, structurally valid record prefix.
@@ -263,7 +317,31 @@ impl Map {
 mod tests {
     use super::*;
     extern crate std;
-    use std::{boxed::Box, vec::Vec};
+    use std::{
+        sync::{Mutex, MutexGuard},
+        vec::Vec,
+    };
+
+    static TEST_MAP: Map = Map::new();
+    static TEST_MAP_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TestMap {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl core::ops::Deref for TestMap {
+        type Target = Map;
+
+        fn deref(&self) -> &Map {
+            &TEST_MAP
+        }
+    }
+
+    fn test_map() -> TestMap {
+        let guard = TEST_MAP_LOCK.lock().unwrap();
+        TEST_MAP.clear_unpublished();
+        TestMap { _guard: guard }
+    }
 
     fn rec(volume: u16, block: u32, length: u32) -> Record {
         Record { volume, block, length, crc: 7 }
@@ -287,7 +365,7 @@ mod tests {
 
     #[test]
     fn serves_only_fully_stored_ranges() {
-        let m = Box::new(Map::new());
+        let m = test_map();
         assert!(m.push(&rec(1, 5, BLOCK as u32)));
         assert!(m.push(&rec(1, 4, BLOCK as u32)));
         assert!(m.push(&rec(1, 6, 100)));
@@ -301,7 +379,7 @@ mod tests {
 
     #[test]
     fn duplicate_does_not_consume_a_slot() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         assert!(map.push(&rec(1, 2, 32)));
         assert!(!map.push(&rec(1, 2, 32)));
@@ -331,7 +409,7 @@ mod tests {
 
     #[test]
     fn recovery_accepts_only_complete_geometry() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         let mut bytes = metadata(&[
             rec(0, 0, BLOCK as u32),
@@ -356,7 +434,7 @@ mod tests {
 
     #[test]
     fn recovery_rejects_missing_payload_and_duplicate_tail() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         let bytes = metadata(&[
             rec(0, 0, BLOCK as u32),
@@ -389,7 +467,7 @@ mod tests {
 
     #[test]
     fn recovery_aborts_on_metadata_io_error() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         let bytes = metadata(&[
             rec(0, 0, BLOCK as u32),
@@ -412,7 +490,7 @@ mod tests {
 
     #[test]
     fn inventory_exports_stable_published_prefix() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         let a = rec(0, 1, 32);
         let b = rec(1, 2, 64);
@@ -450,7 +528,7 @@ mod tests {
 
     #[test]
     fn inventory_rejects_unpublished_or_mismatched_metadata() {
-        let map = Box::new(Map::new());
+        let map = test_map();
 
         assert!(map.push(&rec(0, 1, 32)));
 
@@ -480,9 +558,184 @@ mod tests {
         );
     }
 
+    const TEST_ARCHIVE: [u8; 16] = *b"1234567890ABCDEF";
+
+    fn startup_metadata(records: &[Record]) -> Vec<u8> {
+        let mut bytes = metadata(records);
+        bytes[..8].copy_from_slice(b"BSSD0001");
+        bytes[8..HEADER].copy_from_slice(&TEST_ARCHIVE);
+        bytes
+    }
+
+    #[test]
+    fn startup_accepts_clean_existing_cache() {
+        let map = test_map();
+
+        let bytes = startup_metadata(&[rec(0, 0, 17)]);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                bytes.len() as u64,
+                17,
+                |at, out| read_meta(&bytes, at, out),
+                |v| (v == 0).then_some(17),
+            ),
+            Some(StartupAccess::AppendReady)
+        );
+
+        assert_eq!(map.count(), 1);
+        assert_eq!(map.get(0, 0), Some((0, 17)));
+    }
+
+    #[test]
+    fn startup_accepts_manager_initialized_empty_cache() {
+        let map = test_map();
+        let bytes = startup_metadata(&[]);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                bytes.len() as u64,
+                0,
+                |at, out| read_meta(&bytes, at, out),
+                |_| None,
+            ),
+            Some(StartupAccess::AppendReady)
+        );
+
+        assert_eq!(map.count(), 0);
+    }
+
+    #[test]
+    fn startup_rejects_foreign_or_incomplete_identity() {
+        let map = test_map();
+        let bytes = startup_metadata(&[rec(0, 0, 17)]);
+
+        assert_eq!(
+            map.recover_existing(
+                &[42; 16],
+                bytes.len() as u64,
+                17,
+                |at, out| read_meta(&bytes, at, out),
+                |_| Some(17),
+            ),
+            None
+        );
+
+        assert_eq!(map.count(), 0);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                (HEADER - 1) as u64,
+                17,
+                |_, _| panic!("must not read incomplete header"),
+                |_| Some(17),
+            ),
+            None
+        );
+
+        assert_eq!(map.count(), 0);
+
+        let mut wrong_magic = bytes.clone();
+        wrong_magic[0] = 0;
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                wrong_magic.len() as u64,
+                17,
+                |at, out| read_meta(&wrong_magic, at, out),
+                |_| Some(17),
+            ),
+            None
+        );
+
+        assert_eq!(map.count(), 0);
+    }
+
+    #[test]
+    fn startup_preserves_valid_prefix_but_blocks_append() {
+        let map = test_map();
+
+        let mut bytes = startup_metadata(&[
+            rec(0, 0, BLOCK as u32),
+            rec(0, 0, BLOCK as u32),
+        ]);
+
+        bytes.extend_from_slice(&[0xAA; 3]);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                bytes.len() as u64,
+                2 * BLOCK,
+                |at, out| read_meta(&bytes, at, out),
+                |_| Some(2 * BLOCK),
+            ),
+            Some(StartupAccess::ReadOnly)
+        );
+
+        assert_eq!(map.count(), 1);
+        assert_eq!(map.get(0, 0), Some((0, BLOCK as u32)));
+        assert_eq!(map.get(0, 1), None);
+
+        assert_eq!(
+            pieces(&map, 0, 0, 32),
+            Some(std::vec![(0, 32)])
+        );
+    }
+
+    #[test]
+    fn startup_uncommitted_payload_is_read_only() {
+        let map = test_map();
+        let bytes = startup_metadata(&[]);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                bytes.len() as u64,
+                BLOCK,
+                |at, out| read_meta(&bytes, at, out),
+                |_| Some(BLOCK),
+            ),
+            Some(StartupAccess::ReadOnly)
+        );
+
+        assert_eq!(map.count(), 0);
+    }
+
+    #[test]
+    fn startup_metadata_io_failure_publishes_nothing() {
+        let map = test_map();
+
+        let bytes = startup_metadata(&[
+            rec(0, 0, BLOCK as u32),
+            rec(0, 1, BLOCK as u32),
+        ]);
+
+        assert_eq!(
+            map.recover_existing(
+                &TEST_ARCHIVE,
+                bytes.len() as u64,
+                2 * BLOCK,
+                |at, out| {
+                    at < (HEADER + RECORD) as u64
+                        && read_meta(&bytes, at, out)
+                },
+                |_| Some(2 * BLOCK),
+            ),
+            None
+        );
+
+        assert_eq!(map.count(), 0);
+        assert_eq!(map.get(0, 0), None);
+    }
+
     #[test]
     fn fills_to_capacity() {
-        let m = Box::new(Map::new());
+        let m = test_map();
         for i in 0..MAX_SLOTS {
             assert!(m.push(&rec((i % 7) as u16, i, 1)));
         }

@@ -1,6 +1,8 @@
 //! SSD assist: the map and data files in /app0, and the builder that fills them
 //! from USB while the FREE USB reader is parked. Blocks keep their packed form.
-use super::ssd_map::{Map, Record, BLOCK, HEADER, MAX_SLOTS, RECORD};
+use super::ssd_map::{
+    Map, Record, StartupAccess, BLOCK, HEADER, MAX_SLOTS, RECORD,
+};
 use super::{dual_config, read_usb_locked_for_dual, sys};
 use crate::rt::pack::zstd::ZstdIndex;
 use ampr_format::{Error, Result};
@@ -71,9 +73,32 @@ fn write_at(fd: c_int, mut data: &[u8], mut at: u64) -> bool {
 fn sync(fd: c_int) -> bool {
     unsafe { sys::resolve_kernel::<Fsync>(c"fsync") }.is_some_and(|f| unsafe { f(fd) } == 0)
 }
-fn open(path: &CStr) -> c_int {
-    // RDWR|CREAT|NOFOLLOW. Never truncate while opening.
-    unsafe { sys::real_posix_open(path.as_ptr(), 0x302, 0o644) }
+fn open_lock() -> c_int {
+    // Only the coordination lock may be created at mount time.
+    // RDWR | CREAT | NOFOLLOW.
+    unsafe {
+        sys::real_posix_open(
+            c"/app0/banana-ssd.lock".as_ptr(), 0x302, 0o644,
+        )
+    }
+}
+
+fn open_existing(path: &CStr) -> (c_int, bool) {
+    // RDWR | NOFOLLOW. Never create or truncate cache files.
+    let fd = unsafe {
+        sys::real_posix_open(path.as_ptr(), 0x102, 0)
+    };
+
+    if fd >= 0 {
+        return (fd, true);
+    }
+
+    // Existing verified cache may still be useful read-only.
+    let fd = unsafe {
+        sys::real_posix_open(path.as_ptr(), 0x100, 0)
+    };
+
+    (fd, false)
 }
 
 /// The Manager uses this same physical lock file before preparing
@@ -88,7 +113,7 @@ fn lock_cache() -> c_int {
         return -1;
     };
 
-    let fd = open(c"/app0/banana-ssd.lock");
+    let fd = open_lock();
 
     if fd < 0 {
         return -1;
@@ -130,8 +155,9 @@ fn resize_synced(fd: c_int, length: u64) -> bool {
 
 /// Once per mount, before publishing DATA to any reader.
 ///
-/// A different archive must invalidate and sync the old metadata
-/// before the data file is truncated or a new header is published.
+/// Startup only inspects an existing cache. A missing, foreign or
+/// incomplete cache remains untouched. Authorized preparation belongs
+/// to the Manager, not to an offline game mount.
 pub(crate) fn init(index: &ZstdIndex) {
     if DATA.load(Ordering::Acquire) >= 0 || !dual_config().ssd {
         return;
@@ -167,14 +193,16 @@ pub(crate) fn init(index: &ZstdIndex) {
         return;
     }
 
-    let meta = open(c"/app0/banana-ssd.map");
+    let (meta, meta_writable) =
+        open_existing(c"/app0/banana-ssd.map");
 
     if meta < 0 {
         unsafe { sys::real_physical_close(owner); }
         return;
     }
 
-    let data = open(c"/app0/banana-ssd.dat");
+    let (data, data_writable) =
+        open_existing(c"/app0/banana-ssd.dat");
 
     if data < 0 {
         unsafe {
@@ -184,65 +212,20 @@ pub(crate) fn init(index: &ZstdIndex) {
         return;
     }
 
-    let prepared = (|| -> Option<()> {
+    let prepared = (|| -> Option<StartupAccess> {
         let meta_bytes = file_length(meta)?;
         let data_bytes = file_length(data)?;
 
-        let mut header = [0u8; HEADER];
-        let mut want = [0u8; HEADER];
-
-        want[..8].copy_from_slice(b"BSSD0001");
-        want[8..].copy_from_slice(index.archive_id());
-
-        let same = if meta_bytes >= HEADER as u64 {
-            // An I/O error is not evidence that the file is a new archive.
-            if !read_at(meta, &mut header, 0) {
-                return None;
-            }
-
-            header == want
-        } else {
-            false
-        };
-
-        if !same {
-            // Old records must never survive under a new archive header.
-            if !resize_synced(meta, 0)
-                || !resize_synced(data, 0)
-                || !write_at(meta, &want, 0)
-                || !sync(meta)
-            {
-                return None;
-            }
-
-            return Some(());
-        }
-
-        let recovered = MAP.recover_prefix(
+        MAP.recover_existing(
+            index.archive_id(),
             meta_bytes,
             data_bytes,
             |at, out| read_at(meta, out, at),
             |volume| index.volume_size(u32::from(volume)).ok(),
-        )?;
-
-        // Remove only the uncommitted/invalid tail. Persist metadata
-        // removal first so missing data cannot remain advertised.
-        if meta_bytes != recovered.meta_bytes
-            && !resize_synced(meta, recovered.meta_bytes)
-        {
-            return None;
-        }
-
-        if data_bytes != recovered.data_bytes
-            && !resize_synced(data, recovered.data_bytes)
-        {
-            return None;
-        }
-
-        Some(())
+        )
     })();
 
-    if prepared.is_none() {
+    let Some(access) = prepared else {
         MAP.clear_unpublished();
 
         unsafe {
@@ -252,7 +235,17 @@ pub(crate) fn init(index: &ZstdIndex) {
         }
 
         return;
-    }
+    };
+
+    // Preserve the recovered prefix, but never append over an
+    // uncommitted tail or use read-only descriptors for new writes.
+    // A clean writable pair still requires an authorized build lease.
+    WRITES_DISABLED.store(
+        !meta_writable
+            || !data_writable
+            || access != StartupAccess::AppendReady,
+        Ordering::Release,
+    );
 
     OWNER.store(owner, Ordering::Release);
     META.store(meta, Ordering::Release);
@@ -415,7 +408,10 @@ pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
 
 /// CONTROL owns reservation state; the worker owns physical disk writes.
 pub(crate) fn control_worker_ready() -> bool {
-    COPY.ready() && !WRITES_DISABLED.load(Ordering::Acquire)
+    COPY.ready()
+        && DATA.load(Ordering::Acquire) >= 0
+        && META.load(Ordering::Acquire) >= 0
+        && !WRITES_DISABLED.load(Ordering::Acquire)
 }
 
 pub(crate) fn control_worker_idle() -> bool {
