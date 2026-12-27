@@ -174,7 +174,7 @@ impl Record {
         b
     }
 
-    fn decode(b: &[u8; RECORD]) -> Option<Self> {
+    pub(crate) fn decode(b: &[u8; RECORD]) -> Option<Self> {
         let r = Self {
             volume: u16::from_le_bytes([b[0], b[1]]),
             block: word(b, 4),
@@ -945,8 +945,7 @@ impl Cache {
     /// Physical primitive only. The caller must possess a fresh,
     /// title-specific server eviction reservation.
     ///
-    /// Not connected to automatic execution in this batch.
-    #[allow(dead_code)]
+    /// The offline CONTROL client verifies the exact grant first.
     pub(crate) fn evict_one(
         &mut self,
         expected_base: u32,

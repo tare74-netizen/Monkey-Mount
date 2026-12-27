@@ -5,7 +5,7 @@
 //! This module does not activate preparation automatically.
 
 use crate::ssd_control_wire as cw;
-use crate::ssd_prepare::{Cache, VerifiedReplica};
+use crate::ssd_prepare::{Cache, Record, VerifiedReplica};
 
 use std::{
     io::{self, Read, Write},
@@ -19,6 +19,7 @@ const CONTROL_PORT: u16 = 18775;
 const HEARTBEAT: Duration = Duration::from_secs(1);
 const MAX_REPORT_AGE: Duration = Duration::from_secs(4);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
+const FREE_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn error(message: &str) -> io::Error {
     io::Error::other(message)
@@ -204,12 +205,23 @@ pub(crate) struct PreparationReport {
     pub(crate) desired: u32,
     pub(crate) missing_before: u32,
     pub(crate) copied: u32,
+    pub(crate) removed: u32,
+    pub(crate) shrink_reserved: Option<u32>,
+    pub(crate) missing_after: Option<u32>,
     pub(crate) used_blocks: u32,
     pub(crate) room_blocks: Option<u32>,
     pub(crate) inventory_synced: bool,
 }
 
 trait Storage {
+    fn evict(
+        &mut self,
+        expected_base: u32,
+        slot: u32,
+        record: [u8; cw::INVENTORY_RECORD],
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<()>;
+
     fn used(&self) -> u32;
     fn free(&self) -> Option<u64>;
 
@@ -234,9 +246,30 @@ struct Physical<'a> {
     cache: Cache,
     source: &'a VerifiedReplica,
     published: &'a dyn Fn(),
+    evicted: &'a dyn Fn(),
 }
 
 impl Storage for Physical<'_> {
+    fn evict(
+        &mut self,
+        expected_base: u32,
+        slot: u32,
+        record: [u8; cw::INVENTORY_RECORD],
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        let expected = Record::decode(&record)
+            .ok_or_else(|| error("Invalid physical eviction record"))?;
+
+        self.cache.evict_one(
+            expected_base, slot, expected, allowed,
+        )?;
+
+        // Count only a completely committed physical eviction.
+        (self.evicted)();
+
+        Ok(())
+    }
+
     fn used(&self) -> u32 {
         self.cache.used_blocks()
     }
@@ -547,6 +580,170 @@ impl<X: Exchange> Client<'_, X> {
         check(allowed)
     }
 
+    fn run_shrink(
+        &mut self,
+        disk: &mut impl Storage,
+        status: cw::PreparationStatus,
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<PreparationReport> {
+        check(allowed)?;
+
+        let base = disk.used();
+        let min_slots = self.bounds.min_mib * 4;
+        let target_slots = self.bounds.target_mib * 4;
+
+        let free = disk.free()
+            .ok_or_else(|| error("Actual SSD capacity unknown"))?;
+
+        let configured_limit = base > target_slots;
+
+        if !configured_limit && free >= FREE_RESERVE_BYTES {
+            return Err(error("No current physical shrink pressure"));
+        }
+
+        let (sent, bytes) = self.build(
+            cw::BUILD_SHRINK, 0, 0,
+        )?;
+
+        let grant = cw::decode_shrink_grant(&bytes)
+            .ok_or_else(|| error("Invalid SSD shrink grant"))?;
+
+        let reserved = (
+            grant.rows.len() / cw::SHRINK_ROW_BYTES
+        ) as u32;
+
+        if grant.sequence != self.sequence
+            || grant.base_used != base
+            || grant.target_mib != self.bounds.target_mib
+            || reserved > base.saturating_sub(min_slots)
+            || (configured_limit
+                && reserved > base.saturating_sub(target_slots))
+        {
+            return Err(error("SSD shrink grant exceeds local bounds"));
+        }
+
+        // Validate every exact physical record before removing even
+        // the first block. The wire guarantees descending slots.
+        for row in grant.rows.chunks_exact(cw::SHRINK_ROW_BYTES) {
+            let (slot, expected) = cw::decode_shrink_row(row)
+                .ok_or_else(|| error("Invalid reserved SSD victim"))?;
+
+            let mut actual = [0; cw::INVENTORY_RECORD];
+
+            if disk.inventory(slot, base, &mut actual)
+                    != Some(cw::INVENTORY_RECORD)
+                || actual != expected
+            {
+                return Err(error("SSD shrink inventory mismatch"));
+            }
+        }
+
+        let mut removed = 0u32;
+
+        if reserved != 0 {
+            let report_deadline = self.last_sync
+                .and_then(|at| at.checked_add(MAX_REPORT_AGE))
+                .ok_or_else(|| error("Missing fresh shrink heartbeat"))?;
+
+            let deadline = Ticket::deadline(
+                sent, grant.lease_ms,
+            )?.min(report_deadline);
+
+            if Instant::now() >= deadline {
+                return Err(error("SSD shrink reservation expired"));
+            }
+
+            for row in grant.rows.chunks_exact(cw::SHRINK_ROW_BYTES) {
+                if !allowed() || Instant::now() >= deadline {
+                    break;
+                }
+
+                let Some(free) = disk.free() else {
+                    break;
+                };
+
+                let used = disk.used();
+
+                if used <= min_slots
+                    || (configured_limit && used <= target_slots)
+                    || (!configured_limit && free >= FREE_RESERVE_BYTES)
+                {
+                    break;
+                }
+
+                let expected_base = base.checked_sub(removed)
+                    .ok_or_else(|| error("Invalid physical shrink progress"))?;
+
+                if used != expected_base {
+                    return Err(error("SSD shrink inventory changed"));
+                }
+
+                let (slot, record) = cw::decode_shrink_row(row)
+                    .ok_or_else(|| error("Invalid SSD eviction row"))?;
+
+                let permitted = || {
+                    allowed() && Instant::now() < deadline
+                };
+
+                disk.evict(
+                    expected_base, slot, record, &permitted,
+                )?;
+
+                if disk.used() != expected_base - 1 {
+                    return Err(error("SSD eviction was not committed"));
+                }
+
+                removed += 1;
+            }
+        }
+
+        if removed == 0 && !allowed() {
+            return Err(error("SSD shrink cancelled before removal"));
+        }
+
+        let mut after = Some(status);
+        let mut inventory_synced = true;
+
+        if removed != 0 {
+            if allowed() {
+                // Publish actual occupancy and records, not the
+                // requested removal list.
+                self.upload_inventory(disk, allowed)?;
+
+                let (_, bytes) = self.build(
+                    cw::BUILD_INSPECT, 0, 0,
+                )?;
+
+                after = Some(
+                    cw::decode_preparation_status(&bytes)
+                        .ok_or_else(|| error(
+                            "Missing post-shrink comparison"
+                        ))?
+                );
+            } else {
+                // Gameplay/lifecycle cancellation takes precedence.
+                // A later idle slice will upload the physical map.
+                inventory_synced = false;
+                after = None;
+            }
+        }
+
+        Ok(PreparationReport {
+            desired: after.map_or(status.desired, |s| s.desired),
+            missing_before: status.missing,
+            copied: 0,
+            removed,
+            shrink_reserved: Some(reserved),
+            missing_after: after.map(|s| s.missing),
+            used_blocks: disk.used(),
+            room_blocks: after.and_then(|s| {
+                (s.room_blocks != cw::UNKNOWN_U32)
+                    .then_some(s.room_blocks)
+            }),
+            inventory_synced,
+        })
+    }
+
     fn run(
         &mut self,
         disk: &mut impl Storage,
@@ -579,11 +776,24 @@ impl<X: Exchange> Client<'_, X> {
             let room = (status.room_blocks != cw::UNKNOWN_U32)
                 .then_some(status.room_blocks);
 
+            // The console only checks whether it is appropriate to
+            // ask. Every selected block comes from the Rust server.
+            if disk.free().is_some_and(|free| {
+                disk.used() > self.bounds.target_mib * 4
+                    || free < FREE_RESERVE_BYTES
+            }) {
+                // Do not mix additions and removals in a single slice.
+                return self.run_shrink(disk, status, allowed);
+            }
+
             if status.copyable == 0 {
                 return Ok(PreparationReport {
                     desired: status.desired,
                     missing_before: status.missing,
                     copied: 0,
+                    removed: 0,
+                    shrink_reserved: None,
+                    missing_after: Some(status.missing),
                     used_blocks: disk.used(),
                     room_blocks: room,
                     inventory_synced: true,
@@ -759,6 +969,9 @@ impl<X: Exchange> Client<'_, X> {
                 desired: status.desired,
                 missing_before: status.missing,
                 copied: done,
+                removed: 0,
+                shrink_reserved: None,
+                missing_after: Some(status.missing.saturating_sub(done)),
                 used_blocks: disk.used(),
                 room_blocks: room,
                 inventory_synced: true,
@@ -781,8 +994,9 @@ impl<X: Exchange> Client<'_, X> {
 
         result.map_err(|e| {
             io::Error::other(format!(
-                "SSD preparation stopped after {} published blocks: {e}",
+                "SSD preparation stopped after {} additions and {} removals: {e}",
                 disk.used().saturating_sub(base),
+                base.saturating_sub(disk.used()),
             ))
         })
     }
@@ -801,6 +1015,7 @@ pub(crate) fn prepare(
     bounds: Bounds,
     allowed: &dyn Fn() -> bool,
     published: &dyn Fn(),
+    evicted: &dyn Fn(),
 ) -> io::Result<PreparationReport> {
     check(allowed)?;
 
@@ -816,6 +1031,7 @@ pub(crate) fn prepare(
         cache: Cache::open(app0, source, allowed)?,
         source,
         published,
+        evicted,
     };
 
     let mut client = Client {
@@ -846,6 +1062,9 @@ mod tests {
         BadPage,
         RejectRenew,
         ExpiredBegin,
+        BadShrinkRecord,
+        ExpiredShrink,
+        EmptyShrink,
     }
 
     struct FakeDisk {
@@ -867,6 +1086,34 @@ mod tests {
     }
 
     impl Storage for FakeDisk {
+        fn evict(
+            &mut self,
+            expected_base: u32,
+            slot: u32,
+            record: [u8; cw::INVENTORY_RECORD],
+            allowed: &dyn Fn() -> bool,
+        ) -> io::Result<()> {
+            check(allowed)?;
+
+            if self.used() != expected_base
+                || self.rows.get(slot as usize) != Some(&record)
+            {
+                return Err(error("Fake physical eviction mismatch"));
+            }
+
+            self.rows.swap_remove(slot as usize);
+
+            self.room = self.room.map(|free| {
+                free.saturating_add(262144)
+            });
+
+            if self.cancel_after_one {
+                self.permission.set(false);
+            }
+
+            Ok(())
+        }
+
         fn used(&self) -> u32 {
             self.rows.len() as u32
         }
@@ -1014,6 +1261,58 @@ mod tests {
                         }.encode().unwrap().to_vec());
                     }
 
+                    if r.action == cw::BUILD_SHRINK {
+                        let mut rows = Vec::new();
+
+                        if self.fault != Fault::EmptyShrink {
+                            for slot in [1u32, 0] {
+                                rows.extend_from_slice(
+                                    &slot.to_be_bytes()
+                                );
+
+                                let record = Record {
+                                    volume: 3,
+                                    block: 17 + slot,
+                                    length: 262144,
+                                    crc: if self.fault == Fault::BadShrinkRecord
+                                        && slot == 0
+                                    {
+                                        124
+                                    } else {
+                                        123
+                                    },
+                                };
+
+                                rows.extend_from_slice(&record.encode());
+                            }
+                        }
+
+                        let lease_ms = if rows.is_empty() {
+                            0
+                        } else if self.fault == Fault::ExpiredShrink {
+                            std::thread::sleep(
+                                Duration::from_millis(20)
+                            );
+                            1
+                        } else {
+                            cw::SHRINK_LEASE_MS
+                        };
+
+                        let grant = cw::ShrinkGrant {
+                            sequence: r.sequence,
+                            base_used: state.used,
+                            target_mib: 64,
+                            lease_ms,
+                            rows: &rows,
+                        };
+
+                        let mut out = [0; cw::SHRINK_REPLY_MAX];
+
+                        let n = grant.encode(&mut out).unwrap();
+
+                        return Ok(out[..n].to_vec());
+                    }
+
                     if r.action == cw::BUILD_RENEW
                         && self.fault == Fault::RejectRenew
                     {
@@ -1097,6 +1396,131 @@ mod tests {
         };
 
         (client, observed)
+    }
+
+    fn shrink_disk() -> FakeDisk {
+        let mut disk = FakeDisk::new();
+
+        disk.room = Some(FREE_RESERVE_BYTES - 2 * 262144);
+
+        for block in 17..20 {
+            disk.rows.push(Record {
+                volume: 3,
+                block,
+                length: 262144,
+                crc: 123,
+            }.encode());
+        }
+
+        disk
+    }
+
+    #[test]
+    fn offline_control_shrink_reports_actual_inventory() {
+        let mut disk = shrink_disk();
+
+        let (mut client, observed) = client(Fault::None);
+        client.bounds.min_mib = 0;
+
+        let result = client.run(&mut disk, &|| true).unwrap();
+
+        assert_eq!(result.removed, 2);
+        assert_eq!(result.copied, 0);
+        assert_eq!(result.shrink_reserved, Some(2));
+        assert_eq!(result.used_blocks, 1);
+        assert!(result.inventory_synced);
+
+        let remaining = Record::decode(&disk.rows[0]).unwrap();
+
+        assert_eq!(remaining.block, 19);
+
+        let observed = observed.borrow();
+
+        assert_eq!(observed.inventory_totals, vec![3, 1]);
+
+        assert_eq!(observed.actions, vec![
+            cw::BUILD_INSPECT,
+            cw::BUILD_SHRINK,
+            cw::BUILD_INSPECT,
+        ]);
+    }
+
+    #[test]
+    fn offline_control_shrink_bad_record_removes_nothing() {
+        let mut disk = shrink_disk();
+        let original = disk.rows.clone();
+
+        let (mut client, _) = client(Fault::BadShrinkRecord);
+        client.bounds.min_mib = 0;
+
+        assert!(client.run(&mut disk, &|| true).is_err());
+        assert_eq!(disk.rows, original);
+    }
+
+    #[test]
+    fn offline_control_shrink_expired_grant_removes_nothing() {
+        let mut disk = shrink_disk();
+        let original = disk.rows.clone();
+
+        let (mut client, _) = client(Fault::ExpiredShrink);
+        client.bounds.min_mib = 0;
+
+        assert!(client.run(&mut disk, &|| true).is_err());
+        assert_eq!(disk.rows, original);
+    }
+
+    #[test]
+    fn offline_control_shrink_rejects_below_minimum() {
+        let mut disk = shrink_disk();
+        let original = disk.rows.clone();
+
+        let (mut client, _) = client(Fault::None);
+
+        // Default minimum is 32 MiB; a three-block cache
+        // cannot be reduced under these configured bounds.
+        assert!(client.run(&mut disk, &|| true).is_err());
+        assert_eq!(disk.rows, original);
+    }
+
+    #[test]
+    fn offline_control_shrink_empty_grant_does_not_copy() {
+        let mut disk = shrink_disk();
+
+        let (mut client, observed) = client(Fault::EmptyShrink);
+        client.bounds.min_mib = 0;
+
+        let result = client.run(&mut disk, &|| true).unwrap();
+
+        assert_eq!(result.removed, 0);
+        assert_eq!(result.copied, 0);
+        assert_eq!(result.shrink_reserved, Some(0));
+        assert_eq!(disk.used(), 3);
+
+        assert_eq!(observed.borrow().actions, vec![
+            cw::BUILD_INSPECT,
+            cw::BUILD_SHRINK,
+        ]);
+    }
+
+    #[test]
+    fn offline_control_shrink_game_start_stops_after_one() {
+        let mut disk = shrink_disk();
+        disk.cancel_after_one = true;
+
+        let flag = disk.permission.clone();
+
+        let (mut client, observed) = client(Fault::None);
+        client.bounds.min_mib = 0;
+
+        let result = client.run(&mut disk, &|| flag.get()).unwrap();
+
+        assert_eq!(result.removed, 1);
+        assert_eq!(result.copied, 0);
+        assert_eq!(result.used_blocks, 2);
+        assert_eq!(result.missing_after, None);
+        assert!(!result.inventory_synced);
+
+        assert_eq!(observed.borrow().inventory_totals, vec![3]);
     }
 
     #[test]

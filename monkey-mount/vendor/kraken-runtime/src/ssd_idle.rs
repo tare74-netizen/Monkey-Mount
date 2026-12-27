@@ -38,7 +38,7 @@ pub(crate) struct Job {
 struct Queue {
     known: BTreeSet<String>,
     pending: VecDeque<Job>,
-    active: Option<(Job, u32)>,
+    active: Option<(Job, u32, u32)>,
     last: Option<Value>,
     next_at: Option<Instant>,
     seeded: bool,
@@ -158,15 +158,23 @@ impl Queue {
 
         let job = self.pending.remove(position)?;
 
-        self.active = Some((job.clone(), 0));
+        self.active = Some((job.clone(), 0, 0));
 
         Some(job)
     }
 
     fn progress(&mut self, title: &str, copied: u32) {
-        if let Some((job, published)) = self.active.as_mut() {
+        if let Some((job, published, _)) = self.active.as_mut() {
             if job.title == title {
                 *published = (*published).max(copied);
+            }
+        }
+    }
+
+    fn removal_progress(&mut self, title: &str, count: u32) {
+        if let Some((job, _, removed)) = self.active.as_mut() {
+            if job.title == title {
+                *removed = (*removed).max(count);
             }
         }
     }
@@ -178,18 +186,19 @@ impl Queue {
         now: Instant,
         retry: bool,
     ) {
-        let Some((active, copied)) = self.active.take() else {
+        let Some((active, copied, removed)) = self.active.take() else {
             return;
         };
 
         if active.title != job.title {
-            self.active = Some((active, copied));
+            self.active = Some((active, copied, removed));
             return;
         }
 
         result["title_id"] = json!(job.title);
         result["reason"] = json!(job.reason);
         result["copied"] = json!(copied);
+        result["removed_blocks"] = json!(removed);
         result["retry_queued"] = json!(retry);
 
         self.next_at = Some(now + COOLDOWN);
@@ -208,11 +217,12 @@ impl Queue {
     }
 
     fn snapshot(&self) -> Value {
-        let active = self.active.as_ref().map(|(job, copied)| {
+        let active = self.active.as_ref().map(|(job, copied, removed)| {
             json!({
                 "title_id": job.title,
                 "reason": job.reason,
                 "copied": copied,
+                "removed_blocks": removed,
                 "state": "preparing"
             })
         });
@@ -257,6 +267,10 @@ pub(crate) fn take() -> Option<Job> {
 
 pub(crate) fn progress(title: &str, copied: u32) {
     queue().progress(title, copied);
+}
+
+pub(crate) fn removal_progress(title: &str, count: u32) {
+    queue().removal_progress(title, count);
 }
 
 pub(crate) fn complete(job: &Job, value: Value, retry: bool) {
@@ -432,6 +446,31 @@ mod tests {
         );
 
         assert_eq!(q.last.unwrap()["copied"], 2);
+    }
+
+    #[test]
+    fn idle_queue_reports_removals_separately() {
+        let now = Instant::now();
+        let mut q = Queue::new();
+
+        q.enqueue("PPSA12345", "manual", now);
+        let job = q.take(now).unwrap();
+
+        q.removal_progress(&job.title, 3);
+        q.progress(&job.title, 1);
+
+        let active = q.snapshot();
+
+        assert_eq!(active["active"]["copied"], 1);
+        assert_eq!(active["active"]["removed_blocks"], 3);
+
+        q.complete(&job, json!({"state":"shrunk"}), now, true);
+
+        let last = q.last.as_ref().unwrap();
+
+        assert_eq!(last["copied"], 1);
+        assert_eq!(last["removed_blocks"], 3);
+        assert_eq!(last["retry_queued"], true);
     }
 
     #[test]

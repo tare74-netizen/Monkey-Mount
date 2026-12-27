@@ -428,6 +428,7 @@ fn prepare_registered(
     tid: &str,
     allowed: &dyn Fn() -> bool,
     published: &dyn Fn(),
+    evicted: &dyn Fn(),
 ) -> io::Result<Value> {
     if !allowed() {
         return Err(error("Engine on hold"));
@@ -576,24 +577,55 @@ fn prepare_registered(
         bounds,
         allowed,
         published,
+        evicted,
     )?;
 
-    let ready = report.copied == report.missing_before;
+    let ready = report.shrink_reserved.is_none()
+        && report.copied == report.missing_before;
+
+    let (status, detail) = match report.shrink_reserved {
+        Some(0) => (
+            "shrink_blocked",
+            "No safely eligible SSD eviction candidates",
+        ),
+
+        Some(_) if report.removed == 0 => (
+            "shrink_deferred",
+            "No physical eviction completed before the reservation ended",
+        ),
+
+        Some(_) if !report.inventory_synced => (
+            "shrink_paused",
+            "Physical removals completed; inventory synchronization pending",
+        ),
+
+        Some(_) => (
+            "shrunk",
+            "Verified physical SSD removals synchronized",
+        ),
+
+        None if ready => (
+            "ready",
+            "All requested missing blocks prepared",
+        ),
+
+        None => (
+            "partial",
+            "Only the currently permitted blocks were prepared",
+        ),
+    };
 
     Ok(json!({
-        "state": if ready { "ready" } else { "partial" },
+        "state": status,
         "desired_blocks": report.desired,
         "missing_before": report.missing_before,
-        "remaining_missing": report.missing_before
-            .saturating_sub(report.copied),
+        "remaining_missing": report.missing_after,
         "used_blocks": report.used_blocks,
         "room_blocks": report.room_blocks,
+        "removed_blocks": report.removed,
+        "shrink_reserved_blocks": report.shrink_reserved,
         "inventory_synced": report.inventory_synced,
-        "detail": if ready {
-            "All requested missing blocks prepared"
-        } else {
-            "Only the currently permitted blocks were prepared"
-        }
+        "detail": detail
     }))
 }
 
@@ -620,6 +652,7 @@ pub(crate) fn prepare_idle_one(state: &State) {
     let budget = Duration::from_secs(120);
     let generation = crate::dual_free::generation();
     let copied = Cell::new(0u32);
+    let removed = Cell::new(0u32);
 
     let allowed = || {
         !state.mutation_hold()
@@ -635,17 +668,33 @@ pub(crate) fn prepare_idle_one(state: &State) {
         crate::ssd_idle::progress(&job.title, n);
     };
 
+    let evicted = || {
+        let n = removed.get().saturating_add(1);
+
+        removed.set(n);
+
+        crate::ssd_idle::removal_progress(&job.title, n);
+    };
+
     let result = prepare_registered(
         state,
         &job.title,
         &allowed,
         &published,
+        &evicted,
     );
 
     let mut retry = false;
 
     let status = match result {
-        Ok(value) => value,
+        Ok(value) => {
+            // Another slice is useful only after actual progress.
+            // Zero eligible/removed rows never create a busy retry loop.
+            retry = removed.get() > 0
+                && crate::dual_free::generation() == generation;
+
+            value
+        },
 
         Err(e) => {
             let unchanged =
@@ -655,7 +704,9 @@ pub(crate) fn prepare_idle_one(state: &State) {
             let budget_used = started.elapsed() >= budget;
 
             retry = unchanged
-                && (game_hold || (budget_used && copied.get() > 0));
+                && (game_hold
+                    || removed.get() > 0
+                    || (budget_used && copied.get() > 0));
 
             json!({
                 "state": if !unchanged {
@@ -672,9 +723,10 @@ pub(crate) fn prepare_idle_one(state: &State) {
     };
 
     log!(
-        "{} offline SSD: {} published block(s), {}",
+        "{} offline SSD: {} copied, {} removed, {}",
         job.title,
         copied.get(),
+        removed.get(),
         status["state"].as_str().unwrap_or("unknown")
     );
 

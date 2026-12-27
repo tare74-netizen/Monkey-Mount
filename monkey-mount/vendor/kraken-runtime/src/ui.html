@@ -1299,11 +1299,15 @@ async function dfPrepRefresh(){
   if(!el)return;
   if(p.active){
    el.textContent='SSD preparing '+p.active.title_id+
-    ' · '+Number(p.active.copied||0)+' verified blocks'+
+    ' · '+Number(p.active.copied||0)+' copied'+
+    (typeof p.active.removed_blocks==='number'?
+      ' · '+p.active.removed_blocks+' removed':'')+
     ' · '+Number(p.pending||0)+' queued';
   }else if(p.last){
    el.textContent='SSD '+p.last.title_id+' · '+p.last.state+
-    ' · '+Number(p.last.copied||0)+' verified blocks · '+
+    ' · '+Number(p.last.copied||0)+' copied'+
+    (typeof p.last.removed_blocks==='number'?
+      ' · '+p.last.removed_blocks+' removed':'')+' · '+
     String(p.last.detail||'')+
     (p.pending?' · '+p.pending+' queued':'');
   }else{
