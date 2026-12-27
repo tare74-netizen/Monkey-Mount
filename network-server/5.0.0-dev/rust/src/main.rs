@@ -338,7 +338,7 @@ fn run() -> io::Result<()> {
         match ManagementHttp::start_with_library(
             management_state::MANAGEMENT_PORT,
             move || {
-                let (live, learning) = match telemetry.as_ref() {
+                let (live, learning, client_io) = match telemetry.as_ref() {
                     Some(engine) => {
                         let state = engine
                             .lock()
@@ -346,10 +346,12 @@ fn run() -> io::Result<()> {
                         (
                             Some(state.stats().clone()),
                             state.learning_summary(),
+                            state.io_summary(),
                         )
                     }
                     None => (
                         None,
+                        serde_json::json!({"available": false}),
                         serde_json::json!({"available": false}),
                     ),
                 };
@@ -389,6 +391,7 @@ fn run() -> io::Result<()> {
 
                 state["timing"] = timing;
                 state["learning"] = learning;
+                state["client_io"] = client_io;
 
                 if state["learning"].is_object() {
                     state["learning"]["persistent"] = persistent.as_ref()

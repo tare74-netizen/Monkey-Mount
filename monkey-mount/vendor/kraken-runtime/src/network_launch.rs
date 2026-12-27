@@ -161,6 +161,9 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     let workers=if split {4u8}else{network::num(options,"workers")?.clamp(1,8)as u8};
     let flags=u8::from(network::flag(profile,"debug"))|u8::from(network::flag(profile,"logging"))*2|u8::from(network::flag(profile,"reconnect"))*4;
     network::validate_staged_index(app0)?;
+    // Always provision the shared meter, independent of Learning or SSD Assist.
+    atomic_bytes(&app0.join("banana-io.stats"),
+        &[0u8; crate::ssd_control_wire::IO_SNAPSHOT_LEN * 2], 0o644)?;
     let flags=if split {
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold())?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
@@ -334,21 +337,72 @@ pub(crate) fn runtime_log(tid:&str)->io::Result<Value>{
     Ok(json!({"ok":true,"title_id":tid,"current":current,"previous":previous}))
 }
 
+fn io_sample(dir: &Path) -> io::Result<Value> {
+    use std::io::Read;
+    use crate::ssd_control_wire::{IoSnapshot, IO_SNAPSHOT_LEN};
+    let missing = || json!({"available": false});
+    let path = dir.join("banana-io.stats");
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(missing()),
+        Err(e) => return Err(e),
+    };
+    if !metadata.is_file() || metadata.len() != (2 * IO_SNAPSHOT_LEN) as u64 {
+        return Ok(missing());
+    }
+    let mut bytes = [0; 2 * IO_SNAPSHOT_LEN];
+    fs::File::open(path)?.read_exact(&mut bytes)?;
+    if bytes[..IO_SNAPSHOT_LEN] != bytes[IO_SNAPSHOT_LEN..] {
+        return Ok(missing());
+    }
+    let Some(s) = IoSnapshot::decode(&bytes[..IO_SNAPSHOT_LEN]) else {
+        return Ok(missing());
+    };
+    let Some(age_ms) = crate::sys::uptime_ms().checked_sub(s.sample_us / 1000) else {
+        return Ok(missing());
+    };
+    let row = |index: usize| {
+        if s.measured & (1 << index) == 0 {
+            return Value::Null;
+        }
+        let r = s.rows[index];
+        json!({
+            "bytes": r.total.bytes, "reads": r.total.reads,
+            "errors": r.total.errors, "latency_sum_us": r.total.latency_us,
+            "latency_peak_us": (r.total.reads != 0).then_some(r.total.peak_us),
+            "average_latency_us": r.total.latency_us.checked_div(r.total.reads),
+            "interval_bytes": r.interval.bytes, "interval_reads": r.interval.reads,
+            "interval_errors": r.interval.errors, "interval_latency_us": r.interval.latency_us
+        })
+    };
+    Ok(json!({
+        "available": true, "age_ms": age_ms, "session": s.session.to_string(),
+        "sample_us": s.sample_us, "span_us": s.span_us,
+        "active_mode": s.active_mode, "usb_state": s.usb_state,
+        "lan": row(0), "usb": row(1), "ssd": row(2)
+    }))
+}
+
 pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
     use std::io::Read;
     let v=read_record(tid)?;
     let dir=owner_path(tid,&v)?;
-    let p=dir.join("banana-dual.stats");
-    // What the running reader reported; empty until its first Dual read.
-    let a=dir.join("banana-dual.active");
-    let active=if fs::symlink_metadata(&a).is_ok_and(|m|m.is_file()&&m.len()==192){fs::read_to_string(a)?.trim().to_owned()}else{String::new()};
-    if !p.exists(){return Ok(json!({"sample":"","active":""}))}
-    let m=fs::symlink_metadata(&p)?;
-    if !m.is_file() || m.len()!=192{return Err(error("invalid meter"))}
-    let mut buf=[0u8;192];
-    fs::File::open(p)?.read_exact(&mut buf)?;
-    let value=std::str::from_utf8(&buf).unwrap_or("").trim();
-    Ok(json!({"sample":value,"active":active}))
+    let io=io_sample(&dir)?;
+    // Legacy values are optional compatibility output, never a dependency
+    // of the new measurement display.
+    let old_text = |name: &str| -> String {
+        let path = dir.join(name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len()==192) {
+            return String::new();
+        }
+        let mut bytes=[0u8;192];
+        if fs::File::open(&path).and_then(|mut file| file.read_exact(&mut bytes)).is_err() {
+            return String::new();
+        }
+        std::str::from_utf8(&bytes).unwrap_or("").trim().to_owned()
+    };
+    Ok(json!({"sample":old_text("banana-dual.stats"),
+        "active":old_text("banana-dual.active"),"io":io}))
 }
 
 /// Enqueue only. The existing maintenance worker owns physical writes.

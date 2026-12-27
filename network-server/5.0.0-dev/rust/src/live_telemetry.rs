@@ -46,6 +46,7 @@ pub struct LiveTelemetry {
     mode_policy: crate::mode_policy::ModePolicy,
     last_session: Option<SessionKey>,
     last_update: Option<SessionUpdate>,
+    io_snapshot: Option<(crate::control_wire::IoSnapshot, std::time::Instant)>,
 }
 
 impl LiveTelemetry {
@@ -60,6 +61,7 @@ impl LiveTelemetry {
             mode_policy: Default::default(),
             last_session: None,
             last_update: None,
+            io_snapshot: None,
         }
     }
 
@@ -272,7 +274,52 @@ impl LiveTelemetry {
         self.timing.snapshot(self.last_session.as_ref()?)
     }
 
+    /// Base I/O samples bypass learning and its event counters entirely.
+    pub fn io_summary(&self) -> serde_json::Value {
+        let Some((s, received)) = self.io_snapshot.as_ref() else {
+            return serde_json::json!({"available": false});
+        };
+        let row = |index: usize| {
+            if s.measured & (1 << index) == 0 {
+                return serde_json::Value::Null;
+            }
+            let r = s.rows[index];
+            serde_json::json!({
+                "bytes": r.total.bytes, "reads": r.total.reads,
+                "errors": r.total.errors, "latency_sum_us": r.total.latency_us,
+                "latency_peak_us": (r.total.reads != 0).then_some(r.total.peak_us),
+                "average_latency_us": r.total.latency_us.checked_div(r.total.reads),
+                "interval_bytes": r.interval.bytes, "interval_reads": r.interval.reads,
+                "interval_errors": r.interval.errors, "interval_latency_us": r.interval.latency_us
+            })
+        };
+        serde_json::json!({
+            "available": true,
+            "age_ms": received.elapsed().as_millis() as u64,
+            "session": s.session.to_string(), "sample_us": s.sample_us,
+            "span_us": s.span_us, "active_mode": s.active_mode,
+            "usb_state": s.usb_state,
+            "lan": row(0), "usb": row(1), "ssd": row(2)
+        })
+    }
+
     pub fn process(&mut self, payload: &[u8]) -> io::Result<()> {
+        if payload.starts_with(crate::control_wire::IO_MAGIC) {
+            let Some(sample) = crate::control_wire::IoSnapshot::decode(payload) else {
+                self.stats.invalid_batches = self.stats.invalid_batches.saturating_add(1);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid I/O snapshot"));
+            };
+            // Do not refresh stale/duplicate samples in the same reported session.
+            if self.io_snapshot.as_ref().is_some_and(|(previous, _)| {
+                previous.session == sample.session && previous.archive == sample.archive
+                    && previous.sample_us >= sample.sample_us
+            }) {
+                return Ok(());
+            }
+            self.io_snapshot = Some((sample, std::time::Instant::now()));
+            return Ok(());
+        }
+
         let batch = match telemetry_decode::decode(payload) {
             Ok(batch) => batch,
             Err(error) => {
@@ -411,6 +458,33 @@ mod tests {
         out.push(1);
 
         out
+    }
+
+    #[test]
+    fn base_io_snapshot_is_independent_of_learning() {
+        use crate::control_wire::{IoCounters, IoRow, IoSnapshot};
+        let mut engine = LiveTelemetry::new(TelemetryMode::Off);
+        let counters = IoCounters {
+            bytes: 1024, reads: 1, errors: 0, latency_us: 50, peak_us: 50,
+        };
+        let row = IoRow::from_totals(IoCounters::default(), counters).unwrap();
+        let sample = IoSnapshot {
+            archive: [42; 16], session: 1000, sample_us: 1_000_001,
+            span_us: 1_000_000, active_mode: 1, usb_state: 0,
+            measured: 7, rows: [row, IoRow::default(), IoRow::default()],
+        };
+        let bytes = sample.encode().unwrap();
+        engine.process(&bytes).unwrap();
+        assert_eq!(engine.io_summary()["lan"]["interval_bytes"], 1024);
+        assert_eq!(engine.io_summary()["span_us"], 1_000_000);
+        assert_eq!(engine.stats().batches, 0);
+        assert_eq!(engine.learned_blocks(), 0);
+        let received = engine.io_snapshot.as_ref().unwrap().1;
+        engine.process(&bytes).unwrap();
+        assert_eq!(engine.io_snapshot.as_ref().unwrap().1, received);
+        let mut malformed = bytes;
+        malformed[47] = 1;
+        assert!(engine.process(&malformed).is_err());
     }
 
     #[test]

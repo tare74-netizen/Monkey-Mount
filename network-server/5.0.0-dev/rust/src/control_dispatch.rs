@@ -191,6 +191,31 @@ impl ControlDispatcher {
     ) -> Reply {
         match classify_control(&request) {
             Ok(Some(ControlOperation::Telemetry)) => {
+                // Latest-value base measurement bypasses the potentially
+                // backlogged learning queue. Never wait for the planner.
+                if request.payload.starts_with(crate::control_wire::IO_MAGIC) {
+                    let Some(report) = crate::control_wire::IoSnapshot::decode(&request.payload)
+                    else { return Reply::error(STATUS_INVALID); };
+                    let accepted = match self.sync.try_lock() {
+                        Ok(registry) => registry.accepts_io(
+                            peer, &report, std::time::Instant::now()
+                        ),
+                        Err(_) => return Reply::error(STATUS_OVERFLOW),
+                    };
+                    if !accepted {
+                        return Reply::error(STATUS_INVALID);
+                    }
+                    let Some(planner) = self.planner.as_ref() else {
+                        return Reply::error(STATUS_INVALID);
+                    };
+                    return match planner.try_lock() {
+                        Ok(mut engine) => match engine.process(&request.payload) {
+                            Ok(()) => Reply::ok(0, Vec::new()),
+                            Err(_) => Reply::error(STATUS_INVALID),
+                        },
+                        Err(_) => Reply::error(STATUS_OVERFLOW),
+                    };
+                }
                 if request.payload.len() > MAX_EVENT_BYTES {
                     return Reply::error(STATUS_INVALID);
                 }
@@ -858,6 +883,34 @@ mod ssd_live_tests {
         }
 
         b
+    }
+
+    #[test]
+    fn base_meter_bypasses_full_learning_queue_and_requires_report_owner() {
+        use crate::control_wire::{IoRow, IoSnapshot, UNKNOWN_U32, UNKNOWN_U64};
+        let engine = Arc::new(Mutex::new(LiveTelemetry::new(TelemetryMode::Off)));
+        let (tx, rx) = channel(1);
+        let dispatcher = ControlDispatcher::new(tx).with_ssd_planner(Arc::clone(&engine));
+        let status = SyncRequest {
+            archive: [7; 16], session: 11, sequence: 1, ack_id: 0,
+            ack_state: 0, active_mode: 1, usb_state: 0, learning_mode: 0,
+            used_blocks: UNKNOWN_U32, min_mib: 0, target_mib: 0, max_mib: 0,
+            free_bytes: UNKNOWN_U64, build_done: 0, build_total: 0, root: b"fixture",
+        };
+        let mut body = [0; MAX_BODY];
+        let n = status.encode(&mut body).unwrap();
+        assert_eq!(dispatcher.execute(request(OP_CONTROL_SYNC, body[..n].to_vec())).status, STATUS_OK);
+        assert_eq!(dispatcher.execute(request(OP_TELEMETRY, vec![1])).status, STATUS_OK);
+        let snapshot = IoSnapshot {
+            archive: [7; 16], session: 11, sample_us: 1_000_000,
+            span_us: 1_000_000, active_mode: 1, usb_state: 0,
+            measured: 7, rows: [IoRow::default(); 3],
+        }.encode().unwrap().to_vec();
+        let other = "127.0.0.2".parse().unwrap();
+        assert_eq!(dispatcher.execute_from(request(OP_TELEMETRY, snapshot.clone()), other).status, STATUS_INVALID);
+        assert_eq!(dispatcher.execute(request(OP_TELEMETRY, snapshot)).status, STATUS_OK);
+        assert_eq!(engine.lock().unwrap().io_summary()["span_us"], 1_000_000);
+        assert_eq!(rx.try_receive().unwrap(), vec![1]);
     }
 
     #[test]

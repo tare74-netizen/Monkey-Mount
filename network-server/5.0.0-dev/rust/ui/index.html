@@ -502,14 +502,14 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 
   <div class="io-legend">
    <span style="color:#62d4ea">LAN</span>
-   <span style="color:#79e5a9">Local</span>
+   <span style="color:#79e5a9">USB</span>
+   <span style="color:#b88aff">SSD</span>
    <span style="color:#ffd65f">Total</span>
-   <span style="color:#b88aff">Decoder</span>
   </div>
 
   <p class="muted">
-   PS5 reported bytes per server sampling interval.
-   Local = USB + SSD. Missing samples are shown as gaps.
+   PS5 measured bytes per PS5 measurement interval, shared with the console display.
+   Missing or stale samples are shown as gaps.
   </p>
  </div>
 
@@ -517,6 +517,8 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   <h2>Measurement status</h2>
   <div class="line"><span>PS5 telemetry</span>
    <span id="ioTelemetry">—</span></div>
+  <div class="line"><span>Runtime assignment</span>
+   <span id="ioRuntime">—</span></div>
   <div class="line"><span>LAN interval latency</span>
    <span id="ioLanLatency">—</span></div>
   <div class="line"><span>USB interval latency</span>
@@ -1393,7 +1395,7 @@ function renderSource(name, source){
  const available = source && valid(source.reads)
   && source.reads > 0;
 
- show(name+'Bytes',available ? mib(source.bytes) : '—');
+ show(name+'Bytes',source && valid(source.bytes) ? mib(source.bytes) : '—');
 
  show(name+'Latency',
   available && valid(source.average_latency_us)
@@ -2036,33 +2038,22 @@ class MonitorHistory {
    server.latencyUs = null;
   }
 
-  const batchDelta = p && t.available &&
-   p.telemetry.available
-   ? D(t.batches,p.telemetry.batches) : null;
-
-  const fresh = batchDelta !== null && batchDelta > 0;
-
+  // Only the console's published measurement window defines PS5 rates.
+  // Browser polling time and event batch delivery are not measurement clocks.
+  const m=state.client_io||{};
+  const available=m.available===true;
+  const fresh=available&&V(m.age_ms)&&m.age_ms<=3000&&
+   V(m.span_us)&&m.span_us>0;
   const sources = {};
 
   for(const name of ['lan','usb','ssd']){
-   const a = t[name] || {};
-   const b = p?.telemetry[name] || {};
-
-   const reads = fresh ? D(a.reads,b.reads) : null;
-   const bytes = fresh ? D(a.bytes,b.bytes) : null;
-   const latency = fresh
-    ? D(a.latency_sum_us,b.latency_sum_us) : null;
-
+   const a=available&&m[name] ? m[name] : {};
    sources[name] = {
-    receivedBps:Q(bytes,dt),
-    intervalLatencyUs:Q(latency,reads),
-    bytes:t.available ? N(a.bytes) : null,
-    reads:t.available ? N(a.reads) : null,
-    errors:t.available ? N(a.errors) : null,
-    peakLatencyUs:t.available && a.reads>0
-     ? N(a.latency_peak_us) : null,
-    averageLatencyUs:t.available
-     ? N(a.average_latency_us) : null
+    receivedBps:fresh ? Q(a.interval_bytes,m.span_us/1000000) : null,
+    intervalLatencyUs:fresh ? Q(a.interval_latency_us,a.interval_reads) : null,
+    bytes:N(a.bytes), reads:N(a.reads), errors:N(a.errors),
+    peakLatencyUs:a.reads>0?N(a.latency_peak_us):null,
+    averageLatencyUs:N(a.average_latency_us)
    };
   }
 
@@ -2075,8 +2066,11 @@ class MonitorHistory {
    server,
    sources,
    client:{
-    available:t.available===true,
+    available,
     fresh,
+    ageMs:N(m.age_ms), spanUs:N(m.span_us),
+    session:m.session, sampleUs:N(m.sample_us),
+    activeMode:N(m.active_mode), usbState:N(m.usb_state),
     totalReceivedBps:rates.every(V)
      ? rates.reduce((a,b)=>a+b,0) : null,
     droppedEvents:t.available
@@ -2111,9 +2105,9 @@ const monitorHistory = new MonitorHistory();
 // END KABOOM 10G3
 
 // KABOOM 10G4B: presentation only.
-const IO_NAMES=['LAN','Local','Total','Decoder'];
-const IO_COLORS=['#62d4ea','#79e5a9','#ffd65f','#b88aff'];
-const IO_MIN_SCALE=[125,500,625,1000];
+const IO_NAMES=['LAN','USB','SSD','Total'];
+const IO_COLORS=['#62d4ea','#79e5a9','#b88aff','#ffd65f'];
+const IO_MIN_SCALE=[125,500,500,625];
 
 let ioMode=0;
 
@@ -2142,13 +2136,9 @@ function ioValues(sample){
  const usb=rate('usb');
  const ssd=rate('ssd');
 
- const local=usb!==null&&ssd!==null
-  ?usb+ssd:null;
+ const total=[lan,usb,ssd].every(valid)?lan+usb+ssd:null;
 
- const total=lan!==null&&local!==null
-  ?lan+local:null;
-
- return [lan,local,total,null];
+ return [lan,usb,ssd,total];
 }
 
 function ioFmt(v){
@@ -2298,11 +2288,14 @@ function renderIoMonitor(){
   :!available
    ?'Waiting for PS5 telemetry'
    :!fresh
-    ?'No new telemetry in this interval'
-    :'Live PS5 reported I/O');
+    ?'PS5 measurement stale or unavailable'
+    :'PS5 measured '+(sample.client.spanUs/1000000).toFixed(2)+' s · age '+(sample.client.ageMs/1000).toFixed(1)+' s');
 
  show('ioTelemetry',!available?'Unavailable':
-  fresh?'Receiving samples':'No new sample');
+  fresh?'Measured on PS5':'Stale or unavailable');
+ const mode=({1:'Single',2:'Dual FREE'})[sample?.client?.activeMode]||'Unknown';
+ const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[sample?.client?.usbState]||'Unknown';
+ show('ioRuntime',fresh?mode+' · USB '+usb:'—');
 
  for(const [name,id] of [
   ['lan','ioLanLatency'],
@@ -2599,7 +2592,7 @@ function ssActive(sample){
 function ssState(sample,key){
  if(!ssAvailable(sample))return 'Unavailable';
 
- if(!ssFresh(sample))return 'No new telemetry';
+ if(!ssFresh(sample))return 'Measurement stale or unavailable';
 
  const rate=ssValue(sample,key,'receivedBps');
 
@@ -2649,7 +2642,7 @@ function renderStorageSources(){
   :!available
    ?'Waiting for PS5 telemetry'
    :!fresh
-    ?'No new PS5 telemetry in this interval'
+    ?'PS5 measurement stale or unavailable'
     :'Live PS5 source measurements');
 
  show('ssTotal',smFormat(ssTotal(sample),1000000,'MB/s'));
@@ -3124,7 +3117,7 @@ function render(d){
    : 'Waiting for first telemetry batch');
 
  for(const name of ['lan','usb','ssd']){
-  renderSource(name,t.available ? t[name] : null);
+  renderSource(name,d.client_io?.available===true && valid(d.client_io.age_ms) && d.client_io.age_ms<=3000 ? d.client_io[name] : null);
  }
 
  show('activeRoots',JSON.stringify(c.roots,null,2));

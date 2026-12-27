@@ -1633,8 +1633,7 @@ pub(crate) mod dual_readers {
     /// SSD map and metadata thread, once per load, in Single and Dual alike.
     pub(crate) fn ensure_control() {
         let config = dual_config();
-        if (!config.ssd && config.telemetry == 0)
-            || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+        if WORKER_STOP_REQUESTED.load(Ordering::Acquire)
             || CONTROL_STARTED.load(Ordering::Relaxed) != 0
             || CONTROL_STARTED.swap(1, Ordering::AcqRel) != 0
         {
@@ -1646,7 +1645,7 @@ pub(crate) mod dual_readers {
             }
         }
         // Optional: without a spare thread the readers simply run unobserved.
-        if (config.telemetry > 0 || config.ssd) && crate::rt::thread_hooks::reserve(false) {
+        if crate::rt::thread_hooks::reserve(false) {
             let mut thread: *mut c_void = core::ptr::null_mut();
             let rc = unsafe {
                 crate::rt::thread_hooks::create_counted(
@@ -1722,8 +1721,8 @@ pub(crate) mod dual_readers {
         }
         let ready = usb_count != 0 && lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
+        ensure_control();
         if ready {
-            ensure_control();
             ensure_ssd_copy_worker();
         }
         dual_report_active(&config, usb_count, lan_count);

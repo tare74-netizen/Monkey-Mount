@@ -207,7 +207,7 @@ min="64" max="16384" step="1" value="1024">
 aria-labelledby="io-title">
 <div class="heading">
 <h1 id="io-title">I/O Control &amp; Monitor</h1>
-<p>Independent runtime monitoring for network titles.</p>
+<p>Displays the same runtime measurement sent on CONTROL. Opening or closing this display does not change measurement or learning.</p>
 </div>
 
 <div class="panel">
@@ -232,17 +232,17 @@ aria-labelledby="io-title">
 <div class="metric"><small>USB</small>
 <b id="io-usb">—</b><p>MB/s</p></div>
 <div class="metric"><small>SSD</small>
-<b>—</b><p>Separate counter unavailable</p></div>
-<div class="metric"><small>LAN + USB</small>
+<b id="io-ssd">—</b><p>MB/s</p></div>
+<div class="metric"><small>Total LAN + USB + SSD</small>
 <b id="io-total">—</b><p>MB/s</p></div>
-<div class="metric"><small>Average latency</small>
-<b id="io-avg">—</b><p>ms</p></div>
-<div class="metric"><small>Peak latency</small>
-<b id="io-peak">—</b><p>ms</p></div>
+<div class="metric"><small>LAN interval latency</small>
+<b id="io-lan-latency">—</b><p>ms</p></div>
+<div class="metric"><small>USB interval latency</small>
+<b id="io-usb-latency">—</b><p>ms</p></div>
+<div class="metric"><small>SSD interval latency</small>
+<b id="io-ssd-latency">—</b><p>ms</p></div>
 <div class="metric"><small>Reads</small>
 <b id="io-reads">—</b></div>
-<div class="metric"><small>Slow reads &gt;20 ms</small>
-<b id="io-slow">—</b></div>
 <div class="metric"><small>Errors</small>
 <b id="io-errors">—</b></div>
 </div>
@@ -1326,14 +1326,12 @@ setInterval(()=>{
  if(ui.view==='drive')void dfPrepRefresh();
 },2000);
 
-function dfActive(line){const a=String(line||'').trim().split(/\s+/);if(a.length!==14||a[0]!=='A1'||a[13]!=='END')return {text:'Running settings: not reported yet (first Dual read, AMPR 0.5.2)',meter:null};const n=a.slice(1,-1).map(Number);return {meter:n[11],text:'Running: FREE '+(n[0]?'ON':'OFF')+' · readers USB '+n[1]+' LAN '+n[2]+' · adaptive '+(n[3]?'ON':'OFF')+' · USB '+n[4]/1048576+'/'+n[5]/1048576+'/'+n[6]/1048576+' MiB · '+n[7]+'/'+n[8]+' ms · fill '+n[9]+'% · gap '+n[10]+' MiB · meter '+(n[11]?'ON':'OFF')};}
 
-let ioRunning=false,ioTimer=null,ioLast=null,ioEpoch=0;
+let ioRunning=false,ioTimer=null,ioEpoch=0;
 
 function ioReset(){
- ioLast=null;
- for(const k of ['lan','usb','total','avg','peak',
-                 'reads','slow','errors']){
+ for(const k of ['lan','usb','ssd','total','lan-latency','usb-latency','ssd-latency',
+                 'reads','errors']){
   $('io-'+k).textContent='—';
  }
  $('io-active').textContent='Not reported.';
@@ -1384,52 +1382,40 @@ async function ioPoll(epoch){
   });
   if(!ioRunning||epoch!==ioEpoch)return;
 
-  const state=dfActive(msg.active);
-  $('io-active').textContent=state.text;
-
-  const f=String(msg.sample||'').trim().split(/\s+/);
-  if(state.meter===0){
-   ioReset();
-   $('io-active').textContent=state.text;
-   $('io-status').textContent='Runtime meter OFF for this mount.';
-  }else if(f.length!==12||f[0]!=='D1'||f[11]!=='END'){
-   ioReset();
-   $('io-active').textContent=state.text;
-   $('io-status').textContent='Waiting for runtime counters.';
+  const sample=msg.io;
+  ioReset();
+  const valid=n=>Number.isFinite(n)&&n>=0;
+  if(!sample||sample.available!==true){
+    $('io-status').textContent='Waiting for shared runtime measurements.';
+  }else if(!valid(sample.age_ms)||sample.age_ms>3000){
+    $('io-status').textContent='Runtime measurement stale.';
+  }else if(!valid(sample.span_us)||sample.span_us===0){
+    $('io-status').textContent='Measurement interval unavailable.';
   }else{
-   const a=f.slice(1,-1).map(Number);
-   if(!a.every(Number.isSafeInteger)||a.some(x=>x<0))
-    throw Error('Invalid runtime sample');
-
-   const [ms,u,l,n,us,peak,slow,usbDown,errors,lanDown]=a;
-
-   $('io-reads').textContent=n;
-   $('io-slow').textContent=slow;
-   $('io-errors').textContent=errors;
-   $('io-avg').textContent=n?(us/n/1000).toFixed(2):'—';
-   $('io-peak').textContent=n?(peak/1000).toFixed(2):'—';
-
-   let status='Waiting for next sample.';
-   for(const k of ['lan','usb','total'])
-    $('io-'+k).textContent='—';
-
-   if(ioLast&&ms===ioLast[0]){
-    status='Idle or no new runtime sample.';
-   }else if(ioLast&&ms>ioLast[0]&&
-            u>=ioLast[1]&&l>=ioLast[2]){
-    const scale=1/((ms-ioLast[0])*1000);
-    const usb=(u-ioLast[1])*scale;
-    const lan=(l-ioLast[2])*scale;
-    $('io-usb').textContent=usb.toFixed(1);
-    $('io-lan').textContent=lan.toFixed(1);
-    $('io-total').textContent=(usb+lan).toFixed(1);
-    status='Receiving runtime counters.';
-   }
-
-   if(usbDown)status+=' USB failed.';
-   if(lanDown)status+=' LAN failed.';
-   $('io-status').textContent=status;
-   ioLast=a;
+    const rates=[], reads=[], errors=[];
+    for(const key of ['lan','usb','ssd']){
+      const row=sample[key];
+      const rate=row&&valid(row.interval_bytes)
+        ?row.interval_bytes/sample.span_us:null;
+      const latency=row&&valid(row.interval_latency_us)&&
+        valid(row.interval_reads)&&row.interval_reads>0
+        ?row.interval_latency_us/row.interval_reads/1000:null;
+      rates.push(rate);
+      reads.push(row&&valid(row.reads)?row.reads:null);
+      errors.push(row&&valid(row.errors)?row.errors:null);
+      $('io-'+key).textContent=valid(rate)?rate.toFixed(1):'—';
+      $('io-'+key+'-latency').textContent=valid(latency)?latency.toFixed(3):'—';
+    }
+    const sum=values=>values.every(valid)?values.reduce((a,b)=>a+b,0):null;
+    const total=sum(rates);
+    $('io-total').textContent=valid(total)?total.toFixed(1):'—';
+    $('io-reads').textContent=sum(reads)??'—';
+    $('io-errors').textContent=sum(errors)??'—';
+    const mode=({1:'Single',2:'Dual FREE'})[sample.active_mode]||'Unknown';
+    const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[sample.usb_state]||'Unknown';
+    $('io-active').textContent='Runtime: '+mode+' · USB '+usb;
+    $('io-status').textContent='Measured '+(sample.span_us/1000000).toFixed(2)+
+      ' s · age '+(sample.age_ms/1000).toFixed(1)+' s';
   }
  }catch(e){
   if(epoch===ioEpoch){

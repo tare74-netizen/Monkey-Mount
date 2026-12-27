@@ -281,3 +281,34 @@ Do not build unnecessary intermediate ELFs.
 Do not report console PASS based only on host/type/link checks.
 
 Preserve the original read chain whenever no change is required.
+
+
+## 7. Consolidated measurement and settings completion
+
+The same PS5 measurement feeds its local I/O display and server I/O
+Monitor/Storage Sources. Server monitor remains host-specific. A
+display ON/OFF switch affects presentation only. Base measurements
+continue independently of OFF/LEARN/DEEP LEARN. The MIO1 interval,
+source identity, counts and age are authoritative; unmeasured decoder
+throughput is not inferred. Retire D1/MTL2 meter compatibility output
+only after the replacement is verified on all five runtimes.
+
+Rust owns the authoritative settings and their revision. The PS5
+settings panel remains an equivalent remote interface to web and native
+desktop: fetch the server's effective configuration, submit requested
+changes on CONTROL, and show only server-confirmed values as applied.
+Competing changes must be revision-checked; reject stale requests and
+refresh the panel. Separate user requests, accepted configuration,
+runtime application acknowledgement and actual source state. Offline
+shared controls are read-only/unavailable, while the last confirmed
+safe configuration and existing verified cache can be used without
+authorizing new optimisation or cache mutations.
+
+Windows requires an actual desktop window with the existing UI,
+integrated tray, safe start/stop/restart and autostart. Browser access
+remains available; a browser shortcut alone is not the desktop app.
+Only the Rust server decides. Local source safety is deterministic,
+not a separate planner.
+
+These requirements do not imply completed hardware acceptance. Validate
+each coordinated batch with full Rust/SDK checks and real PS5 testing.

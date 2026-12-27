@@ -416,3 +416,24 @@ stage 1. The pushed stage 2 saves stage 1 to `/data/krakenmount/kraken-mount.elf
 
 ## Build and check
 `cargo check --target x86_64-unknown-freebsd` (fast, host). Full payload: `ps5/build.sh` (Docker).
+
+
+## RC49FREE shared base I/O display
+
+Network reader completions record one common LAN/USB/SSD measurement,
+independent of the learning preference and of whether a display is open.
+MIO1 samples carry the console's measured interval, source counters and
+actual reported reader assignment. They are produced on the metadata
+worker, not by either UI. The staged writable `banana-io.stats` holds
+two identical encoded copies; Manager rejects torn or invalid samples.
+The same measurement is sent via CONTROL OP9, separately from block
+learning; the server checks the owning live CONTROL session and processes
+it without the learning queue. Both displays calculate rate from the
+reported interval, not the browser polling interval. The local view
+needs no server. Unknown or stale readings are not fabricated. Counts
+refer to completed logical read windows, not merged physical syscalls.
+
+Existing D1/MTL2 compatibility output remains during validation;
+it must not be used by the new I/O display. Decoder throughput requires
+its own actual measurement and is not inferred from compressed input.
+USB-only startup support remains part of the RC49FREE source plan.

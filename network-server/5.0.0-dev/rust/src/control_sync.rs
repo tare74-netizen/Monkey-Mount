@@ -69,6 +69,20 @@ impl SyncRegistry {
         self.sessions.is_empty()
     }
 
+    /// Bind base metrics to a unique, live CONTROL session owned by
+    /// the reporting peer. No optimisation permission is derived here.
+    pub fn accepts_io(&self, peer: IpAddr, report: &IoSnapshot, now: Instant) -> bool {
+        let mut matches = self.sessions.iter().filter(|(key, state)| {
+            key.peer == peer
+                && key.session.archive == report.archive
+                && key.session.session == report.session
+                && now.saturating_duration_since(state.touched) < ACTIVE_TIMEOUT
+                && decode_request(&state.payload)
+                    .is_some_and(|r| r.active_mode != MODE_PREPARATION)
+        });
+        matches.next().is_some() && matches.next().is_none()
+    }
+
     pub fn exchange(
         &mut self,
         peer: IpAddr,

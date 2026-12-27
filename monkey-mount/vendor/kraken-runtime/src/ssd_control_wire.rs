@@ -1853,3 +1853,284 @@ mod shrink_wire_tests {
         assert!(!duplicate.valid());
     }
 }
+
+// RC49FREE shared base I/O measurement. The same bytes are published
+// locally and sent on CONTROL; neither consumer invents its own interval.
+// Counts represent completed logical read windows, not physical syscalls.
+pub const IO_MAGIC: &[u8; 4] = b"MIO1";
+pub const IO_SOURCE_COUNT: usize = 3;
+pub const IO_SNAPSHOT_LEN: usize = 48 + IO_SOURCE_COUNT * 72;
+pub const IO_MAX_SPAN_US: u64 = 60_000_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoCounters {
+    pub bytes: u64,
+    pub reads: u64,
+    pub errors: u64,
+    pub latency_us: u64,
+    pub peak_us: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoRow {
+    pub total: IoCounters,
+    pub interval: IoCounters,
+}
+
+impl IoRow {
+    pub fn from_totals(previous: IoCounters, total: IoCounters) -> Option<Self> {
+        if total.peak_us < previous.peak_us {
+            return None;
+        }
+        Some(Self {
+            total,
+            interval: IoCounters {
+                bytes: total.bytes.checked_sub(previous.bytes)?,
+                reads: total.reads.checked_sub(previous.reads)?,
+                errors: total.errors.checked_sub(previous.errors)?,
+                latency_us: total.latency_us.checked_sub(previous.latency_us)?,
+                // Interval peak is not derivable from cumulative peaks.
+                peak_us: 0,
+            },
+        })
+    }
+
+    fn valid(&self) -> bool {
+        self.interval.bytes <= self.total.bytes
+            && self.interval.reads <= self.total.reads
+            && self.interval.errors <= self.total.errors
+            && self.interval.latency_us <= self.total.latency_us
+            && self.interval.peak_us == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoSnapshot {
+    pub archive: [u8; 16],
+    pub session: u64,
+    pub sample_us: u64,
+    pub span_us: u64,
+    pub active_mode: u8,
+    pub usb_state: u8,
+    /// Bit 0 LAN, bit 1 USB, bit 2 SSD. Clear means unmeasured.
+    pub measured: u8,
+    pub rows: [IoRow; IO_SOURCE_COUNT],
+}
+
+impl IoSnapshot {
+    pub fn valid(&self) -> bool {
+        self.session != 0
+            && self.span_us != 0
+            && self.span_us <= IO_MAX_SPAN_US
+            && self.sample_us >= self.span_us
+            && self.sample_us >= self.session / 1000
+            && self.active_mode <= 2
+            && self.usb_state <= 4
+            && self.measured & !7 == 0
+            && self.rows.iter().enumerate().all(|(i, row)| {
+                if self.measured & (1 << i) != 0 {
+                    row.valid()
+                } else {
+                    *row == IoRow::default()
+                }
+            })
+    }
+
+    pub fn encode(&self) -> Option<[u8; IO_SNAPSHOT_LEN]> {
+        if !self.valid() {
+            return None;
+        }
+        let mut b = [0; IO_SNAPSHOT_LEN];
+        b[..4].copy_from_slice(IO_MAGIC);
+        b[4..20].copy_from_slice(&self.archive);
+        b[20..28].copy_from_slice(&self.session.to_be_bytes());
+        b[28..36].copy_from_slice(&self.sample_us.to_be_bytes());
+        b[36..44].copy_from_slice(&self.span_us.to_be_bytes());
+        b[44] = self.active_mode;
+        b[45] = self.usb_state;
+        b[46] = self.measured;
+        for (i, row) in self.rows.iter().enumerate() {
+            let at = 48 + i * 72;
+            let fields = [
+                row.total.bytes, row.total.reads, row.total.errors,
+                row.total.latency_us, row.total.peak_us,
+                row.interval.bytes, row.interval.reads, row.interval.errors,
+                row.interval.latency_us,
+            ];
+            for (j, value) in fields.iter().enumerate() {
+                b[at+j*8..at+(j+1)*8].copy_from_slice(&value.to_be_bytes());
+            }
+        }
+        Some(b)
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != IO_SNAPSHOT_LEN || &b[..4] != IO_MAGIC || b[47] != 0 {
+            return None;
+        }
+        let mut rows = [IoRow::default(); IO_SOURCE_COUNT];
+        for (i, row) in rows.iter_mut().enumerate() {
+            let at = 48 + i * 72;
+            let field = |j: usize| get64(b, at + j * 8);
+            *row = IoRow {
+                total: IoCounters {
+                    bytes: field(0)?, reads: field(1)?, errors: field(2)?,
+                    latency_us: field(3)?, peak_us: field(4)?,
+                },
+                interval: IoCounters {
+                    bytes: field(5)?, reads: field(6)?, errors: field(7)?,
+                    latency_us: field(8)?, peak_us: 0,
+                },
+            };
+        }
+        let snapshot = Self {
+            archive: b[4..20].try_into().ok()?,
+            session: get64(b, 20)?,
+            sample_us: get64(b, 28)?,
+            span_us: get64(b, 36)?,
+            active_mode: b[44],
+            usb_state: b[45],
+            measured: b[46],
+            rows,
+        };
+        snapshot.valid().then_some(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod io_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn io_snapshot_round_trip_and_strict_bounds() {
+        let total = IoCounters {
+            bytes: 4000, reads: 4, errors: 1, latency_us: 500, peak_us: 300,
+        };
+        let row = IoRow::from_totals(IoCounters::default(), total).unwrap();
+        let s = IoSnapshot {
+            archive: [42; 16],
+            session: 1000,
+            sample_us: 1_000_001,
+            span_us: 1_000_000,
+            active_mode: 2,
+            usb_state: 2,
+            measured: 1,
+            rows: [row, IoRow::default(), IoRow::default()],
+        };
+        let bytes = s.encode().unwrap();
+        assert_eq!(IoSnapshot::decode(&bytes), Some(s));
+        for n in 0..bytes.len() {
+            assert!(IoSnapshot::decode(&bytes[..n]).is_none());
+        }
+        let mut bad = bytes;
+        bad[47] = 1;
+        assert!(IoSnapshot::decode(&bad).is_none());
+        let mut bad = s;
+        bad.span_us = 0;
+        assert!(bad.encode().is_none());
+        let mut bad = s;
+        bad.measured = 0;
+        assert!(bad.encode().is_none());
+        assert!(IoRow::from_totals(total, IoCounters::default()).is_none());
+    }
+}
+
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+/// Nonblocking completion counters, with a coherent per-source capture.
+/// Reset only before the measurement worker enables collection.
+pub struct IoAccumulator {
+    invalid: AtomicBool,
+    writers: AtomicU32,
+    epoch: AtomicU64,
+    bytes: AtomicU64,
+    reads: AtomicU64,
+    errors: AtomicU64,
+    latency_us: AtomicU64,
+    peak_us: AtomicU64,
+}
+
+impl IoAccumulator {
+    pub const fn new() -> Self {
+        Self {
+            invalid: AtomicBool::new(false),
+            writers: AtomicU32::new(0), epoch: AtomicU64::new(0),
+            bytes: AtomicU64::new(0), reads: AtomicU64::new(0),
+            errors: AtomicU64::new(0), latency_us: AtomicU64::new(0),
+            peak_us: AtomicU64::new(0),
+        }
+    }
+
+    pub fn record(&self, bytes: u64, latency_us: u64, ok: bool) {
+        self.writers.fetch_add(1, Ordering::SeqCst);
+        if ok {
+            self.bytes.fetch_add(bytes, Ordering::Relaxed);
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.latency_us.fetch_add(latency_us, Ordering::Relaxed);
+            self.peak_us.fetch_max(latency_us, Ordering::Relaxed);
+        } else {
+            // Failed final read windows, not the number of replica attempts.
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.writers.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub fn invalidate(&self) {
+        self.invalid.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset(&self) {
+        self.invalid.store(false, Ordering::SeqCst);
+        for counter in [&self.epoch, &self.bytes, &self.reads, &self.errors,
+                        &self.latency_us, &self.peak_us] {
+            counter.store(0, Ordering::SeqCst);
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<IoCounters> {
+        if self.invalid.load(Ordering::SeqCst) {
+            return None;
+        }
+        for _ in 0..4 {
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            if self.writers.load(Ordering::SeqCst) != 0 {
+                continue;
+            }
+            let counters = IoCounters {
+                bytes: self.bytes.load(Ordering::Relaxed),
+                reads: self.reads.load(Ordering::Relaxed),
+                errors: self.errors.load(Ordering::Relaxed),
+                latency_us: self.latency_us.load(Ordering::Relaxed),
+                peak_us: self.peak_us.load(Ordering::Relaxed),
+            };
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if self.writers.load(Ordering::SeqCst) == 0
+                && self.epoch.load(Ordering::SeqCst) == epoch
+                && !self.invalid.load(Ordering::SeqCst)
+            {
+                return Some(counters);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod io_counter_tests {
+    use super::*;
+    #[test]
+    fn completion_counter_records_success_and_error_without_faking_bytes() {
+        let c = IoAccumulator::new();
+        c.record(1000, 50, true);
+        c.record(4000, 90, false);
+        c.record(2000, 20, true);
+        assert_eq!(c.snapshot(), Some(IoCounters {
+            bytes: 3000, reads: 2, errors: 1, latency_us: 70, peak_us: 50,
+        }));
+        c.invalidate();
+        assert_eq!(c.snapshot(), None);
+        c.reset();
+        assert_eq!(c.snapshot(), Some(IoCounters::default()));
+    }
+}

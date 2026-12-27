@@ -393,6 +393,37 @@ pub(crate) fn shutdown(){
 #[allow(dead_code)]
 const PLAN_EVERY_NS:u64=60_000_000_000;
 pub(crate) static TELEMETRY:telemetry::Ring=telemetry::Ring::new();
+// Base I/O counters are independent of Learning and of the display switch.
+// Writers never wait; a racing sample is skipped instead of invented.
+use ampr_format::control_wire::{IoAccumulator, IoCounters, IoRow, IoSnapshot, IO_SNAPSHOT_LEN};
+use core::sync::atomic::AtomicBool;
+
+static IO_DETAIL: AtomicBool = AtomicBool::new(false);
+
+static IO_COUNTERS: [IoAccumulator; 3] = [const { IoAccumulator::new() }; 3];
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn io_totals() -> [Option<IoCounters>; 3] {
+    [IO_COUNTERS[0].snapshot(), IO_COUNTERS[1].snapshot(), IO_COUNTERS[2].snapshot()]
+}
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn publish_io_sample(bytes: &[u8; IO_SNAPSHOT_LEN]) {
+    // Precreated when staging, not on the original source. Both copies
+    // must match when read by Manager, which rejects a partial publication.
+    let mut record = [0; IO_SNAPSHOT_LEN * 2];
+    record[..IO_SNAPSHOT_LEN].copy_from_slice(bytes);
+    record[IO_SNAPSHOT_LEN..].copy_from_slice(bytes);
+    let fd = unsafe { sys::real_posix_open(c"/app0/banana-io.stats".as_ptr(), 0x101, 0) };
+    if fd >= 0 {
+        unsafe {
+            let _ = super::index::write_all(fd, &record);
+            sys::real_physical_close(fd);
+        }
+    }
+}
+
+
 
 /// Reader threads. One relaxed load when telemetry is off; never waits.
 pub(crate) fn telemetry_record(volume:u16,offset:u64,bytes:usize,started:u64,source:u8,ok:bool){
@@ -410,12 +441,22 @@ pub(crate) fn telemetry_record_at(
     started: u64, finished: u64, source: u8, ok: bool,
     request_id: u64, dispatch: telemetry::DispatchTiming,
 ) {
-    if !TELEMETRY.enabled.load(Ordering::Relaxed) || started == 0 {
+    if !TELEMETRY.enabled.load(Ordering::Relaxed) {
         return;
     }
-    let latency_us = u32::try_from(
-        (finished / 1000).saturating_sub(started / 1000)
-    ).unwrap_or(u32::MAX);
+    let Some(counter) = source.checked_sub(1)
+        .and_then(|i| IO_COUNTERS.get(usize::from(i)))
+    else { return; };
+    if started == 0 || finished < started {
+        counter.invalidate();
+        return;
+    }
+    let elapsed_us = (finished / 1000).saturating_sub(started / 1000);
+    counter.record(bytes as u64, elapsed_us, ok);
+    if !IO_DETAIL.load(Ordering::Relaxed) {
+        return;
+    }
+    let latency_us = u32::try_from(elapsed_us).unwrap_or(u32::MAX);
     TELEMETRY.push(telemetry::Event {
         end_us: finished / 1000,
         offset,
@@ -546,7 +587,16 @@ pub(crate) fn telemetry_run(
     let mut next_wait_sample = 0u64;
 
     super::pack::reset_data_wait();
-    TELEMETRY.enabled.store(limit > 0, Ordering::Release);
+    // Independent monitoring also runs with Learning OFF. Start with a
+    // coherent baseline; a failed sample never becomes a synthetic zero.
+    for counter in &IO_COUNTERS {
+        counter.reset();
+    }
+    let mut io_previous = (session / 1000, io_totals());
+    let mut next_io = session.saturating_add(SYNC_NS);
+    let mut pending_io: Option<[u8; IO_SNAPSHOT_LEN]> = None;
+    IO_DETAIL.store(limit > 0, Ordering::Release);
+    TELEMETRY.enabled.store(true, Ordering::Release);
 
     while !stop() {
         let now = sys::monotonic_ns();
@@ -586,6 +636,36 @@ pub(crate) fn telemetry_run(
                 inventory.reset();
                 next_build = now.saturating_add(5 * SYNC_NS);
             }
+        }
+
+        // Publish locally even if CONTROL is absent or reconnecting.
+        if now >= next_io {
+            next_io = now.saturating_add(SYNC_NS);
+            let rows = io_totals();
+            let stamp = sys::monotonic_ns() / 1000;
+            let (previous_stamp, previous_rows) = io_previous;
+            if let Some(span_us) = stamp.checked_sub(previous_stamp) {
+                let mut measured = 0u8;
+                let mut samples = [IoRow::default(); 3];
+                for i in 0..3 {
+                    if let (Some(previous), Some(total)) = (previous_rows[i], rows[i]) {
+                        if let Some(row) = IoRow::from_totals(previous, total) {
+                            measured |= 1 << i;
+                            samples[i] = row;
+                        }
+                    }
+                }
+                let (active_mode, usb_state) = status();
+                let snapshot = IoSnapshot {
+                    archive, session, sample_us: stamp, span_us,
+                    active_mode, usb_state, measured, rows: samples,
+                };
+                if let Some(bytes) = snapshot.encode() {
+                    publish_io_sample(&bytes);
+                    pending_io = Some(bytes);
+                }
+            }
+            io_previous = (stamp, rows);
         }
 
         if now < reconnect_at {
@@ -1070,6 +1150,23 @@ pub(crate) fn telemetry_run(
             }
         }
 
+        // Keep only the latest interval. Do not retry an old measurement
+        // after ambiguous delivery, and never put it in block learning.
+        if let Some(bytes) = pending_io.take() {
+            if let Some(c) = conn.as_mut() {
+                id = id.wrapping_add(1);
+                let result = c.reset().and_then(|_| banana_wire::post(c, id, &bytes));
+                if result.is_err() {
+                    restore_mode();
+                    cancel_ssd_build(&mut build);
+                    inventory.reset();
+                    conn = None;
+                    reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
+                    continue;
+                }
+            }
+        }
+
         if sys::monotonic_ns() < telemetry_retry_at {
             pause_ms(100);
             continue;
@@ -1087,8 +1184,7 @@ pub(crate) fn telemetry_run(
             }
         }
 
-        let wait_due = limit != 0
-            && sys::monotonic_ns() >= next_wait_sample;
+        let wait_due = sys::monotonic_ns() >= next_wait_sample;
 
         if n == 0 && !wait_due {
             pause_ms(100);
@@ -1109,6 +1205,8 @@ pub(crate) fn telemetry_run(
             },
         ) else {
             TELEMETRY.lose(n as u64);
+            next_wait_sample = sys::monotonic_ns().saturating_add(SYNC_NS);
+            pause_ms(100);
             continue;
         };
 
@@ -1123,6 +1221,7 @@ pub(crate) fn telemetry_run(
             len
         };
 
+        let mut wait_appended = false;
         let len = if wait_due {
             let (mode, _) = status();
 
@@ -1147,8 +1246,10 @@ pub(crate) fn telemetry_run(
                 ) {
                     next_wait_sample = sys::monotonic_ns()
                         .saturating_add(SYNC_NS);
+                    wait_appended = true;
                     extended
                 } else {
+                    next_wait_sample = sys::monotonic_ns().saturating_add(SYNC_NS);
                     len
                 }
             } else {
@@ -1159,6 +1260,11 @@ pub(crate) fn telemetry_run(
         } else {
             len
         };
+
+        if n == 0 && !wait_appended {
+            pause_ms(100);
+            continue;
+        }
 
         let sent = (|| -> Result<bool> {
             if conn.is_none() {
@@ -1202,4 +1308,5 @@ pub(crate) fn telemetry_run(
     restore_mode();
     cancel_ssd_build(&mut build);
     TELEMETRY.enabled.store(false, Ordering::Release);
+    IO_DETAIL.store(false, Ordering::Release);
 }
