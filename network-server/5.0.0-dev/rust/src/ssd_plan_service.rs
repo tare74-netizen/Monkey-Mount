@@ -463,6 +463,30 @@ impl SsdPlanService {
         candidate
     }
 
+    /// Mode changes must not interrupt a reserved physical build
+    /// or an outside-game shrink transaction.
+    pub fn mode_transition_allowed(
+        &self,
+        report: &SyncRequest<'_>,
+        now: Instant,
+    ) -> bool {
+        let key = SessionKey {
+            archive: report.archive,
+            root: report.root.to_vec(),
+            session: report.session,
+        };
+
+        self.consoles.get(&key).is_some_and(|c| {
+            c.sequence == report.sequence
+                && now.saturating_duration_since(c.touched)
+                    < ACTIVE_TIMEOUT
+                && c.build.is_none()
+                && !c.shrink_until.is_some_and(|until| now < until)
+                && report.build_done == 0
+                && report.build_total == 0
+        })
+    }
+
     pub fn summary(&self, mode: TelemetryMode, now: Instant)
         -> serde_json::Value
     {

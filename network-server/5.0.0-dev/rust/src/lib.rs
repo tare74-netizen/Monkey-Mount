@@ -1,6 +1,7 @@
 pub mod protocol;
 pub mod control_wire;
 pub mod control_sync;
+pub mod mode_policy;
 
 pub mod config;
 

@@ -43,6 +43,7 @@ pub struct LiveTelemetry {
     blocks: BlockLearning,
     timing: TimingEngine,
     ssd_plans: crate::ssd_plan_service::SsdPlanService,
+    mode_policy: crate::mode_policy::ModePolicy,
     last_session: Option<SessionKey>,
     last_update: Option<SessionUpdate>,
 }
@@ -56,6 +57,7 @@ impl LiveTelemetry {
             blocks: BlockLearning::default(),
             timing: TimingEngine::default(),
             ssd_plans: Default::default(),
+            mode_policy: Default::default(),
             last_session: None,
             last_update: None,
         }
@@ -84,6 +86,9 @@ impl LiveTelemetry {
             "rejected_blocks": s.rejected_blocks,
             "tracked_sessions": self.sessions.len(),
             "evicted_sessions": self.sessions.evicted(),
+            "runtime_mode": self.mode_policy.summary(
+                std::time::Instant::now()
+            ),
             "ssd_planner": self.ssd_plans.summary(
                 self.mode, std::time::Instant::now()
             )
@@ -208,6 +213,25 @@ impl LiveTelemetry {
         }
     }
 
+    /// CONTROL decisions use actual shared-queue measurements.
+    /// The SSD reservation service must also authorize the transition.
+    pub fn runtime_mode_sync(
+        &mut self,
+        report: &crate::control_wire::SyncRequest<'_>,
+        now: std::time::Instant,
+        permit: bool,
+    ) -> Option<u8> {
+        let allowed = permit
+            && self.ssd_plans.mode_transition_allowed(report, now);
+
+        self.mode_policy.sync(
+            report,
+            self.mode.enabled(),
+            allowed,
+            now,
+        )
+    }
+
     pub fn ssd_reserve_shrink(
         &mut self,
         key: &SessionKey,
@@ -320,8 +344,13 @@ impl LiveTelemetry {
         }
 
         self.blocks.observe(self.mode, batch);
+
+        let now = std::time::Instant::now();
+
+        self.mode_policy.observe(batch, now);
+
         self.ssd_plans.observe(
-            self.mode, batch, std::time::Instant::now()
+            self.mode, batch, now
         );
 
         // Live timing is independent of persistent learning.

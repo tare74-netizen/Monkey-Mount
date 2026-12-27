@@ -438,6 +438,49 @@ impl SyncRegistry {
         self.exchange(peer, payload, now).ok()
     }
 
+    /// Issue against exactly the current verified CONTROL report.
+    /// Native Single and Manager preparation are not eligible.
+    pub fn issue_mode_for_report(
+        &mut self,
+        peer: IpAddr,
+        payload: &[u8],
+        command: u8,
+        now: Instant,
+    ) -> Option<SyncReply> {
+        let r = decode_request(payload)?;
+        let key = SyncKey::from_request(peer, &r);
+
+        if self.plan_session(peer, &r.archive, r.root, now)?
+            != key.session
+        {
+            return None;
+        }
+
+        let s = self.sessions.get(&key)?;
+
+        let eligible = match command {
+            CMD_SINGLE => (r.active_mode, r.usb_state) == (2, 2),
+            CMD_DUAL => (r.active_mode, r.usb_state) == (1, 3),
+            _ => false,
+        };
+
+        if !eligible
+            || s.payload.as_slice() != payload
+            || now.saturating_duration_since(s.touched)
+                >= ACTIVE_TIMEOUT
+            || s.pending.is_some_and(|p| p.expires > now)
+            || !matches!(r.learning_mode, 1 | 2)
+            || r.build_done != 0
+            || r.build_total != 0
+        {
+            return None;
+        }
+
+        self.issue(&key, command, 0, 3000, now)?;
+
+        self.exchange(peer, payload, now).ok()
+    }
+
     /// Internal server API only. No client can issue a command.
     pub fn issue(
         &mut self,

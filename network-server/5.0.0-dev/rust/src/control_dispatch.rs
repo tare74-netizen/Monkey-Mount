@@ -505,11 +505,22 @@ impl ControlDispatcher {
 
                 let mut desired = None;
 
-                let target = if let (Some(planner), Some(reported)) =
+                let (target, mode_command) =
+                    if let (Some(planner), Some(reported)) =
                     (self.planner.as_ref(), reported)
                 {
                     if let Ok(mut engine) = planner.try_lock() {
                         let target = engine.ssd_sync(&reported, now);
+
+                        let idle = result.as_ref().is_ok_and(|reply| {
+                            reply.command == crate::control_wire::CMD_NONE
+                        });
+
+                        let mode_command = engine.runtime_mode_sync(
+                            &reported,
+                            now,
+                            idle && target.is_none(),
+                        );
 
                         if let Some(key) = reconcile_key.as_ref() {
                             desired = engine.ssd_desired_evidence(
@@ -517,12 +528,12 @@ impl ControlDispatcher {
                             );
                         }
 
-                        target
+                        (target, mode_command)
                     } else {
-                        None
+                        (None, None)
                     }
                 } else {
-                    None
+                    (None, None)
                 };
 
                 // All planner locks have been released. Only the isolated
@@ -558,16 +569,29 @@ impl ControlDispatcher {
                 if result.as_ref().is_ok_and(|reply| {
                     reply.command == crate::control_wire::CMD_NONE
                 }) {
-                    if let Some(target) = target {
-                        if let Ok(mut registry) = self.sync.try_lock() {
-                            if let Some(reply) = registry.issue_capacity_for_report(
+                    if let Ok(mut registry) = self.sync.try_lock() {
+                        let now = std::time::Instant::now();
+
+                        let issued = if let Some(target) = target {
+                            registry.issue_capacity_for_report(
                                 peer,
                                 &request.payload,
                                 target,
-                                std::time::Instant::now(),
-                            ) {
-                                result = Ok(reply);
-                            }
+                                now,
+                            )
+                        } else if let Some(command) = mode_command {
+                            registry.issue_mode_for_report(
+                                peer,
+                                &request.payload,
+                                command,
+                                now,
+                            )
+                        } else {
+                            None
+                        };
+
+                        if let Some(reply) = issued {
+                            result = Ok(reply);
                         }
                     }
                 }
@@ -834,6 +858,98 @@ mod ssd_live_tests {
         }
 
         b
+    }
+
+    #[test]
+    fn auto_mode_command_roundtrip_and_terminal_ack() {
+        use crate::control_wire::{
+            decode_reply, ClientCursor, ACK_DONE, CMD_DUAL,
+            UNKNOWN_U32, UNKNOWN_U64,
+        };
+
+        // Turning server learning off returns a previously parked
+        // USB reader to the ordinary Dual reader assignment.
+        let engine = Arc::new(Mutex::new(
+            LiveTelemetry::new(TelemetryMode::Off)
+        ));
+
+        let (tx, _rx) = channel(4);
+
+        let dispatcher = ControlDispatcher::new(tx)
+            .with_ssd_planner(engine);
+
+        let mut cursor = ClientCursor::default();
+
+        let mut status = SyncRequest {
+            archive: [7; 16],
+            session: 11,
+            sequence: cursor.advance().unwrap(),
+            ack_id: 0,
+            ack_state: 0,
+            active_mode: 1,
+            usb_state: 3,
+            learning_mode: 1,
+            used_blocks: UNKNOWN_U32,
+            min_mib: 0,
+            target_mib: 0,
+            max_mib: 0,
+            free_bytes: UNKNOWN_U64,
+            build_done: 0,
+            build_total: 0,
+            root: b"fixture",
+        };
+
+        let mut body = [0; MAX_BODY];
+
+        let n = status.encode(&mut body).unwrap();
+        let original = body[..n].to_vec();
+
+        let reply = dispatcher.execute(
+            request(OP_CONTROL_SYNC, original.clone())
+        );
+
+        assert_eq!(reply.status, STATUS_OK);
+
+        let command = decode_reply(&reply.body).unwrap();
+
+        assert_eq!(command.command, CMD_DUAL);
+        assert_eq!(command.argument, 0);
+
+        assert!(cursor.observe_with(11, &command, |op, arg| {
+            assert_eq!(op, CMD_DUAL);
+            assert_eq!(arg, 0);
+            ACK_DONE
+        }));
+
+        let repeated = dispatcher.execute(
+            request(OP_CONTROL_SYNC, original)
+        );
+
+        let retry = decode_reply(&repeated.body).unwrap();
+
+        assert_eq!(retry.command_id, command.command_id);
+
+        assert!(cursor.observe_with(11, &retry, |_, _| {
+            panic!("mode command executed twice")
+        }));
+
+        status.sequence = cursor.advance().unwrap();
+        (status.ack_id, status.ack_state) = cursor.ack();
+
+        status.active_mode = 2;
+        status.usb_state = 2;
+
+        let n = status.encode(&mut body).unwrap();
+
+        let done = dispatcher.execute(
+            request(OP_CONTROL_SYNC, body[..n].to_vec())
+        );
+
+        assert_eq!(done.status, STATUS_OK);
+        assert_eq!(
+            decode_reply(&done.body).unwrap().command,
+            CMD_NONE
+        );
     }
 
     #[test]
