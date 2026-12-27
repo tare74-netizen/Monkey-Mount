@@ -7,6 +7,20 @@ pub const REQUEST_HEAD: usize = 82;
 pub const REPLY_LEN: usize = 41;
 pub const MAX_LEASE_MS: u32 = 10_000;
 
+// MCS2 adds a policy extension after the existing root bytes.
+pub const POLICY_LEN: usize = 20;
+
+pub const SOURCE_UNKNOWN: u8 = 0;
+pub const SOURCE_UNAVAILABLE: u8 = 1;
+pub const SOURCE_VERIFIED: u8 = 2;
+pub const SETTING_UNKNOWN: u8 = 255;
+
+const POLICY_SSD: u8 = 1;
+const POLICY_DURING_GAME: u8 = 2;
+const POLICY_AUTO_MODE: u8 = 4;
+const POLICY_CACHE_WRITABLE: u8 = 8;
+const POLICY_FLAGS: u8 = 15;
+
 // Manager preparation is not a running Single or Dual game.
 pub const MODE_PREPARATION: u8 = 3;
 
@@ -77,7 +91,174 @@ pub struct SyncRequest<'a> {
     pub root: &'a [u8],
 }
 
+/// Effective user policy, not a reservation or physical lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicySnapshot {
+    pub ssd_enabled: bool,
+    pub update_during_game: bool,
+    pub automatic_mode: bool,
+    pub cache_writable: bool,
+
+    pub lan_source: u8,
+    pub usb_source: u8,
+    pub lan_lanes: u8,
+    pub usb_adaptive: u8,
+
+    pub min_mib: u32,
+    pub initial_mib: u32,
+    pub max_mib: u32,
+}
+
+impl PolicySnapshot {
+    pub fn bounds_known(&self) -> bool {
+        self.min_mib >= 64
+            && self.min_mib <= self.initial_mib
+            && self.initial_mib <= self.max_mib
+            && self.max_mib <= 16384
+    }
+
+    pub fn valid(&self) -> bool {
+        let unknown =
+            self.min_mib == UNKNOWN_U32
+            && self.initial_mib == UNKNOWN_U32
+            && self.max_mib == UNKNOWN_U32;
+
+        self.lan_source <= SOURCE_VERIFIED
+            && self.usb_source <= SOURCE_VERIFIED
+            && self.lan_lanes <= 4
+            && matches!(self.usb_adaptive, 0 | 1 | SETTING_UNKNOWN)
+            && (self.bounds_known() || unknown)
+            && (self.ssd_enabled || !self.update_during_game)
+            && (self.ssd_enabled || !self.cache_writable)
+    }
+
+    /// Permission only. Session freshness, current source health
+    /// and reservation ownership still require separate checks.
+    pub fn permits_automatic_mode(
+        &self,
+        report: &SyncRequest<'_>,
+    ) -> bool {
+        self.valid()
+            && report.valid()
+            && self.automatic_mode
+            && self.lan_source == SOURCE_VERIFIED
+            && self.usb_source == SOURCE_VERIFIED
+            && matches!(report.active_mode, 1 | 2)
+            && matches!(report.learning_mode, 1 | 2)
+    }
+
+    /// Permission only, not authorization for physical writes.
+    pub fn permits_cache_update(
+        &self,
+        report: &SyncRequest<'_>,
+    ) -> bool {
+        if !self.valid()
+            || !report.valid()
+            || !self.ssd_enabled
+            || !self.cache_writable
+            || !self.bounds_known()
+            || self.usb_source != SOURCE_VERIFIED
+            || report.min_mib != self.min_mib
+            || report.max_mib != self.max_mib
+            || report.target_mib < self.min_mib
+            || report.target_mib > self.max_mib
+            || report.used_blocks == UNKNOWN_U32
+            || report.used_blocks > 65536
+            || report.free_bytes == UNKNOWN_U64
+        {
+            return false;
+        }
+
+        match report.active_mode {
+            MODE_PREPARATION => {
+                report.usb_state == USB_PREPARATION
+            }
+            1 | 2 => {
+                self.update_during_game
+                    && self.lan_source == SOURCE_VERIFIED
+            }
+            _ => false,
+        }
+    }
+
+    fn encode_into(&self, out: &mut [u8]) -> Option<()> {
+        if !self.valid() || out.len() != POLICY_LEN {
+            return None;
+        }
+
+        out.fill(0);
+
+        out[0] =
+            (u8::from(self.ssd_enabled) * POLICY_SSD)
+            | (u8::from(self.update_during_game) * POLICY_DURING_GAME)
+            | (u8::from(self.automatic_mode) * POLICY_AUTO_MODE)
+            | (u8::from(self.cache_writable) * POLICY_CACHE_WRITABLE);
+
+        out[1] = self.lan_source;
+        out[2] = self.usb_source;
+        out[3] = self.lan_lanes;
+        out[4] = self.usb_adaptive;
+
+        // Reserved bytes 5..8 must remain zero.
+        out[8..12].copy_from_slice(&self.min_mib.to_be_bytes());
+        out[12..16].copy_from_slice(&self.initial_mib.to_be_bytes());
+        out[16..20].copy_from_slice(&self.max_mib.to_be_bytes());
+
+        Some(())
+    }
+
+    fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != POLICY_LEN
+            || b[0] & !POLICY_FLAGS != 0
+            || b[5..8] != [0, 0, 0]
+        {
+            return None;
+        }
+
+        let p = Self {
+            ssd_enabled: b[0] & POLICY_SSD != 0,
+            update_during_game: b[0] & POLICY_DURING_GAME != 0,
+            automatic_mode: b[0] & POLICY_AUTO_MODE != 0,
+            cache_writable: b[0] & POLICY_CACHE_WRITABLE != 0,
+            lan_source: b[1],
+            usb_source: b[2],
+            lan_lanes: b[3],
+            usb_adaptive: b[4],
+            min_mib: get32(b, 8)?,
+            initial_mib: get32(b, 12)?,
+            max_mib: get32(b, 16)?,
+        };
+
+        p.valid().then_some(p)
+    }
+}
+
 impl SyncRequest<'_> {
+    /// Explicit MCS2 encoding. Existing MCS1 remains unchanged.
+    pub fn encode_with_policy(
+        &self,
+        policy: &PolicySnapshot,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let base_len = REQUEST_HEAD.checked_add(self.root.len())?;
+        let total = base_len.checked_add(POLICY_LEN)?;
+
+        if total > MAX_BODY || !policy.valid() {
+            return None;
+        }
+
+        let b = out.get_mut(..total)?;
+
+        if self.encode(&mut b[..base_len])? != base_len {
+            return None;
+        }
+
+        b[..4].copy_from_slice(b"MCS2");
+        policy.encode_into(&mut b[base_len..])?;
+
+        Some(total)
+    }
+
     fn valid(&self) -> bool {
         if self.session == 0
             || self.sequence == 0
@@ -165,10 +346,33 @@ impl SyncRequest<'_> {
     }
 }
 
+/// Strict legacy decoder: MCS2 must be consumed explicitly.
 pub fn decode_request(b: &[u8]) -> Option<SyncRequest<'_>> {
+    decode_request_body(b, b"MCS1")
+}
+
+pub fn decode_policy_request(
+    b: &[u8],
+) -> Option<(SyncRequest<'_>, PolicySnapshot)> {
+    if b.len() > MAX_BODY {
+        return None;
+    }
+
+    let n = b.len().checked_sub(POLICY_LEN)?;
+
+    let report = decode_request_body(b.get(..n)?, b"MCS2")?;
+    let policy = PolicySnapshot::decode(b.get(n..)?)?;
+
+    Some((report, policy))
+}
+
+fn decode_request_body<'a>(
+    b: &'a [u8],
+    magic: &[u8; 4],
+) -> Option<SyncRequest<'a>> {
     if b.len() < REQUEST_HEAD
         || b.len() > MAX_BODY
-        || &b[..4] != b"MCS1"
+        || &b[..4] != magic
     {
         return None;
     }
@@ -534,6 +738,183 @@ mod tests {
             build_total: 0,
             root: b"fixture",
         }
+    }
+
+    fn policy_v2_fixture() -> PolicySnapshot {
+        PolicySnapshot {
+            ssd_enabled: true,
+            update_during_game: true,
+            automatic_mode: true,
+            cache_writable: true,
+            lan_source: SOURCE_VERIFIED,
+            usb_source: SOURCE_VERIFIED,
+            lan_lanes: 4,
+            usb_adaptive: 1,
+            min_mib: 256,
+            initial_mib: 256,
+            max_mib: 1024,
+        }
+    }
+
+    fn policy_v2_status() -> SyncRequest<'static> {
+        let mut r = status();
+        r.max_mib = 1024;
+        r.free_bytes = 4 * 1024 * 1024 * 1024;
+        r
+    }
+
+    #[test]
+    fn policy_v2_round_trip_and_version_separation() {
+        let r = policy_v2_status();
+        let p = policy_v2_fixture();
+        let mut b = [0; MAX_BODY];
+
+        let n = r.encode_with_policy(&p, &mut b).unwrap();
+
+        assert_eq!(&b[..4], b"MCS2");
+        assert_eq!(n, REQUEST_HEAD + r.root.len() + POLICY_LEN);
+        assert_eq!(decode_policy_request(&b[..n]), Some((r, p)));
+        assert!(decode_request(&b[..n]).is_none());
+
+        for end in 0..n {
+            assert!(decode_policy_request(&b[..end]).is_none());
+        }
+
+        assert!(decode_policy_request(&b[..n + 1]).is_none());
+
+        let n = r.encode(&mut b).unwrap();
+
+        assert_eq!(&b[..4], b"MCS1");
+        assert_eq!(decode_request(&b[..n]), Some(r));
+        assert!(decode_policy_request(&b[..n]).is_none());
+    }
+
+    #[test]
+    fn policy_v2_rejects_malformed_extension() {
+        let r = policy_v2_status();
+        let p = policy_v2_fixture();
+        let mut b = [0; MAX_BODY];
+
+        let n = r.encode_with_policy(&p, &mut b).unwrap();
+        let at = n - POLICY_LEN;
+
+        for (index, bad) in [
+            (0, 128), (1, 3), (2, 3), (3, 5),
+            (4, 2), (5, 1), (6, 1), (7, 1),
+        ] {
+            let old = b[at + index];
+            b[at + index] = bad;
+            assert!(decode_policy_request(&b[..n]).is_none());
+            b[at + index] = old;
+        }
+
+        let mut bad = p;
+        bad.initial_mib = 2048;
+        assert!(r.encode_with_policy(&bad, &mut b).is_none());
+
+        bad = p;
+        bad.ssd_enabled = false;
+        assert!(r.encode_with_policy(&bad, &mut b).is_none());
+    }
+
+    #[test]
+    fn policy_v2_unknown_capabilities_do_not_authorize() {
+        let mut r = policy_v2_status();
+        let mut p = policy_v2_fixture();
+
+        p.lan_source = SOURCE_UNKNOWN;
+        p.usb_source = SOURCE_UNKNOWN;
+        p.lan_lanes = 0;
+        p.usb_adaptive = SETTING_UNKNOWN;
+        p.min_mib = UNKNOWN_U32;
+        p.initial_mib = UNKNOWN_U32;
+        p.max_mib = UNKNOWN_U32;
+
+        r.min_mib = UNKNOWN_U32;
+        r.target_mib = UNKNOWN_U32;
+        r.max_mib = UNKNOWN_U32;
+        r.used_blocks = UNKNOWN_U32;
+        r.free_bytes = UNKNOWN_U64;
+
+        assert!(p.valid());
+        assert!(!p.bounds_known());
+        assert!(!p.permits_automatic_mode(&r));
+        assert!(!p.permits_cache_update(&r));
+
+        let mut b = [0; MAX_BODY];
+        let n = r.encode_with_policy(&p, &mut b).unwrap();
+
+        assert_eq!(decode_policy_request(&b[..n]), Some((r, p)));
+    }
+
+    #[test]
+    fn policy_v2_user_permissions_are_independent() {
+        let mut r = policy_v2_status();
+        let mut p = policy_v2_fixture();
+
+        assert!(p.permits_automatic_mode(&r));
+        assert!(p.permits_cache_update(&r));
+
+        p.automatic_mode = false;
+        assert!(!p.permits_automatic_mode(&r));
+        assert!(p.permits_cache_update(&r));
+
+        p.update_during_game = false;
+        assert!(!p.permits_cache_update(&r));
+
+        p.automatic_mode = true;
+        assert!(p.permits_automatic_mode(&r));
+
+        r.learning_mode = 0;
+        assert!(!p.permits_automatic_mode(&r));
+    }
+
+    #[test]
+    fn policy_v2_manager_preparation_is_separate() {
+        let mut r = policy_v2_status();
+        let mut p = policy_v2_fixture();
+
+        r.active_mode = MODE_PREPARATION;
+        r.usb_state = USB_PREPARATION;
+        r.learning_mode = 0;
+
+        p.lan_source = SOURCE_UNKNOWN;
+        p.lan_lanes = 0;
+        p.automatic_mode = false;
+        p.update_during_game = false;
+
+        assert!(p.permits_cache_update(&r));
+        assert!(!p.permits_automatic_mode(&r));
+
+        p.usb_source = SOURCE_UNAVAILABLE;
+        assert!(!p.permits_cache_update(&r));
+
+        p.usb_source = SOURCE_VERIFIED;
+        p.cache_writable = false;
+        assert!(!p.permits_cache_update(&r));
+    }
+
+    #[test]
+    fn policy_v2_physical_state_must_match_policy_bounds() {
+        let mut r = policy_v2_status();
+        let p = policy_v2_fixture();
+
+        assert!(p.permits_cache_update(&r));
+
+        r.max_mib = 2048;
+        assert!(!p.permits_cache_update(&r));
+
+        r.max_mib = 1024;
+        r.target_mib = 128;
+        assert!(!p.permits_cache_update(&r));
+
+        r.target_mib = 256;
+        r.free_bytes = UNKNOWN_U64;
+        assert!(!p.permits_cache_update(&r));
+
+        r.free_bytes = 1024;
+        r.used_blocks = UNKNOWN_U32;
+        assert!(!p.permits_cache_update(&r));
     }
 
     #[test]
