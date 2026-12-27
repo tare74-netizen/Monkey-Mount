@@ -374,12 +374,15 @@ pub(crate) fn runtime_ready(
     installed: &[u8],
 ) -> bool {
     const MARKER: &[u8] = b"/app0/banana-ssd.lock\0";
+    const SHRINK: &[u8] = b"/app0/banana-ssd.shrink\0";
 
     bundled.len() >= 4096
         && bundled.starts_with(b"\x7fELF")
         && installed == bundled
         && bundled.windows(MARKER.len())
             .any(|window| window == MARKER)
+        && bundled.windows(SHRINK.len())
+            .any(|window| window == SHRINK)
 }
 
 #[cfg(test)]
@@ -532,6 +535,11 @@ mod tests {
         let marker = b"/app0/banana-ssd.lock\0";
 
         current[100..100 + marker.len()].copy_from_slice(marker);
+
+        assert!(!runtime_ready(&current, &current));
+
+        let shrink = b"/app0/banana-ssd.shrink\0";
+        current[200..200 + shrink.len()].copy_from_slice(shrink);
 
         assert!(runtime_ready(&current, &current));
         assert!(!runtime_ready(&current, &old));

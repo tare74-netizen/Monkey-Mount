@@ -143,6 +143,30 @@ pub(crate) fn init(index: &ZstdIndex) {
         return;
     }
 
+    // A durable offline relocation may have been interrupted.
+    // Do not recover/truncate or expose either cache file until the
+    // Manager completes its transaction under this same lock.
+    // RDONLY | NOFOLLOW | NONBLOCK; never create the journal here.
+    let journal = unsafe {
+        sys::real_posix_open(
+            c"/app0/banana-ssd.shrink".as_ptr(), 0x104, 0,
+        )
+    };
+
+    if journal >= 0 {
+        unsafe {
+            sys::real_physical_close(journal);
+            sys::real_physical_close(owner);
+        }
+        return;
+    }
+
+    // Only a genuine ENOENT proves that no transaction is pending.
+    if sys::errno() != 2 {
+        unsafe { sys::real_physical_close(owner); }
+        return;
+    }
+
     let meta = open(c"/app0/banana-ssd.map");
 
     if meta < 0 {

@@ -357,7 +357,373 @@ impl VerifiedReplica {
     }
 }
 
+// One durable record describing a single physical relocation.
+// No second cache file and no original game data are stored here.
+const SHRINK_FILE: &str = "banana-ssd.shrink";
+const SHRINK_TEMP: &str = "banana-ssd.shrink.tmp";
+const SHRINK_BYTES: usize = 84;
+
+#[derive(Clone, Debug)]
+struct ShrinkJournal {
+    archive: [u8; 16],
+    base: u32,
+    slot: u32,
+    old_end: u64,
+    new_end: u64,
+    victim: Record,
+    tail: Record,
+}
+
+impl ShrinkJournal {
+    fn old_meta(&self) -> u64 {
+        HEADER as u64 + u64::from(self.base) * RECORD as u64
+    }
+
+    fn new_meta(&self) -> u64 {
+        self.old_meta() - RECORD as u64
+    }
+
+    fn encode(&self) -> [u8; SHRINK_BYTES] {
+        let mut b = [0; SHRINK_BYTES];
+
+        b[..8].copy_from_slice(b"BSSDR001");
+        b[8..24].copy_from_slice(&self.archive);
+        b[24..28].copy_from_slice(&self.base.to_le_bytes());
+        b[28..32].copy_from_slice(&self.slot.to_le_bytes());
+        b[32..40].copy_from_slice(&self.old_end.to_le_bytes());
+        b[40..48].copy_from_slice(&self.new_end.to_le_bytes());
+        b[48..64].copy_from_slice(&self.victim.encode());
+        b[64..80].copy_from_slice(&self.tail.encode());
+
+        let checksum = crc32(&b[..80]);
+
+        b[80..84].copy_from_slice(&checksum.to_le_bytes());
+
+        b
+    }
+
+    fn decode(b: &[u8; SHRINK_BYTES]) -> Option<Self> {
+        if &b[..8] != b"BSSDR001"
+            || crc32(&b[..80]) != word(b, 80)
+        {
+            return None;
+        }
+
+        let result = Self {
+            archive: b[8..24].try_into().ok()?,
+            base: word(b, 24),
+            slot: word(b, 28),
+            old_end: u64::from_le_bytes(
+                b[32..40].try_into().ok()?
+            ),
+            new_end: u64::from_le_bytes(
+                b[40..48].try_into().ok()?
+            ),
+            victim: Record::decode(
+                b[48..64].try_into().ok()?
+            )?,
+            tail: Record::decode(
+                b[64..80].try_into().ok()?
+            )?,
+        };
+
+        if !(2..=MAX_SLOTS).contains(&result.base)
+            || result.slot >= result.base - 1
+            || (result.victim.volume, result.victim.block)
+                == (result.tail.volume, result.tail.block)
+        {
+            return None;
+        }
+
+        let old_end = u64::from(result.base - 1) * BLOCK
+            + u64::from(result.tail.length);
+
+        let new_start = u64::from(result.base - 2) * BLOCK;
+
+        if result.old_end != old_end
+            || result.new_end <= new_start
+            || result.new_end > new_start + BLOCK
+            || (result.slot == result.base - 2
+                && result.new_end != new_start
+                    + u64::from(result.tail.length))
+        {
+            return None;
+        }
+
+        Some(result)
+    }
+}
+
+fn read_shrink(app0: &Path) -> io::Result<Option<ShrinkJournal>> {
+    let path = app0.join(SHRINK_FILE);
+
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    }
+
+    let file = open_regular(&path, false)?;
+
+    if file.metadata()?.len() != SHRINK_BYTES as u64 {
+        return Err(error("Invalid SSD shrink journal size"));
+    }
+
+    let mut bytes = [0; SHRINK_BYTES];
+
+    file.read_exact_at(&mut bytes, 0)?;
+
+    ShrinkJournal::decode(&bytes)
+        .map(Some)
+        .ok_or_else(|| error("Invalid SSD shrink journal checksum"))
+}
+
+fn publish_shrink(
+    app0: &Path,
+    journal: &ShrinkJournal,
+    allowed: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    check(allowed)?;
+
+    if read_shrink(app0)?.is_some() {
+        return Err(error("Previous SSD shrink must recover first"));
+    }
+
+    let dir = File::open(app0)?;
+
+    // If directory durability is unsupported, stop before mutation.
+    dir.sync_all()?;
+
+    let temp = app0.join(SHRINK_TEMP);
+
+    match fs::symlink_metadata(&temp) {
+        Ok(m) => {
+            if !m.is_file()
+                || m.nlink() != 1
+                || m.dev() != dir.metadata()?.dev()
+            {
+                return Err(error("Unsafe SSD shrink staging file"));
+            }
+
+            fs::remove_file(&temp)?;
+            dir.sync_all()?;
+        }
+
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o644)
+        .open(&temp)?;
+
+    file.write_all_at(&journal.encode(), 0)?;
+    file.sync_all()?;
+    drop(file);
+
+    // Cancellation before the durable journal cannot modify cache data.
+    check(allowed)?;
+
+    fs::rename(&temp, app0.join(SHRINK_FILE))?;
+    dir.sync_all()
+}
+
+fn disk_record(meta: &File, slot: u32) -> io::Result<Record> {
+    let mut raw = [0; RECORD];
+
+    meta.read_exact_at(
+        &mut raw,
+        HEADER as u64 + u64::from(slot) * RECORD as u64,
+    )?;
+
+    Record::decode(&raw)
+        .ok_or_else(|| error("Invalid SSD map record"))
+}
+
+/// Inspect a durable relocation without changing either cache file.
+fn inspect_shrink(
+    meta: &File,
+    data: &File,
+    journal: &ShrinkJournal,
+) -> io::Result<Vec<u8>> {
+    let mut header = [0; HEADER];
+
+    meta.read_exact_at(&mut header, 0)?;
+
+    if &header[..8] != b"BSSD0001"
+        || header[8..] != journal.archive
+    {
+        return Err(error("SSD shrink archive mismatch"));
+    }
+
+    let meta_len = meta.metadata()?.len();
+    let data_len = data.metadata()?.len();
+
+    if meta_len != journal.old_meta()
+        && meta_len != journal.new_meta()
+    {
+        return Err(error("SSD shrink map extent mismatch"));
+    }
+
+    if data_len != journal.old_end
+        && data_len != journal.new_end
+    {
+        return Err(error("SSD shrink data extent mismatch"));
+    }
+
+    if meta_len == journal.old_meta() {
+        if data_len != journal.old_end
+            || disk_record(meta, journal.base - 1)? != journal.tail
+        {
+            return Err(error("SSD shrink original tail mismatch"));
+        }
+    } else if disk_record(meta, journal.slot)? != journal.tail {
+        return Err(error("SSD shrink relocated record mismatch"));
+    }
+
+    // Before truncation the original tail remains intact.
+    // After truncation the relocated copy must already be durable.
+    let slot = if data_len == journal.old_end {
+        journal.base - 1
+    } else {
+        journal.slot
+    };
+
+    let mut payload = vec![0; journal.tail.length as usize];
+
+    data.read_exact_at(
+        &mut payload, u64::from(slot) * BLOCK,
+    )?;
+
+    if crc32(&payload) != journal.tail.crc {
+        return Err(error("SSD retained block checksum mismatch"));
+    }
+
+    Ok(payload)
+}
+
+/// Complete a previously authorized single-block transaction.
+/// Once publication begins, finish this operation even if the caller's
+/// permission is subsequently cancelled. Never start another operation.
+fn finish_shrink(
+    app0: &Path,
+    meta: &File,
+    data: &File,
+    journal: &ShrinkJournal,
+    payload: &[u8],
+) -> io::Result<()> {
+    if payload.len() != journal.tail.length as usize
+        || crc32(payload) != journal.tail.crc
+    {
+        return Err(error("Invalid SSD relocation payload"));
+    }
+
+    if data.metadata()?.len() == journal.old_end {
+        let offset = u64::from(journal.slot) * BLOCK;
+
+        data.write_all_at(payload, offset)?;
+        data.sync_all()?;
+
+        let mut verified = vec![0; payload.len()];
+
+        data.read_exact_at(&mut verified, offset)?;
+
+        if verified != payload
+            || crc32(&verified) != journal.tail.crc
+        {
+            return Err(error("SSD relocation readback mismatch"));
+        }
+
+        meta.write_all_at(
+            &journal.tail.encode(),
+            HEADER as u64
+                + u64::from(journal.slot) * RECORD as u64,
+        )?;
+
+        meta.sync_all()?;
+
+        // Remove the obsolete last entry before shortening data.
+        resize_synced(meta, journal.new_meta())?;
+        resize_synced(data, journal.new_end)?;
+    } else if data.metadata()?.len() != journal.new_end
+        || meta.metadata()?.len() != journal.new_meta()
+    {
+        return Err(error("Incomplete SSD shrink geometry"));
+    }
+
+    // If truncation already happened, do not rewrite the only
+    // remaining copy of the retained block.
+    fs::remove_file(app0.join(SHRINK_FILE))?;
+
+    File::open(app0)?.sync_all()
+}
+
+/// Recovery is performed under the same exclusive cache lock,
+/// before normal BSSD0001 prefix validation may truncate files.
+fn recover_shrink(
+    app0: &Path,
+    meta: &File,
+    data: &File,
+    source: &VerifiedReplica,
+    journal: &ShrinkJournal,
+    allowed: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    check(allowed)?;
+
+    if journal.archive != source.archive
+        || source.length(
+            journal.victim.volume, journal.victim.block,
+        ) != Some(journal.victim.length)
+        || source.length(
+            journal.tail.volume, journal.tail.block,
+        ) != Some(journal.tail.length)
+    {
+        return Err(error("SSD shrink source identity mismatch"));
+    }
+
+    let payload = inspect_shrink(meta, data, journal)?;
+
+    let mut keys = BTreeSet::new();
+    let mut end = 0u64;
+
+    // Verify every surviving record. The victim slot can contain
+    // an interrupted metadata write; its replacement is journaled.
+    for slot in 0..journal.base - 1 {
+        check(allowed)?;
+
+        let record = if slot == journal.slot {
+            journal.tail
+        } else {
+            disk_record(meta, slot)?
+        };
+
+        if source.length(record.volume, record.block)
+            != Some(record.length)
+            || !keys.insert((record.volume, record.block))
+        {
+            return Err(error("Invalid surviving SSD record"));
+        }
+
+        end = u64::from(slot) * BLOCK
+            + u64::from(record.length);
+    }
+
+    if end != journal.new_end {
+        return Err(error("SSD shrink surviving extent mismatch"));
+    }
+
+    check(allowed)?;
+
+    finish_shrink(app0, meta, data, journal, &payload)
+}
+
 pub(crate) struct Cache {
+    app0: PathBuf,
     meta: File,
     data: File,
     archive: [u8; 16],
@@ -384,6 +750,14 @@ impl Cache {
 
         check(allowed)?;
 
+        let pending = read_shrink(app0)?;
+
+        if pending.is_some() {
+            // Never manufacture missing files during recovery.
+            fs::symlink_metadata(app0.join("banana-ssd.map"))?;
+            fs::symlink_metadata(app0.join("banana-ssd.dat"))?;
+        }
+
         let meta = open_regular(&app0.join("banana-ssd.map"), true)?;
         let data = open_regular(&app0.join("banana-ssd.dat"), true)?;
 
@@ -393,6 +767,12 @@ impl Cache {
             || data.metadata()?.dev() != dev
         {
             return Err(error("SSD files are on different filesystems"));
+        }
+
+        if let Some(journal) = pending {
+            recover_shrink(
+                app0, &meta, &data, source, &journal, allowed,
+            )?;
         }
 
         let meta_bytes = meta.metadata()?.len();
@@ -477,6 +857,7 @@ impl Cache {
         }
 
         Ok(Self {
+            app0: app0.to_path_buf(),
             meta,
             data,
             archive: source.archive,
@@ -502,7 +883,8 @@ impl Cache {
         total: u32,
         out: &mut [u8],
     ) -> Option<usize> {
-        if total > self.used_blocks()
+        if self.poisoned
+            || total > self.used_blocks()
             || start > total
             || out.len() % RECORD != 0
             || out.len() > 240 * RECORD
@@ -523,6 +905,125 @@ impl Cache {
         }
 
         Some(rows * RECORD)
+    }
+
+    fn make_shrink_journal(
+        &self,
+        slot: u32,
+    ) -> io::Result<ShrinkJournal> {
+        let base = self.used_blocks();
+
+        if base < 2 || slot >= base - 1 {
+            return Err(error("Invalid SSD relocation slot"));
+        }
+
+        let victim = self.records[slot as usize];
+        let tail = self.records[(base - 1) as usize];
+
+        let new_last = if slot == base - 2 {
+            tail
+        } else {
+            self.records[(base - 2) as usize]
+        };
+
+        let result = ShrinkJournal {
+            archive: self.archive,
+            base,
+            slot,
+            old_end: u64::from(base - 1) * BLOCK
+                + u64::from(tail.length),
+            new_end: u64::from(base - 2) * BLOCK
+                + u64::from(new_last.length),
+            victim,
+            tail,
+        };
+
+        ShrinkJournal::decode(&result.encode())
+            .ok_or_else(|| error("Invalid SSD shrink geometry"))
+    }
+
+    /// Physical primitive only. The caller must possess a fresh,
+    /// title-specific server eviction reservation.
+    ///
+    /// Not connected to automatic execution in this batch.
+    #[allow(dead_code)]
+    pub(crate) fn evict_one(
+        &mut self,
+        expected_base: u32,
+        slot: u32,
+        expected: Record,
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        check(allowed)?;
+
+        if self.poisoned
+            || self.free_bytes().is_none()
+            || expected_base != self.used_blocks()
+            || self.records.get(slot as usize).copied()
+                != Some(expected)
+            || read_shrink(&self.app0)?.is_some()
+        {
+            return Err(error("SSD eviction base mismatch"));
+        }
+
+        if disk_record(&self.meta, slot)? != expected {
+            return Err(error("SSD physical victim record mismatch"));
+        }
+
+        let base = self.used_blocks();
+
+        if slot == base - 1 {
+            // Tail-only removal needs no relocation journal and
+            // therefore works without allocating a second block.
+            let new_end = if base == 1 {
+                0
+            } else {
+                u64::from(base - 2) * BLOCK
+                    + u64::from(
+                        self.records[(base - 2) as usize].length
+                    )
+            };
+
+            check(allowed)?;
+            self.poisoned = true;
+
+            resize_synced(
+                &self.meta,
+                HEADER as u64
+                    + u64::from(base - 1) * RECORD as u64,
+            )?;
+
+            resize_synced(&self.data, new_end)?;
+        } else {
+            let journal = self.make_shrink_journal(slot)?;
+
+            let payload = inspect_shrink(
+                &self.meta, &self.data, &journal,
+            )?;
+
+            check(allowed)?;
+
+            self.poisoned = true;
+
+            publish_shrink(
+                &self.app0, &journal, allowed,
+            )?;
+
+            finish_shrink(
+                &self.app0,
+                &self.meta,
+                &self.data,
+                &journal,
+                &payload,
+            )?;
+        }
+
+        // Match the physical slot replacement exactly.
+        self.records.swap_remove(slot as usize);
+        self.keys.remove(&(expected.volume, expected.block));
+        self.poisoned = false;
+
+        Ok(())
     }
 
     pub(crate) fn append(
@@ -715,6 +1216,250 @@ mod tests {
             &f.replica, 0, block, slot, 64,
             Some(MIN_FREE), &|| true,
         ).unwrap()
+    }
+
+    #[test]
+    fn manager_shrink_relocates_verified_tail() {
+        let f = fixture();
+
+        let mut cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        let first = append(&mut cache, &f, 0);
+        let last = append(&mut cache, &f, 1);
+
+        cache.evict_one(2, 0, first, &|| true).unwrap();
+
+        assert_eq!(cache.used_blocks(), 1);
+        assert_eq!(cache.records, vec![last]);
+        assert_eq!(cache.data.metadata().unwrap().len(), 17);
+        assert_eq!(
+            cache.meta.metadata().unwrap().len(),
+            (HEADER + RECORD) as u64,
+        );
+
+        assert!(!f.cache.join(SHRINK_FILE).exists());
+
+        drop(cache);
+
+        let cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        assert_eq!(cache.records, vec![last]);
+
+        let mut bytes = [0; 17];
+
+        cache.data.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(crc32(&bytes), last.crc);
+        assert_eq!(bytes, [0x5a; 17]);
+    }
+
+    #[test]
+    fn manager_shrink_tail_and_empty_map_are_safe() {
+        let f = fixture();
+
+        let mut cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        let first = append(&mut cache, &f, 0);
+        let last = append(&mut cache, &f, 1);
+
+        assert!(
+            cache.evict_one(3, 1, last, &|| true).is_err()
+        );
+
+        assert!(
+            cache.evict_one(2, 1, first, &|| true).is_err()
+        );
+
+        assert!(
+            cache.evict_one(2, 1, last, &|| false).is_err()
+        );
+
+        assert_eq!(cache.used_blocks(), 2);
+
+        cache.evict_one(2, 1, last, &|| true).unwrap();
+
+        assert_eq!(
+            cache.data.metadata().unwrap().len(), BLOCK
+        );
+
+        cache.evict_one(1, 0, first, &|| true).unwrap();
+
+        assert_eq!(cache.used_blocks(), 0);
+        assert_eq!(cache.data.metadata().unwrap().len(), 0);
+        assert_eq!(
+            cache.meta.metadata().unwrap().len(),
+            HEADER as u64,
+        );
+
+        drop(cache);
+
+        let cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        assert_eq!(cache.used_blocks(), 0);
+    }
+
+    #[test]
+    fn manager_shrink_recovers_each_publication_boundary() {
+        for phase in 0..5 {
+            let f = fixture();
+
+            let mut cache = Cache::open(
+                &f.cache, &f.replica, &|| true,
+            ).unwrap();
+
+            append(&mut cache, &f, 0);
+            let tail = append(&mut cache, &f, 1);
+
+            let journal = cache.make_shrink_journal(0).unwrap();
+
+            let payload = inspect_shrink(
+                &cache.meta, &cache.data, &journal,
+            ).unwrap();
+
+            publish_shrink(
+                &f.cache, &journal, &|| true,
+            ).unwrap();
+
+            if phase == 1 {
+                // Interrupted destination write.
+                cache.data.write_all_at(&payload[..4], 0).unwrap();
+                cache.data.sync_all().unwrap();
+            }
+
+            if phase >= 2 {
+                cache.data.write_all_at(&payload, 0).unwrap();
+                cache.data.sync_all().unwrap();
+
+                // Interrupted metadata record.
+                cache.meta.write_all_at(
+                    &[0xaa; 5], HEADER as u64,
+                ).unwrap();
+
+                cache.meta.sync_all().unwrap();
+            }
+
+            if phase >= 3 {
+                cache.meta.write_all_at(
+                    &tail.encode(), HEADER as u64,
+                ).unwrap();
+
+                cache.meta.sync_all().unwrap();
+
+                resize_synced(
+                    &cache.meta, journal.new_meta(),
+                ).unwrap();
+            }
+
+            if phase >= 4 {
+                resize_synced(
+                    &cache.data, journal.new_end,
+                ).unwrap();
+            }
+
+            drop(cache);
+
+            let recovered = Cache::open(
+                &f.cache, &f.replica, &|| true,
+            ).unwrap();
+
+            assert_eq!(recovered.records, vec![tail]);
+            assert_eq!(
+                recovered.data.metadata().unwrap().len(), 17
+            );
+
+            assert!(!f.cache.join(SHRINK_FILE).exists());
+
+            let mut data = [0; 17];
+
+            recovered.data.read_exact_at(&mut data, 0).unwrap();
+
+            assert_eq!(crc32(&data), tail.crc);
+        }
+    }
+
+    #[test]
+    fn manager_shrink_refuses_corrupt_retained_payload() {
+        let f = fixture();
+
+        let mut cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        let first = append(&mut cache, &f, 0);
+        append(&mut cache, &f, 1);
+
+        cache.data.write_all_at(b"bad", BLOCK).unwrap();
+        cache.data.sync_all().unwrap();
+
+        let before = fs::read(
+            f.cache.join("banana-ssd.map")
+        ).unwrap();
+
+        assert!(
+            cache.evict_one(2, 0, first, &|| true).is_err()
+        );
+
+        assert_eq!(cache.used_blocks(), 2);
+        assert!(!f.cache.join(SHRINK_FILE).exists());
+
+        assert_eq!(
+            fs::read(f.cache.join("banana-ssd.map")).unwrap(),
+            before,
+        );
+    }
+
+    #[test]
+    fn manager_shrink_invalid_journal_preserves_cache_files() {
+        let f = fixture();
+
+        let mut cache = Cache::open(
+            &f.cache, &f.replica, &|| true,
+        ).unwrap();
+
+        append(&mut cache, &f, 0);
+        append(&mut cache, &f, 1);
+
+        let journal = cache.make_shrink_journal(0).unwrap();
+
+        let mut bytes = journal.encode();
+        bytes[30] ^= 1;
+
+        fs::write(f.cache.join(SHRINK_FILE), bytes).unwrap();
+
+        let meta = fs::read(
+            f.cache.join("banana-ssd.map")
+        ).unwrap();
+
+        let data = fs::read(
+            f.cache.join("banana-ssd.dat")
+        ).unwrap();
+
+        drop(cache);
+
+        assert!(
+            Cache::open(
+                &f.cache, &f.replica, &|| true,
+            ).is_err()
+        );
+
+        assert_eq!(
+            fs::read(f.cache.join("banana-ssd.map")).unwrap(),
+            meta,
+        );
+
+        assert_eq!(
+            fs::read(f.cache.join("banana-ssd.dat")).unwrap(),
+            data,
+        );
+
+        assert!(f.cache.join(SHRINK_FILE).exists());
     }
 
     #[test]

@@ -89,6 +89,8 @@ for i in range(5):
         if p.parent.name.startswith('banana-ampr-network'):
             if b'/app0/banana-ssd.lock\\x00' not in blob:
                 raise SystemExit('Missing shared SSD ownership marker: '+str(p))
+            if b'/app0/banana-ssd.shrink\x00' not in blob:
+                raise SystemExit('Missing SSD shrink recovery marker: '+str(p))
         print('EMBEDDED',p)
 PY
 cp "$elf" "$out/"
