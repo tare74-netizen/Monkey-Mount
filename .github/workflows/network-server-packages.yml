@@ -70,10 +70,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/smoke.py network-server/5.0.0-dev/rust/target/release/monkey-network-server.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path packaging/windows/launch.ps1),[ref]$tokens,[ref]$errors) | Out-Null
-          if ($errors.Count) { throw ($errors | Out-String) }
+          foreach ($script in Get-ChildItem packaging/windows/*.ps1) {
+              $tokens = $null
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors) | Out-Null
+              if ($errors.Count) { throw ($errors | Out-String) }
+          }
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -86,7 +88,7 @@ jobs:
           $payload = (New-Item -ItemType Directory -Force payload).FullName
           $out = (New-Item -ItemType Directory -Force dist).FullName
           Copy-Item network-server/5.0.0-dev/rust/target/release/monkey-network-server.exe (Join-Path $payload 'MonkeyNetworkServer.exe')
-          Copy-Item packaging/windows/launch.ps1,packaging/default-config.json,packaging/README.md,network-server/5.0.0-dev/COPYING $payload
+          Copy-Item packaging/windows/launch.ps1,packaging/windows/tray.ps1,packaging/windows/migrate-legacy.ps1,packaging/branding/monkey-network-server.ico,packaging/default-config.json,packaging/README.md,network-server/5.0.0-dev/COPYING $payload
           & $iscc "/DPayload=$payload" "/DOutput=$out" packaging/windows/setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installer = Join-Path $out 'MonkeyNetworkServer-Windows-x64-Setup.exe'
@@ -118,6 +120,56 @@ jobs:
           } finally {
               & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Stop
               if ($LASTEXITCODE -ne 0) { throw 'Stop failed' }
+          }
+          $tray = Join-Path $app 'tray.ps1'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tray -SmokeTest
+          if ($LASTEXITCODE -ne 0) { throw 'Tray icon initialization failed' }
+          $trayProcess = Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $tray + '"') -PassThru
+          try {
+              $ready = $false
+              for ($i=0; $i -lt 45; $i++) {
+                  if ($trayProcess.HasExited) { throw 'Tray exited before the server became ready' }
+                  try {
+                      $reply = Invoke-WebRequest -UseBasicParsing -NoProxy -TimeoutSec 2 http://127.0.0.1:18774/api/state
+                      if ($reply.StatusCode -eq 200) { $ready=$true; break }
+                  } catch {}
+                  Start-Sleep -Seconds 1
+              }
+              if (!$ready) { throw 'Tray did not start the server' }
+          } finally {
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tray -Shutdown
+              if ($LASTEXITCODE -ne 0 -or !$trayProcess.WaitForExit(20000)) { throw 'Tray did not close' }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Stop
+              if ($LASTEXITCODE -ne 0) { throw 'Tray server cleanup failed' }
+          }
+          # Use a harmless copied fixture and a unique verified legacy task.
+          $oldDir = Join-Path $env:RUNNER_TEMP 'monkey-legacy-fixture'
+          New-Item -ItemType Directory -Force $oldDir | Out-Null
+          $oldExe = Join-Path $oldDir 'MonkeyNetworkServer.exe'
+          Copy-Item (Join-Path $app 'MonkeyNetworkServer.exe') $oldExe
+          $legacyName = 'Monkey Network Server 5'
+          if (Get-ScheduledTask -TaskName $legacyName -TaskPath '\' -ErrorAction SilentlyContinue) { throw 'Legacy fixture task already exists' }
+          $oldAction = New-ScheduledTaskAction -Execute $oldExe -Argument '--autostart' -WorkingDirectory $oldDir
+          Register-ScheduledTask -TaskName $legacyName -TaskPath '\' -Action $oldAction -User $env:USERNAME -RunLevel Limited | Out-Null
+          $migration = Join-Path $app 'migrate-legacy.ps1'
+          try {
+              # Force the replacement to fail; the prior task and file must survive.
+              $occupied = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,18774)
+              $occupied.Start()
+              try {
+                  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $migration -Accept
+                  if ($LASTEXITCODE -eq 0) { throw 'Migration succeeded despite occupied port' }
+              } finally { $occupied.Stop() }
+              $task = Get-ScheduledTask -TaskName $legacyName -TaskPath '\'
+              if (!$task.Settings.Enabled -or !(Test-Path $oldExe)) { throw 'Failed migration did not restore the old task' }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $migration -Accept
+              if ($LASTEXITCODE -ne 0) { throw 'Legacy migration failed' }
+              if ((Get-ScheduledTask -TaskName $legacyName -TaskPath '\' -ErrorAction SilentlyContinue) -or (Test-Path $oldExe)) { throw 'Legacy task or executable remains active' }
+              $retired = @(Get-ChildItem $oldDir -Recurse -Filter retired-original.exe)
+              if ($retired.Count -ne 1 -or (Get-FileHash $retired[0].FullName).Hash -ne (Get-FileHash (Join-Path $app 'MonkeyNetworkServer.exe')).Hash) { throw 'Missing verified retired executable' }
+          } finally {
+              Unregister-ScheduledTask -TaskName $legacyName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Stop
           }
           $data = Join-Path $env:LOCALAPPDATA 'MonkeyNetworkServer'
           $learning = (New-Item -ItemType Directory -Force (Join-Path $data 'learning')).FullName

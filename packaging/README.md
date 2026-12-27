@@ -26,7 +26,7 @@ restart when prompted by the dashboard. Do not copy the default config over an
 existing installation. Management stays loopback-only. DATA and CONTROL are
 not encrypted/authenticated internet services; never expose them publicly.
 
-Windows Setup supports optional private-network firewall permission (TCP 18773
+Windows Setup includes the Monkey mascot icon on its shortcuts, installer and notification-area tray. Start at sign-in is checked by default and can be disabled in Setup or the tray menu. Closing the browser leaves the tray and server running; Exit and stop server closes both. Windows Setup supports optional private-network firewall permission (TCP 18773
 and 18775, local subnet) with explicit administrator approval. Management is
 not opened in the firewall. The Start menu also has restart, stop and firewall
 actions. Windows Stop/Restart terminates the owned server process; close active
@@ -63,8 +63,7 @@ to the intended client addresses in the host firewall.
   and learning directory into the corresponding new state directory **while
   both servers are stopped** and ensure the new account can read/write them.
   Legacy native settings are not automatically assumed compatible; recreate
-  the settings in the dashboard. Never delete the original state during
-  migration. Remove the optional Windows private-LAN rule from the Start menu
+  the settings in the dashboard. The interactive Windows installer detects the known legacy native scheduled tasks (one matching MonkeyNetworkServer.exe action with --autostart), offers to back up the executable and task XML, stops only that installation, verifies new DATA and Management, and retires the old executable and its task. If startup fails, it restores the original task state when safe. The old directory and all library and learning data are retained. Unrecognized installations are not automatically removed. Never delete the original state during migration. Remove the optional Windows private-LAN rule from the Start menu
   before uninstalling if it was added.
 - Linux Server package does not start over an existing listener. After stopping
   the previous server and migrating, run

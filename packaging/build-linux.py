@@ -56,6 +56,7 @@ def build(binary, out, arch, desktop):
         put(REPO / "network-server/5.0.0-dev/COPYING", root / f"usr/share/doc/{package}/COPYING")
         put(HERE / "README.md", root / f"usr/share/doc/{package}/README.md")
         if desktop:
+            put(HERE / "branding/monkey-network-server.png", root / "usr/share/icons/hicolor/256x256/apps/monkey-network-server.png")
             put(HERE / "linux/desktop-launch", root / "usr/bin/monkey-network-desktop", 0o755)
             put(HERE / "linux/monkey-network-server.desktop", root / "usr/share/applications/monkey-network-server.desktop")
             put(HERE / "linux/monkey-network-server-desktop.service", root / "usr/lib/systemd/user/monkey-network-server-desktop.service")
