@@ -308,6 +308,26 @@ fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<Repl
     }
     Ok(b)
 }
+// The normal reader needs only the already verified archive and USB root.
+// Keep the full BREP plan for the offline cache writer's independent
+// mutation checks; never stage those file identities into a new runtime mount.
+pub(crate) fn usb_runtime_locator(plan:&[u8])->io::Result<Vec<u8>> {
+    let base=32+2+REPLICA_ROOT_BYTES;
+    if plan.len()<base || &plan[..8]!=b"BREP0001" || plan[12..16]!=[1,0,0,0] {
+        return Err(err("invalid verified USB source plan"))
+    }
+    let volumes=u32::from_le_bytes(plan[8..12].try_into().unwrap())as usize;
+    if volumes==0 || volumes>4096 || plan.len()!=base+56*volumes {
+        return Err(err("invalid verified USB source geometry"))
+    }
+    let n=u16::from_le_bytes(plan[32..34].try_into().unwrap())as usize;
+    if n==0 || n>960 || plan[34..34+n].contains(&0) || plan[34+n..base].iter().any(|&b|b!=0) {
+        return Err(err("invalid verified USB source root"))
+    }
+    let mut locator=plan[..base].to_vec();
+    locator[..8].copy_from_slice(b"BUSB0001");
+    Ok(locator)
+}
 pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:impl Fn()->bool)->io::Result<Vec<u8>> {
     let archive=&cfg["archive"];
     if archive["verified"]!=true || archive["format"]!="zstd" {return Err(err("Dual requires verified ZSTD"))}
@@ -386,6 +406,16 @@ pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:imp
 #[cfg(test)]
 mod usb_preflight_tests {
     use super::*;
+    #[test]
+    fn runtime_locator_does_not_depend_on_file_stamp_values() {
+        let a=encode_replica_plan([42;16],2,&[("/mnt/usb0/test".to_owned(),vec![[1;7];2])]).unwrap();
+        let b=encode_replica_plan([42;16],2,&[("/mnt/usb0/test".to_owned(),vec![[999;7];2])]).unwrap();
+        let locator=usb_runtime_locator(&a).unwrap();
+        assert_eq!(locator,usb_runtime_locator(&b).unwrap());
+        assert_eq!(&locator[..8],b"BUSB0001");
+        assert_eq!(locator.len(),32+2+REPLICA_ROOT_BYTES);
+        assert!(usb_runtime_locator(&a[..a.len()-1]).is_err());
+    }
     #[test]
     fn usb_index_mismatch_reports_size_or_contents() {
         let dir=std::env::temp_dir().join(format!("monkey-usb-diag-{}-{}",std::process::id(),now()));

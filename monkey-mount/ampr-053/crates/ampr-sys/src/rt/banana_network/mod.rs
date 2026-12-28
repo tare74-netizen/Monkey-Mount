@@ -150,16 +150,19 @@ fn usb_read_exact_at(fd:c_int, mut out:&mut[u8], mut offset:u64,
     Ok(())
 }
 
+// This is a physical USB source locator, not a second archive map.
+// The shared ZSTD index supplies all volume sizes, offsets and chunk lengths.
+// BUSB0001 has no per-file metadata. BREP0001 is read for existing mounts
+// only; its legacy rows are deliberately never read or compared.
 const REPLICA_ROOT_BYTES:usize=1024;
-const REPLICA_STAMP_BYTES:usize=56;
-const REPLICA_MAX_ROOTS:usize=1;
-struct ReplicaPlan { fd:c_int, roots:usize, volumes:u32, stride:u64 }
+const USB_LOCATOR_BYTES:u64=32+2+REPLICA_ROOT_BYTES as u64;
+struct ReplicaPlan { root:[u8;REPLICA_ROOT_BYTES], root_len:usize, volumes:u32 }
 static PLAN_INIT:Once=Once::new();
 static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
 static LOCAL_FAILED:AtomicU32=AtomicU32::new(0);
-struct LocalState {fd:c_int,root:usize,volume:u16,stamp:[u64;7]}
+struct LocalState {fd:c_int,volume:u16}
 impl LocalState {
-    const fn new()->Self{Self{fd:-1,root:usize::MAX,volume:u16::MAX,stamp:[0;7]}}
+    const fn new()->Self{Self{fd:-1,volume:u16::MAX}}
     fn close(&mut self){
         if self.fd>=0 {
             unsafe{sys::real_physical_close(self.fd);}
@@ -175,74 +178,115 @@ impl LocalSlot {
 // Existing pack workers are the only callers. These are reusable read-only
 // descriptors, not extra worker threads or data buffers.
 static LOCAL_SLOTS:[LocalSlot;8]=[const{LocalSlot::new()};8];
-fn file_stamp(fd:c_int,stage:u8,volume:Option<u16>,offset:Option<u64>)->Result<[u64;7]>{
+fn regular_file_size(fd:c_int,stage:u8,volume:Option<u16>,offset:Option<u64>)->Result<u64>{
     let mut st=super::index::Stat::default();
     if unsafe{sys::real_physical_fstat(fd,(&mut st as *mut super::index::Stat).cast())}!=0 {
         usb_diag(stage,volume,offset,Some(sys::errno()));return Err(Error::Io)
     }
     if !st.is_reg()||st.st_size<0 {usb_diag(stage,volume,offset,None);return Err(Error::Io)}
-    Ok([st.st_size as u64,st.st_dev as u64,st.st_ino as u64,
-        st.st_mtim.tv_sec as u64,st.st_mtim.tv_nsec as u64,
-        st.st_ctim.tv_sec as u64,st.st_ctim.tv_nsec as u64])
+    Ok(st.st_size as u64)
+}
+fn decode_usb_locator(h:&[u8;32],rec:&[u8;2+REPLICA_ROOT_BYTES],size:u64,
+    archive:&[u8;16],expected_volumes:u32)->core::result::Result<ReplicaPlan,u8>{
+    let legacy=&h[..8]==b"BREP0001";
+    if (!legacy && &h[..8]!=b"BUSB0001")||h[14..16]!=[0;2]||h[16..32]!=archive[..] {
+        return Err(telemetry::USB_PLAN_IDENTITY)
+    }
+    let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
+    if volumes==0||volumes>4096||volumes!=expected_volumes||h[12..14]!=[1,0] {
+        return Err(telemetry::USB_PLAN_GEOMETRY)
+    }
+    let expected_size=USB_LOCATOR_BYTES+if legacy {u64::from(volumes)*56}else{0};
+    if size!=expected_size {return Err(telemetry::USB_PLAN_SIZE)}
+    let n=u16::from_le_bytes([rec[0],rec[1]])as usize;
+    if n==0||n>960{return Err(telemetry::USB_ROOT)}
+    let r=&rec[2..2+n];
+    if r.len()<9 || !r.starts_with(b"/mnt/usb") || !(b'0'..=b'7').contains(&r[8]) || (r.len()>9 && r[9]!=b'/')||r.contains(&0)||core::str::from_utf8(r).is_err()
+        ||r[1..].split(|&c|c==b'/').any(|p|p.is_empty()||p==b"."||p==b"..")||rec[2+n..].iter().any(|&v|v!=0) {
+        return Err(telemetry::USB_ROOT)
+    }
+    let mut root=[0u8;REPLICA_ROOT_BYTES];
+    root[..n].copy_from_slice(r);
+    Ok(ReplicaPlan{root,root_len:n,volumes})
 }
 fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
     PLAN_INIT.call_once(||{
         let fd=unsafe{sys::real_posix_open(c"/app0/banana-replicas.bin".as_ptr(),0,0)};
         if fd<0{usb_diag(telemetry::USB_PLAN_OPEN,None,None,Some(sys::errno()));return}
         let parsed=(||->Result<ReplicaPlan>{
+            let size=regular_file_size(fd,telemetry::USB_PLAN_SIZE,None,None)?;
             let mut h=[0u8;32];usb_read_exact_at(fd,&mut h,0,telemetry::USB_PLAN_READ,None,None)?;
-            if &h[..8]!=b"BREP0001"||h[14..16]!=[0;2]||h[16..32]!=index.archive_id()[..]{usb_diag(telemetry::USB_PLAN_IDENTITY,None,None,None);return Err(Error::Invalid)}
-            let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
-            let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
-            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots==0||roots>REPLICA_MAX_ROOTS{usb_diag(telemetry::USB_PLAN_GEOMETRY,None,None,None);return Err(Error::Invalid)}
-            let stride=(2+REPLICA_ROOT_BYTES)as u64+u64::from(volumes)*REPLICA_STAMP_BYTES as u64;
-            if file_stamp(fd,telemetry::USB_PLAN_SIZE,None,None)?[0]!=32+stride*roots as u64{usb_diag(telemetry::USB_PLAN_SIZE,None,None,None);return Err(Error::Invalid)}
-            Ok(ReplicaPlan{fd,roots,volumes,stride})
+            let mut rec=[0u8;2+REPLICA_ROOT_BYTES];usb_read_exact_at(fd,&mut rec,32,telemetry::USB_ROOT,None,None)?;
+            decode_usb_locator(&h,&rec,size,index.archive_id(),index.volume_count())
+                .map_err(|stage|{usb_diag(stage,None,None,None);Error::Invalid})
         })();
-        match parsed{
-            Ok(p)=>unsafe{*PLAN.get()=Some(p)},
-            Err(_)=>{unsafe{sys::real_physical_close(fd);}}
-        }
+        // Keep only the validated source root in memory, not a plan fd.
+        unsafe{sys::real_physical_close(fd);}
+        if let Ok(p)=parsed{unsafe{*PLAN.get()=Some(p)}}
     });
     unsafe{(&*PLAN.get()).as_ref()}
 }
-fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>,index:&super::pack::zstd::ZstdIndex)->Result<()> {
+fn local_read(s:&mut LocalState,plan:&ReplicaPlan,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>,index:&super::pack::zstd::ZstdIndex)->Result<()> {
     let v=u32::from(volume);
     let (vol,at)=(Some(volume),Some(offset));
-    if root>=plan.roots||v>=plan.volumes{usb_diag(telemetry::USB_RANGE,vol,at,None);return Err(Error::OutOfRange)}
+    if v>=plan.volumes{usb_diag(telemetry::USB_RANGE,vol,at,None);return Err(Error::OutOfRange)}
     let expected=index.volume_size(v).map_err(|e|{usb_diag(telemetry::USB_RANGE,vol,at,None);e})?;
     if offset.checked_add(len).is_none_or(|end|end>expected){usb_diag(telemetry::USB_RANGE,vol,at,None);return Err(Error::OutOfRange)}
-    if s.fd<0||s.root!=root||s.volume!=volume{
+    if s.fd<0||s.volume!=volume{
         s.close();
-        let base=32+root as u64*plan.stride;
-        let mut rec=[0u8;2+REPLICA_ROOT_BYTES];usb_read_exact_at(plan.fd,&mut rec,base,telemetry::USB_ROOT,vol,at)?;
-        let n=u16::from_le_bytes([rec[0],rec[1]])as usize;
-        if n==0||n>960{usb_diag(telemetry::USB_ROOT,vol,at,None);return Err(Error::Invalid)}
-        let r=&rec[2..2+n];
-        if r.len()<9 || !r.starts_with(b"/mnt/usb") || !(b'0'..=b'7').contains(&r[8]) || (r.len()>9 && r[9]!=b'/')||r.contains(&0)||core::str::from_utf8(r).is_err()
-            ||r[1..].split(|&c|c==b'/').any(|p|p.is_empty()||p==b"."||p==b".."){usb_diag(telemetry::USB_ROOT,vol,at,None);return Err(Error::Invalid)}
-        let mut stamp_bytes=[0u8;REPLICA_STAMP_BYTES];
-        usb_read_exact_at(plan.fd,&mut stamp_bytes,base+(2+REPLICA_ROOT_BYTES)as u64+u64::from(v)*REPLICA_STAMP_BYTES as u64,telemetry::USB_STAMP_RECORD,vol,at)?;
-        let mut stamp=[0u64;7];
-        for(i,x)in stamp.iter_mut().enumerate(){*x=u64::from_le_bytes(stamp_bytes[i*8..i*8+8].try_into().unwrap());}
-        if stamp[0]!=expected{usb_diag(telemetry::USB_STAMP_RECORD,vol,at,None);return Err(Error::Invalid)}
+        let n=plan.root_len;
         let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(v,&mut name).map_err(|e|{usb_diag(telemetry::USB_RANGE,vol,at,None);e})?.as_bytes();
-        let mut path=[0u8;1024];path[..n].copy_from_slice(r);path[n]=b'/';path[n+1..n+1+name.len()].copy_from_slice(name);
+        let mut path=[0u8;1024];path[..n].copy_from_slice(&plan.root[..n]);path[n]=b'/';path[n+1..n+1+name.len()].copy_from_slice(name);
         if !super::fd_cache::ampr_index_fd_cache_release_open_fd_budget_headroom(1){usb_diag(telemetry::USB_FD_BUDGET,vol,at,None);return Err(Error::Io)}
         let fd=unsafe{sys::real_posix_open(path.as_ptr().cast(),0,0)};
         if fd<0{usb_diag(telemetry::USB_VOLUME_OPEN,vol,at,Some(sys::errno()));return Err(Error::Io)}
         super::fd_cache::ampr_index_fd_pack_note_open();
-        s.fd=fd;s.root=root;s.volume=volume;s.stamp=stamp;
-        // RC49: identity check only when opening a source.
-        let actual=file_stamp(s.fd,telemetry::USB_VOLUME_STAT,vol,at)?;
-        if actual!=s.stamp {
-            telemetry::usb_diagnostic(telemetry::USB_STAMP_MISMATCH,vol,at,None,Some((s.stamp,actual)));
-            return Err(Error::Invalid)
+        s.fd=fd;s.volume=volume;
+        // Match the native local ZSTD reader: size and volume header against
+        // the mounted index. No mount-time device/inode/timestamp identity
+        // comparison. The same validated range is used for LAN and USB.
+        if regular_file_size(fd,telemetry::USB_VOLUME_STAT,vol,at)?!=expected {
+            usb_diag(telemetry::USB_VOLUME_STAT,vol,at,None);return Err(Error::Invalid)
         }
         let mut header=[0u8;64];usb_read_exact_at(fd,&mut header,0,telemetry::USB_HEADER_READ,vol,at)?;
         ampr_format::zstd::volume_header(&header,index,v).map_err(|e|{usb_diag(telemetry::USB_HEADER_INVALID,vol,at,None);e})?;
     }
     read(s.fd)
+}
+
+#[cfg(test)]
+mod usb_locator_tests {
+    use super::*;
+    fn header(magic:&[u8;8])->[u8;32]{
+        let mut h=[0u8;32];
+        h[..8].copy_from_slice(magic);h[8..12].copy_from_slice(&2u32.to_le_bytes());
+        h[12]=1;h[16..].copy_from_slice(&[42;16]);h
+    }
+    fn root(path:&[u8])->[u8;2+REPLICA_ROOT_BYTES]{
+        let mut rec=[0u8;2+REPLICA_ROOT_BYTES];
+        rec[..2].copy_from_slice(&(path.len()as u16).to_le_bytes());
+        rec[2..2+path.len()].copy_from_slice(path);rec
+    }
+    #[test]
+    fn usb_locator_no_per_file_identity_and_legacy_rows_not_read(){
+        let rec=root(b"/mnt/usb0/test");
+        let p=decode_usb_locator(&header(b"BUSB0001"),&rec,USB_LOCATOR_BYTES,&[42;16],2).ok().unwrap();
+        assert_eq!(&p.root[..p.root_len],b"/mnt/usb0/test");
+        assert_eq!(p.volumes,2);
+        // No stamp bytes are passed to the parser, including for legacy input.
+        let old=decode_usb_locator(&header(b"BREP0001"),&rec,USB_LOCATOR_BYTES+112,&[42;16],2).ok().unwrap();
+        assert_eq!(&old.root[..old.root_len],&p.root[..p.root_len]);
+    }
+    #[test]
+    fn usb_locator_rejects_wrong_archive_geometry_and_root(){
+        let h=header(b"BUSB0001");let rec=root(b"/mnt/usb0/test");
+        assert_eq!(decode_usb_locator(&h,&rec,USB_LOCATOR_BYTES,&[0;16],2).err(),Some(telemetry::USB_PLAN_IDENTITY));
+        assert_eq!(decode_usb_locator(&h,&rec,USB_LOCATOR_BYTES,&[42;16],3).err(),Some(telemetry::USB_PLAN_GEOMETRY));
+        assert_eq!(decode_usb_locator(&h,&rec,USB_LOCATOR_BYTES+1,&[42;16],2).err(),Some(telemetry::USB_PLAN_SIZE));
+        for path in [b"/mnt/usb0/../test".as_slice(),b"/mnt/usb8/test",b"/mnt/usb0x/test",b"/data/test"] {
+            assert_eq!(decode_usb_locator(&h,&root(path),USB_LOCATOR_BYTES,&[42;16],2).err(),Some(telemetry::USB_ROOT));
+        }
+    }
 }
 
 // Reuse existing pack workers and one descriptor per active USB read.
@@ -260,7 +304,7 @@ fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>
                 if pass==0 && slot.key.load(Ordering::Relaxed)!=key {continue}
                 if let Some(_guard)=slot.lock.try_lock() {
                     let state=unsafe{&mut *slot.state.get()};
-                    let result=local_read(state,plan,0,volume,offset,len,read,index);
+                    let result=local_read(state,plan,volume,offset,len,read,index);
                     if result.is_err() {
                         state.close();
                         slot.key.store(0,Ordering::Relaxed);

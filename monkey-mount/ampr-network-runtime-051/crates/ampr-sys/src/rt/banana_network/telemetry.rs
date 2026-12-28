@@ -343,7 +343,7 @@ pub(crate) fn usb_stage_name(stage: u8) -> &'static str {
         USB_STAMP_RECORD => "staged file stamp",
         USB_FD_BUDGET => "descriptor budget",
         USB_VOLUME_OPEN => "volume open",
-        USB_VOLUME_STAT => "volume fstat",
+        USB_VOLUME_STAT => "volume fstat/size",
         USB_STAMP_MISMATCH => "volume stamp mismatch",
         USB_HEADER_READ => "volume header read",
         USB_HEADER_INVALID => "volume header invalid",

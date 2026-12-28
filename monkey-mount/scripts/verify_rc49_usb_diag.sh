@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# USB-diagnostic source candidate verification; no PS5 ELF/SPRX linking.
+# USB source locator and diagnostic candidate verification; no PS5 ELF/SPRX linking.
 set -Eeuo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -20,6 +20,30 @@ git diff --name-only "$BASE" "$REV" > "$B/modified-files.txt"
 if grep -E '/pack/|/ssd_map.rs$|/ssd.rs$|/reader.rs$|/protocol.rs$' "$B/modified-files.txt"; then
     echo "Unexpected read path change"; exit 1
 fi
+
+echo "=== USB SOURCE LOCATOR SOURCE INTEGRITY ==="
+python3 - "$ROOT" <<'PY_SRC'
+from pathlib import Path
+import sys
+r=Path(sys.argv[1])/"monkey-mount"
+runtime_names=["ampr-053","ampr-network-runtime-050","ampr-network-runtime-051","ampr-network-runtime","ampr-network-runtime-054"]
+parts=[]
+for runtime in runtime_names:
+    s=(r/runtime/"crates/ampr-sys/src/rt/banana_network/mod.rs").read_text()
+    a=s.index("// This is a physical USB source locator")
+    b=s.index("fn usb_read_one",a)
+    part=s[a:b]
+    for token in ["st_ino","st_dev","st_mtim","st_ctim","file_stamp(","stamp_bytes","USB_STAMP_MISMATCH"]:
+        assert token not in part,(runtime,token)
+    assert 'regular_file_size(fd,telemetry::USB_VOLUME_STAT,vol,at)?!=expected' in part
+    assert 'ampr_format::zstd::volume_header(&header,index,v)' in part
+    assert 'read(s.fd)' in part
+    parts.append(part)
+assert all(p==parts[0] for p in parts)
+m=(r/"vendor/kraken-runtime/src/network_launch.rs").read_text()
+assert 'atomic_bytes(&app0.join("banana-replicas.bin"),&network::usb_runtime_locator(&plan)?,0o644)?;' in m
+print("PASS: all five USB runtime read paths use shared index + source root, no stored file identity")
+PY_SRC
 
 echo "=== UI DIAGNOSTICS TESTS ==="
 node <<'JS'
@@ -67,8 +91,8 @@ from pathlib import Path
 import sys
 root, out=map(Path,sys.argv[1:])
 s=(root/'monkey-mount/vendor/kraken-runtime/src/network.rs').read_text()
-a=s.index('type ReplicaStamp=')
-b=s.index('fn encode_replica_plan(',a)
+a=s.index('const REPLICA_MAX_ROOTS:')
+b=s.index('pub(crate) fn split_plan(',a)
 t=s.index('#[cfg(test)]\nmod usb_preflight_tests {')
 header='''use std::{fs,io,io::Read,path::Path};
 fn err(s:impl Into<String>)->io::Error {io::Error::other(s.into())}
@@ -174,7 +198,7 @@ echo "=== MANAGER PS5 TYPECHECK PASS ==="
 git diff --exit-code
 git diff --cached --exit-code
 test "$(git rev-parse HEAD)" = "$REV"
-echo "=== KABOOM USB DIAGNOSTICS SOURCE / TEST / TYPECHECK PASS ==="
+echo "=== KABOOM USB SOURCE LOCATOR / DIAGNOSTICS TEST / TYPECHECK PASS ==="
 echo "=== SHAZAM ==="
 echo "No new PS5 ELF, SPRX or deployment. Live diagnosis still unverified."
 echo "Logs: $B"

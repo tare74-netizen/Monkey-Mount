@@ -166,7 +166,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         &[0u8; crate::ssd_control_wire::IO_SNAPSHOT_LEN * 2], 0o644)?;
     let flags=if split {
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
-        atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
+        atomic_bytes(&app0.join("banana-replicas.bin"),&network::usb_runtime_locator(&plan)?,0o644)?;
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
         atomic_bytes(&app0.join("banana-dual.conf"),crate::dual_free::saved_text().as_bytes(),0o644)?;
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;

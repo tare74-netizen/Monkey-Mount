@@ -95,7 +95,7 @@ impl UsbDiagnostic {
             1=>"index missing",2=>"replica plan open",3=>"replica plan read",
             4=>"replica plan identity",5=>"replica plan geometry",6=>"replica plan stat/size",
             7=>"volume/range",8=>"replica root",9=>"staged file stamp",10=>"descriptor budget",
-            11=>"volume open",12=>"volume fstat",13=>"volume stamp mismatch",
+            11=>"volume open",12=>"volume fstat/size",13=>"volume stamp mismatch",
             14=>"volume header read",15=>"volume header invalid",
             16=>"payload preadv",17=>"payload pread",18=>"USB previously disabled",
             _=>"invalid stage",
