@@ -83,6 +83,7 @@ pub mod persistent_learning;
 
 pub mod learning_timing;
 
+pub mod ssd_settings;
 pub mod ssd_planner;
 pub mod ssd_plan_service;
 

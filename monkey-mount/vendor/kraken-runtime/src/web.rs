@@ -417,6 +417,7 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
                 ("POST","/api/banana-network/runtime-log") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::runtime_log(tid)})()),
                 ("GET","/api/banana-network/dual-free") => Some(crate::dual_free::get()),
                 ("POST","/api/banana-network/dual-free") => Some(crate::dual_free::set(body)),
+                ("POST","/api/banana-network/ssd-settings") => Some(crate::dual_free::title_settings(body)),
                 ("POST","/api/banana-network/dual-meter") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::dual_meter(tid)})()),
                 _ => None,
             };

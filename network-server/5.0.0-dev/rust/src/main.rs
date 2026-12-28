@@ -42,6 +42,7 @@ impl ControlService {
         config: &Config,
         config_path: &Path,
         data: Arc<ServerDispatcher>,
+        ssd_settings: Arc<monkey_network_server::ssd_settings::Store>,
     ) -> io::Result<Option<Self>> {
         let parent = config_path.parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -51,18 +52,20 @@ impl ControlService {
             config,
             CONTROL_PORT,
             Some((parent.join("learning"), data)),
+            Some(ssd_settings),
         )
     }
 
     #[cfg(test)]
     fn start_on(config: &Config, port: u16) -> io::Result<Option<Self>> {
-        Self::start_impl(config, port, None)
+        Self::start_impl(config, port, None, None)
     }
 
     fn start_impl(
         config: &Config,
         port: u16,
         persistence: Option<(PathBuf, Arc<ServerDispatcher>)>,
+        ssd_settings: Option<Arc<monkey_network_server::ssd_settings::Store>>,
     ) -> io::Result<Option<Self>> {
         if !config.control_enabled {
             return Ok(None);
@@ -158,6 +161,7 @@ impl ControlService {
             );
         }
 
+        if let Some(store) = ssd_settings { dispatcher = dispatcher.with_ssd_settings(store); }
         let sync = dispatcher.sync_registry();
 
         let runtime =
@@ -251,6 +255,10 @@ fn run() -> io::Result<()> {
     }
 
     let config = Config::load(&config_path)?;
+    let ssd_settings = Arc::new(monkey_network_server::ssd_settings::Store::new(
+        config_path.parent().filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")).join("ssd-title-settings.json"),
+    ));
 
     let cache = Arc::new(RamCache::new(config.cache_bytes()));
 
@@ -280,6 +288,7 @@ fn run() -> io::Result<()> {
         &config,
         &config_path,
         Arc::clone(&dispatcher),
+        Arc::clone(&ssd_settings),
     ) {
         Ok(service) => service,
         Err(error) => {
@@ -335,7 +344,7 @@ fn run() -> io::Result<()> {
             serde_json::json!({"available": false}),
         ));
 
-        match ManagementHttp::start_with_library(
+        match ManagementHttp::start_with_library_and_ssd_settings(
             management_state::MANAGEMENT_PORT,
             move || {
                 let (live, learning, client_io) = match telemetry.as_ref() {
@@ -426,6 +435,7 @@ fn run() -> io::Result<()> {
             },
             settings,
             library,
+            ssd_settings,
         ) {
             Ok(service) => Some(service),
             Err(error) => {

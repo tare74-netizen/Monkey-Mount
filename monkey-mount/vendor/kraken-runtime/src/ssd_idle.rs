@@ -334,7 +334,7 @@ pub(crate) fn staged_bounds(text: &str) -> io::Result<Option<Bounds>> {
         _ => return Err(error("Incomplete staged SSD bounds")),
     };
 
-    if min < 64 || min > target || target > max || max > 16384 {
+    if min < 64 || min > target || target > max || max > 40960 {
         return Err(error("Invalid staged SSD capacity bounds"));
     }
 

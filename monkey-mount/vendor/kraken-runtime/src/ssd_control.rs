@@ -16,6 +16,7 @@ use std::{
 };
 
 const CONTROL_PORT: u16 = 18775;
+const OP_SSD_SETTINGS: u32 = 16;
 const HEARTBEAT: Duration = Duration::from_secs(1);
 const MAX_REPORT_AGE: Duration = Duration::from_secs(4);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -107,6 +108,21 @@ impl TcpControl {
     }
 }
 
+pub(crate) fn settings_exchange(endpoint: SocketAddrV4, request: &serde_json::Value)
+    -> io::Result<serde_json::Value>
+{
+    let mut transport = TcpControl::connect(endpoint)?;
+    let body = serde_json::to_vec(request).map_err(io::Error::other)?;
+    if body.len() > 1024 { return Err(error("SSD settings too large")); }
+    let body = transport.request(OP_SSD_SETTINGS, &body)?;
+    let response: serde_json::Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
+    if response["title_id"] != request["title_id"]
+        || !response["revision"].as_u64().is_some_and(|n| n <= u32::MAX as u64)
+        || !response["conflict"].is_boolean()
+    { return Err(error("Invalid SSD settings response")); }
+    Ok(response)
+}
+
 impl Exchange for TcpControl {
     fn request(
         &mut self,
@@ -119,6 +135,7 @@ impl Exchange for TcpControl {
                 cw::OP_CONTROL_SYNC
                     | cw::OP_SSD_INVENTORY
                     | cw::OP_SSD_BUILD
+                    | OP_SSD_SETTINGS
             )
             || body.is_empty()
             || body.len() > cw::MAX_BODY

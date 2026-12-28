@@ -172,6 +172,7 @@ fn handle(
     snapshot: &Snapshot,
     settings: Option<&ManagementSettings>,
     library: Option<&LibraryManagement>,
+    ssd_settings: Option<&crate::ssd_settings::Store>,
 ) -> io::Result<()> {
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
 
@@ -370,7 +371,7 @@ fn handle(
     }
 
     if parts[0] == "POST"
-        && matches!(parts[1], "/api/settings" | "/api/browse-folders")
+        && matches!(parts[1], "/api/settings" | "/api/browse-folders" | "/api/ssd-settings")
     {
         let Some(settings) = settings else {
             return respond(
@@ -454,6 +455,18 @@ fn handle(
                 return respond(stream, "400 Bad Request", br#"{"error":"invalid JSON"}"#);
             }
         };
+
+        if parts[1] == "/api/ssd-settings" {
+            let Some(store) = ssd_settings else {
+                return respond(stream, "503 Service Unavailable", br#"{"error":"SSD settings unavailable"}"#);
+            };
+            return match store.exchange(&body) {
+                Ok(value) => respond(stream, "200 OK", &serde_json::to_vec(&value).map_err(io::Error::other)?),
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput =>
+                    respond(stream, "400 Bad Request", br#"{"error":"invalid SSD title settings"}"#),
+                Err(_) => respond(stream, "500 Internal Server Error", br#"{"error":"SSD settings storage failed"}"#),
+            };
+        }
 
         if parts[1] == "/api/browse-folders" {
             if !stream.peer_addr()?.ip().is_loopback() {
@@ -627,7 +640,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, None, None)
+        Self::start_internal(port, snapshot, None, None, None)
     }
 
     pub fn start_with_settings<F>(
@@ -638,7 +651,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings), None)
+        Self::start_internal(port, snapshot, Some(settings), None, None)
     }
 
     pub fn start_with_library<F>(
@@ -650,7 +663,16 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings), Some(library))
+        Self::start_internal(port, snapshot, Some(settings), Some(library), None)
+    }
+
+    pub fn start_with_library_and_ssd_settings<F>(
+        port: u16, snapshot: F, settings: Arc<ManagementSettings>,
+        library: Arc<LibraryManagement>, ssd_settings: Arc<crate::ssd_settings::Store>,
+    ) -> io::Result<Self>
+    where F: Fn() -> io::Result<Value> + Send + Sync + 'static,
+    {
+        Self::start_internal(port, snapshot, Some(settings), Some(library), Some(ssd_settings))
     }
 
     fn start_internal<F>(
@@ -658,6 +680,7 @@ impl ManagementHttp {
         snapshot: F,
         settings: Option<Arc<ManagementSettings>>,
         library: Option<Arc<LibraryManagement>>,
+        ssd_settings: Option<Arc<crate::ssd_settings::Store>>,
     ) -> io::Result<Self>
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
@@ -688,6 +711,7 @@ impl ManagementHttp {
                                 snapshot.as_ref(),
                                 settings.as_deref(),
                                 library.as_deref(),
+                                ssd_settings.as_deref(),
                             );
                         }
 

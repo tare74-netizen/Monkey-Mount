@@ -25,7 +25,7 @@ pub(crate) struct CopyJob {
 impl CopyJob {
     fn valid(self) -> bool {
         self.block < 1 << 24
-            && (1..=16384).contains(&self.target_mib)
+            && (1..=40960).contains(&self.target_mib)
             && self.slot < self.target_mib * 4
     }
 }

@@ -10,9 +10,20 @@ pub enum ControlOperation {
     Sync,
     Inventory,
     Build,
+    SsdSettings,
 }
 
 pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u32> {
+    if request.op == crate::protocol::OP_SSD_SETTINGS {
+        return if request.offset == 0 && request.length == 0
+            && !request.payload.is_empty()
+            && request.payload.len() <= crate::ssd_settings::MAX_REQUEST
+        {
+            Ok(Some(ControlOperation::SsdSettings))
+        } else {
+            Err(crate::protocol::STATUS_INVALID)
+        };
+    }
     if request.op == crate::protocol::OP_SSD_BUILD {
         return if request.offset == 0
             && request.length == 0
@@ -124,6 +135,7 @@ use crate::telemetry_queue::{MAX_EVENT_BYTES, SubmitResult, TelemetrySender};
 #[derive(Clone)]
 pub struct ControlDispatcher {
     telemetry: TelemetrySender,
+    settings: Option<std::sync::Arc<crate::ssd_settings::Store>>,
     sync: std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>>,
     planner: Option<std::sync::Arc<std::sync::Mutex<crate::live_telemetry::LiveTelemetry>>>,
     inventory: Option<(
@@ -139,10 +151,16 @@ impl ControlDispatcher {
     pub fn new(telemetry: TelemetrySender) -> Self {
         Self {
             telemetry,
+            settings: None,
             sync: Default::default(),
             planner: None,
             inventory: None,
         }
+    }
+
+    pub fn with_ssd_settings(mut self, store: std::sync::Arc<crate::ssd_settings::Store>) -> Self {
+        self.settings = Some(store);
+        self
     }
 
     pub fn with_ssd_planner(
@@ -196,6 +214,15 @@ impl ControlDispatcher {
         peer: std::net::IpAddr,
     ) -> Reply {
         match classify_control(&request) {
+            Ok(Some(ControlOperation::SsdSettings)) => {
+                let Some(store) = self.settings.as_ref() else { return Reply::error(STATUS_INVALID); };
+                match store.exchange(&request.payload)
+                    .and_then(|v| serde_json::to_vec(&v).map_err(std::io::Error::other))
+                {
+                    Ok(body) => Reply::ok(0, body),
+                    Err(e) => Reply::from_io(e),
+                }
+            }
             Ok(Some(ControlOperation::Telemetry)) => {
                 // Latest-value base measurement bypasses the potentially
                 // backlogged learning queue. Never wait for the planner.

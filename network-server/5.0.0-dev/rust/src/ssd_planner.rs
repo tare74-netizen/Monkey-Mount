@@ -10,7 +10,7 @@ use crate::telemetry_decode::{Batch, DataWaitSample, Source};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-pub const MAX_MAP_BLOCKS: u32 = 65_536;
+pub const MAX_MAP_BLOCKS: u32 = 163_840;
 pub const MAX_MAP_MIB: u32 = MAX_MAP_BLOCKS / 4;
 
 pub const MAX_TRACKED_BLOCKS: usize = 65_536;

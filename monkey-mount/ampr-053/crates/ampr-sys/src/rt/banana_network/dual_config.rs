@@ -26,7 +26,7 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 1024, ssd_min_mib: 1024, ssd_max_mib: 1024, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -37,6 +37,7 @@ impl DualConfig {
     /// `key=value` lines. Any unknown key or bad value rejects the whole file.
     pub fn parse(text: &[u8]) -> Option<Self> {
         let mut c = Self::defaults();
+        let mut explicit_target = false;
         let mut ssd_min = None;
         let mut ssd_max = None;
         for line in core::str::from_utf8(text).ok()?.lines() {
@@ -57,12 +58,15 @@ impl DualConfig {
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
                 "ssd_update" => c.ssd_update_during_game = flag()?,
-                "ssd_mib" => c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?,
+                "ssd_mib" => {
+                    explicit_target = true;
+                    c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=40960).contains(v))?;
+                }
                 "ssd_min_mib" => {
-                    ssd_min = Some(u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?);
+                    ssd_min = Some(u32::try_from(n).ok().filter(|v| (64..=40960).contains(v))?);
                 }
                 "ssd_max_mib" => {
-                    ssd_max = Some(u32::try_from(n).ok().filter(|v| (64..=16384).contains(v))?);
+                    ssd_max = Some(u32::try_from(n).ok().filter(|v| (64..=40960).contains(v))?);
                 }
                 "adaptive" => c.usb.adaptive = flag()?,
                 "initial" => c.usb.initial_bytes = u32::try_from(n).ok()?,
@@ -76,8 +80,8 @@ impl DualConfig {
             }
         }
         // Old configurations remain fixed at their chosen capacity.
-        c.ssd_min_mib = ssd_min.unwrap_or(c.ssd_mib);
-        c.ssd_max_mib = ssd_max.unwrap_or(c.ssd_mib);
+        c.ssd_min_mib = ssd_min.unwrap_or(if explicit_target { c.ssd_mib } else { c.ssd_min_mib });
+        c.ssd_max_mib = ssd_max.unwrap_or(if explicit_target { c.ssd_mib } else { c.ssd_max_mib });
 
         if c.ssd_min_mib > c.ssd_mib || c.ssd_mib > c.ssd_max_mib {
             return None;
@@ -104,7 +108,7 @@ mod tests {
     fn legacy_ssd_capacity_remains_fixed() {
         let c = DualConfig::parse(b"ssd=1\nssd_mib=8192\n").unwrap();
         assert_eq!(c.ssd_bounds(), (8192, 8192, 8192));
-        assert_eq!(DualConfig::defaults().ssd_bounds(), (1024, 1024, 1024));
+        assert_eq!(DualConfig::defaults().ssd_bounds(), (20480, 32768, 40960));
     }
 
     #[test]
@@ -123,7 +127,7 @@ mod tests {
             &b"ssd_min_mib=2048\nssd_mib=1024\n"[..],
             b"ssd_max_mib=512\nssd_mib=1024\n",
             b"ssd_min_mib=63\n",
-            b"ssd_max_mib=16385\n",
+            b"ssd_max_mib=40961\n",
             b"ssd_min_mib=4294967296\n",
         ] {
             assert!(DualConfig::parse(bad).is_none());

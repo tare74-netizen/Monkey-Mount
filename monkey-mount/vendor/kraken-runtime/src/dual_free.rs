@@ -31,9 +31,9 @@ const KEYS: [(&str, u64, u64, u64); 17] = [
     ("ssd", 0, 0, 1),
     // 0: outside game only; 1: also permit game-time map updates.
     ("ssd_update", 0, 0, 1),
-    ("ssd_mib", 1024, 64, 16384),
-    ("ssd_min_mib", 1024, 64, 16384),
-    ("ssd_max_mib", 1024, 64, 16384),
+    ("ssd_mib", 32768, 64, 40960),
+    ("ssd_min_mib", 20480, 64, 40960),
+    ("ssd_max_mib", 40960, 64, 40960),
 ];
 
 /// Every key, validated; a missing key takes its default.
@@ -43,7 +43,7 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         let n = match &v[key] {
             Value::Null => match key {
                 // Missing bounds in old settings mean fixed capacity.
-                "ssd_min_mib" | "ssd_max_mib" => {
+                "ssd_min_mib" | "ssd_max_mib" if !v["ssd_mib"].is_null() => {
                     all.get("ssd_mib")
                         .and_then(Value::as_u64)
                         .unwrap_or(default)
@@ -129,6 +129,53 @@ pub(crate) fn get() -> io::Result<Value> {
     Ok(values(&persistent_text()))
 }
 
+const SSD_FIELDS: [&str; 5] = [
+    "ssd", "ssd_update", "ssd_min_mib", "ssd_mib", "ssd_max_mib"
+];
+
+fn effective_settings(response: &Value) -> io::Result<Value> {
+    let mut local = get()?;
+    let selected = if response["settings"].is_null() { &response["defaults"] }
+        else { &response["settings"] };
+    if !selected.is_null() {
+        for key in SSD_FIELDS {
+            if !selected[key].is_u64() {
+                return Err(io::Error::other("Incomplete SSD title policy"));
+            }
+            local[key] = selected[key].clone();
+        }
+    }
+    render_mode(&local, true).map_err(io::Error::other)?;
+    Ok(local)
+}
+
+pub(crate) fn saved_text_for_title(endpoint: std::net::SocketAddrV4, title: &str) -> String {
+    let request = json!({"title_id":title,"action":"get"});
+    crate::ssd_control::settings_exchange(endpoint, &request)
+        .and_then(|v| effective_settings(&v))
+        .and_then(|v| render(&v).map_err(io::Error::other))
+        .unwrap_or_else(|_| saved_text())
+}
+
+/// Two-way editing via the configured private CONTROL endpoint. The server
+/// owns revisions and persistence; existing local preferences are fallback only.
+pub(crate) fn title_settings(body: &[u8]) -> io::Result<Value> {
+    if body.len() > 1024 { return Err(io::Error::other("SSD settings too large")); }
+    let request: Value = serde_json::from_slice(body).map_err(io::Error::other)?;
+    let cfg = crate::network::load()?;
+    if cfg["enabled"] != true { return Err(io::Error::other("Network is disabled")); }
+    let endpoint = crate::network::runtime_endpoint(&json!({
+        "host": cfg["host"], "port": cfg["port"],
+        "options": {"timeout_sec": cfg["timeout_sec"]}
+    }))?;
+    let mut response = crate::ssd_control::settings_exchange(endpoint, &request)?;
+    let effective = effective_settings(&response)?;
+    let mut values = Map::new();
+    for key in SSD_FIELDS { values.insert(key.to_owned(), effective[key].clone()); }
+    response["effective"] = Value::Object(values);
+    Ok(response)
+}
+
 fn merge_settings(
     mut merged: Value,
     fields: &Map<String, Value>,
@@ -182,6 +229,17 @@ pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn new_capacity_defaults_and_legacy_fixed_capacity() {
+        let v = values(&render_mode(&json!({}), true).unwrap());
+        assert_eq!(v["ssd_min_mib"], json!(20480));
+        assert_eq!(v["ssd_mib"], json!(32768));
+        assert_eq!(v["ssd_max_mib"], json!(40960));
+        let old = values(&render_mode(&json!({"ssd_mib":1024}), true).unwrap());
+        assert_eq!(old["ssd_min_mib"], json!(1024));
+        assert_eq!(old["ssd_max_mib"], json!(1024));
+    }
 
     #[test]
     fn disabled_ssd_preserves_capacity() {
@@ -400,9 +458,9 @@ mod persistence_tests {
             "telemetry": 2,
             "ssd": 1,
             "ssd_update": 1,
-            "ssd_min_mib": 16382,
-            "ssd_mib": 16383,
-            "ssd_max_mib": 16384
+            "ssd_min_mib": 40958,
+            "ssd_mib": 40959,
+            "ssd_max_mib": 40960
         });
 
         let staged = render(&v).unwrap();

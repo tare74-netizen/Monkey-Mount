@@ -4,8 +4,8 @@
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub(crate) const BLOCK: u64 = 256 * 1024;
-pub(crate) const MAX_SLOTS: u32 = 65536; // 16 GiB
-const TABLE: usize = 1 << 17;
+pub(crate) const MAX_SLOTS: u32 = 163840; // 40 GiB
+const TABLE: usize = 1 << 19;
 const SLOT_BITS: u32 = 20;
 pub(crate) const HEADER: usize = 24; // "BSSD0001" + archive id
 pub(crate) const RECORD: usize = 16;
@@ -65,7 +65,7 @@ fn key(volume: u16, block: u32) -> u64 {
     ((u64::from(volume) << 24) | u64::from(block)) + 1
 }
 fn home(key: u64) -> usize {
-    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 47) as usize % TABLE
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 45) as usize % TABLE
 }
 
 impl Map {

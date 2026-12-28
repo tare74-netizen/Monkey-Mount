@@ -16,7 +16,7 @@ use std::{
 const BLOCK: u64 = 256 * 1024;
 const HEADER: usize = 24;
 const RECORD: usize = 16;
-const MAX_SLOTS: u32 = 65_536;
+const MAX_SLOTS: u32 = 163_840;
 const ROOT_BYTES: usize = 1024;
 const RESERVE: u64 = 256 * 1024 * 1024;
 const MIN_FREE: u64 = RESERVE + BLOCK + RECORD as u64;

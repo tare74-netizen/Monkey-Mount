@@ -271,6 +271,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
+    let saved_title_settings=crate::dual_free::saved_text_for_title(peer,tid);
     let ip=peer.ip().octets();let prefix=network::string(cfg,"remote_root")?.as_bytes();
     if prefix.len()>4000{return Err(error("network path exceeds runtime limit"))}
     
@@ -329,7 +330,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&network::usb_runtime_locator(&plan)?,0o644)?;
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
-        atomic_bytes(&app0.join("banana-dual.conf"),crate::dual_free::saved_text().as_bytes(),0o644)?;
+        atomic_bytes(&app0.join("banana-dual.conf"),saved_title_settings.as_bytes(),0o644)?;
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
         flags | 0x40
     } else {
@@ -347,7 +348,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         }
 
         // Single uses the shared settings for SSD assist, telemetry and I/O monitoring.
-        let saved=crate::dual_free::saved_text();
+        let saved=saved_title_settings;
         let conf=app0.join("banana-dual.conf");
         if saved.contains("telemetry=")
             || saved.contains("ssd=1")
@@ -470,8 +471,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     owner["status"]=json!("installed");network::atomic_json(&record(tid),&owner)?;
     state.titles.lock().unwrap().insert(tid.to_owned());
 
-    let ssd_queued = crate::dual_free::get()
-        .is_ok_and(|settings| settings["ssd"] == 1)
+    let ssd_queued = staged_ssd_enabled(tid)
         && crate::ssd_idle::enqueue(tid, "installed");
 
     state.wake();
@@ -491,8 +491,7 @@ pub(crate) fn restore(state:&State){
 
     crate::ssd_idle::registered(
         &ids,
-        crate::dual_free::get()
-            .is_ok_and(|settings| settings["ssd"] == 1),
+        ids.iter().any(|tid| staged_ssd_enabled(tid)),
     );
 
     for tid in ids{if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};
@@ -602,8 +601,8 @@ pub(crate) fn queue_preparation(
         return Err(error("Verified installed network title required"));
     }
 
-    if crate::dual_free::get()?["ssd"] != 1 {
-        return Err(error("Enable SSD Assist first"));
+    if !staged_ssd_enabled(tid) {
+        return Err(error("Enable SSD Assist for this title and refresh Home mount first"));
     }
 
     if !crate::ssd_idle::enqueue(tid, "manual") {
@@ -660,6 +659,14 @@ fn preparation_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn staged_ssd_enabled(tid: &str) -> bool {
+    active_path(tid)
+        .and_then(|path| preparation_file(&path.join("banana-dual.conf"), 4096).ok())
+        .and_then(|bytes| std::str::from_utf8(&bytes).ok()
+            .and_then(|text| crate::ssd_idle::staged_bounds(text).ok().flatten()))
+        .is_some()
+}
+
 fn prepare_registered(
     state: &State,
     tid: &str,
@@ -669,13 +676,6 @@ fn prepare_registered(
 ) -> io::Result<Value> {
     if !allowed() {
         return Err(error("Engine on hold"));
-    }
-
-    if crate::dual_free::get()?["ssd"] != 1 {
-        return Ok(json!({
-            "state": "disabled",
-            "detail": "SSD Assist is disabled"
-        }));
     }
 
     let owner = read_record(tid)?;

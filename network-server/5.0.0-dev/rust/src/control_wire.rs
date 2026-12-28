@@ -116,7 +116,7 @@ impl PolicySnapshot {
         self.min_mib >= 64
             && self.min_mib <= self.initial_mib
             && self.initial_mib <= self.max_mib
-            && self.max_mib <= 16384
+            && self.max_mib <= 40960
     }
 
     pub fn valid(&self) -> bool {
@@ -165,7 +165,7 @@ impl PolicySnapshot {
             || report.target_mib < self.min_mib
             || report.target_mib > self.max_mib
             || report.used_blocks == UNKNOWN_U32
-            || report.used_blocks > 65536
+            || report.used_blocks > 163840
             || report.free_bytes == UNKNOWN_U64
         {
             return false;
@@ -507,7 +507,7 @@ pub fn capacity_target_allowed(
     free_bytes: u64,
     requested_mib: u32,
 ) -> bool {
-    const MAX_MAP_MIB: u32 = 16384;
+    const MAX_MAP_MIB: u32 = 40960;
     const BLOCK_BYTES: u64 = 256 * 1024;
     const FREE_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -735,7 +735,7 @@ mod tests {
             used_blocks: 512,
             min_mib: 256,
             target_mib: 256,
-            max_mib: 32768,
+            max_mib: 40960,
             free_bytes: UNKNOWN_U64,
             build_done: 0,
             build_total: 0,
@@ -953,7 +953,7 @@ mod tests {
         let mut r = status();
         let mut b = [0; MAX_BODY];
 
-        r.target_mib = 32769;
+        r.target_mib = 40961;
         assert!(r.encode(&mut b).is_none());
 
         r.target_mib = 128;
@@ -1031,7 +1031,7 @@ pub const OP_SSD_INVENTORY: u32 = 12;
 pub const INVENTORY_HEAD: usize = 52;
 pub const INVENTORY_RECORD: usize = 16;
 pub const INVENTORY_ROWS: usize = 240;
-pub const INVENTORY_MAX_BLOCKS: u32 = 65536;
+pub const INVENTORY_MAX_BLOCKS: u32 = 163840;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InventoryPage<'a> {

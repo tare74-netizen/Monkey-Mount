@@ -175,32 +175,45 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <option value="1">LEARN</option>
 <option value="2">DEEP LEARN</option>
 </select></label>
-<label>SSD Assist
+<label>Local fallback SSD Assist (no server override)
 <input name="ssd" type="checkbox"></label>
 <label>SSD Map Update
 <select name="ssd_update" class="native-select">
 <option value="0">Outside game (default)</option>
 <option value="1">During and outside game</option>
 </select>
-<small>Outside-game preparation runs while the console is idle. During game additionally permits live copying in Dual FREE.</small>
+<small>Outside-game preparation runs while the console is idle. During game additionally permits live copying from USB into the SSD map.</small>
 </label>
 <label>SSD minimum capacity (MiB)
 <input name="ssd_min_mib" type="number"
-min="64" max="16384" step="1" value="1024">
+min="64" max="40960" step="1" value="20480">
 </label>
 <label>SSD initial target (MiB)
 <input name="ssd_mib" type="number"
-min="64" max="16384" step="1" value="1024">
+min="64" max="40960" step="1" value="32768">
 </label>
 <label>SSD maximum capacity (MiB)
 <input name="ssd_max_mib" type="number"
-min="64" max="16384" step="1" value="1024">
-<small>64 MiB - 16 GiB. Equal limits keep capacity fixed. Runtime resizing is not enabled yet.</small>
+min="64" max="40960" step="1" value="40960">
+<small>64 MiB - 40 GiB. Equal limits keep capacity fixed. Runtime resizing is not enabled yet.</small>
 </label>
-<label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>Adaptive USB <input name="adaptive" type="checkbox"></label><label>I/O meter <input name="meter" type="checkbox"></label>
+<label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>Legacy USB tuning (not used by SSD filler) <input name="adaptive" type="checkbox"></label><label>I/O meter <input name="meter" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
 <label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label>
 </div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="df-status" class="detail-muted">Saved settings apply to Dual games after Refresh Home mount / Install to Home.</p></form></details>
+<details class="panel" id="ssd-title-panel"><summary>Server-synced SSD settings</summary>
+<form id="ssd-title-form"><div class="form-grid">
+<label>Title ID (or default) <input name="title_id" value="default" maxlength="9" required pattern="default|[A-Z]{4}[0-9]{5}"></label>
+<label>SSD Assist <input name="ssd" type="checkbox" checked></label>
+<label>During-game USB filling <input name="ssd_update" type="checkbox" checked></label>
+<label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
+<label>Initial target (MiB) <input name="ssd_mib" type="number" min="64" max="40960" value="32768" required></label>
+<label>Maximum capacity (MiB) <input name="ssd_max_mib" type="number" min="64" max="40960" value="40960" required></label>
+</div><div class="form-actions">
+<button type="button" class="btn secondary" id="ssd-title-load">Load / refresh</button>
+<button type="submit" class="btn primary" id="ssd-title-save" disabled>Save title settings</button></div>
+<p id="ssd-title-message" role="status">Load current server settings. Applies after Refresh Home mount / Install to Home. Enable LEARN or DEEP LEARN for intelligent filling.</p>
+</form></details>
 <details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><details class="panel"><summary>Installed network games and cache maintenance</summary><button class="btn secondary" type="button" id="bn-installed-refresh">Refresh installed</button> <button class="btn secondary" type="button" id="bn-repair">Repair mounts</button> <button class="btn secondary" type="button" id="bn-preview-cache">Check old cache size</button> <button class="btn secondary" type="button" id="bn-clear-old-cache">Delete / Clear old cache</button><p>Removes unused network cache generations and overlays only. Keeps the latest staged cache, registered games, source files and saves. Close all games first.</p><div id="bn-installed" class="bn-list">No installed list loaded.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
 <div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
 <section id="view-io" class="view"
@@ -1303,9 +1316,9 @@ function dfApply(v){const f=$('df-form').elements;
 f.namedItem('telemetry').value=String(v.telemetry??0);
 f.namedItem('ssd').checked=Number(v.ssd??0)===1;
 f.namedItem('ssd_update').value=String(Number(v.ssd_update??0)===1?1:0);
-f.namedItem('ssd_mib').value=String(v.ssd_mib??1024);
-f.namedItem('ssd_min_mib').value=String(v.ssd_min_mib??v.ssd_mib??1024);
-f.namedItem('ssd_max_mib').value=String(v.ssd_max_mib??v.ssd_mib??1024);
+f.namedItem('ssd_mib').value=String(v.ssd_mib??32768);
+f.namedItem('ssd_min_mib').value=String(v.ssd_min_mib??v.ssd_mib??20480);
+f.namedItem('ssd_max_mib').value=String(v.ssd_max_mib??v.ssd_mib??40960);
 for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
 async function dfLoad(){try{dfApply(await bnReq('dual-free'));}catch(e){$('df-status').textContent='Settings unavailable: '+String(e.message||e);}}
 $('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={
@@ -1584,6 +1597,46 @@ async function bnGameSettings(game){
  };
  $('ov-save').onclick=()=>sync(true);
  $('ov-reload').onclick=()=>{if(!dirty||confirm('Discard unsaved overrides?'))void sync(false);};
+})();
+
+// SSD title settings: shared server revisions, never overwrite unsaved edits.
+(()=>{
+ const form=document.getElementById('ssd-title-form'),panel=document.getElementById('ssd-title-panel');
+ const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
+ const load=document.getElementById('ssd-title-load'),f=form.elements;
+ const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
+ let revision=null,loadedTitle='',busy=false,dirty=false;
+ const exchange=payload=>bnReq('ssd-settings',payload);
+ function sync(v){
+  const p=v.settings||v.defaults||v.effective||{ssd:1,ssd_update:1,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
+  for(const k of fields)f.namedItem(k).value=p[k];
+  for(const k of flags)f.namedItem(k).checked=p[k]===1;
+  loadedTitle=v.title_id;revision=v.revision;dirty=false;
+  message.textContent=v.conflict?'Changed elsewhere. Latest settings loaded; review before saving.':
+    (v.settings?'Saved server policy loaded.':'No title override; inherited/default settings shown.')+' Applies after Refresh Home mount.';
+ }
+ async function request(action){
+  const title=f.namedItem('title_id').value.trim();
+  if(busy||!form.reportValidity()|| (action==='set'&&(title!==loadedTitle||revision===null)))return;
+  const req={title_id:title,action};
+  if(action==='set'){
+   const settings={};for(const k of fields)settings[k]=Number(f.namedItem(k).value);
+   for(const k of flags)settings[k]=f.namedItem(k).checked?1:0;
+   if(settings.ssd_min_mib>settings.ssd_mib||settings.ssd_mib>settings.ssd_max_mib){
+    message.textContent='Minimum must be <= target <= maximum.';return;
+   }
+   Object.assign(req,{revision,settings});
+  }
+  busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
+  try{sync(await exchange(req));if(action==='set'&&!dirty)message.textContent+=' Refresh the Home mount to apply.';}
+  catch(e){revision=null;message.textContent='SSD settings unavailable: '+String(e.message||e);}
+  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
+ }
+ load.addEventListener('click',()=>void request('get'));
+ form.addEventListener('submit',e=>{e.preventDefault();void request('set');});
+ form.addEventListener('input',e=>{dirty=true;if(e.target===f.namedItem('title_id'))save.disabled=true;});
+ panel.addEventListener('toggle',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
+ window.addEventListener('focus',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
 })();
 </script>
 </body></html>
