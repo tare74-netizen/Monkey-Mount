@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check all five direct readers before building RC49.1 from rc6/."""
+"""Check all five LAN+SSD FREE readers before building RC49.1."""
 from pathlib import Path
 import subprocess
 
@@ -33,6 +33,21 @@ for i, folder in enumerate(["ampr-network-runtime-050","ampr-network-runtime-051
     check('banana_network::read_zstd(' in (rt / 'pack/window_aio.rs').read_text(), folder + ' indirect window')
     check(not (net / 'lanes.rs').exists() and not (net / 'meter.rs').exists(), folder + ' stale modules')
     check(f'Some("{version}") => "{version}"' in launch and f'"{version}" => SPRX_05{i}' in launch, folder + ' selection')
-    check(b'ROUTES.take(' in reader and b'banana-dual.stats' in reader and 'current.saturating_add(4)' in virtual, folder+' dual logic')
+    fd = (rt / 'pack/fd_read.rs').read_text()
+    workers = (rt / 'pack/worker.rs').read_text()
+    schedule = (rt / 'pack/schedule.rs').read_text()
+    ssd = (net / 'ssd.rs').read_text()
+    direct = reader.split(b'fn read_dual(', 1)[1].split(b'\n}', 1)[0]
+    check(b'ssd::read(' in direct and b'read_zstd(' in direct and b'usb_read' not in direct,
+          folder+' LAN/SSD fallback')
+    check('fn dual_drain_one_lan(' in fd and 'fn dual_drain_one_ssd(' in fd
+          and 'dual_drain_one_ssd' in workers and 'dual_drain_one_usb' not in workers,
+          folder+' FREE reader workers')
+    check('claim_dual_ssd_locked' in schedule and 'ssd::reader_can_read' in schedule
+          and 'fn reader_can_read(' in ssd and 'ensure_ssd_copy_worker' in workers
+          and b'USB_FILLER_READY' in reader,
+          folder+' SSD resident claims and USB filler')
+    check(b'ROUTES.take(' not in reader and b'banana-dual.stats' in reader
+          and 'current.saturating_add(4)' in virtual, folder+' FREE shared pool logic')
     check('dual-meter' in ui and 'dual_meter(tid)' in (src/'web.rs').read_text(), 'meter wiring')
     print('Dual reader OK', version)
