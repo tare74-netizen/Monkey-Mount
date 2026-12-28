@@ -467,7 +467,7 @@ pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
 pub(crate) fn shutdown(){
     for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
     for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
-    unsafe{if let Some(p)=(&mut*PLAN.get()).take(){sys::real_physical_close(p.fd);}}
+    unsafe{let _=(&mut*PLAN.get()).take();}
 }
 
 #[allow(dead_code)]
