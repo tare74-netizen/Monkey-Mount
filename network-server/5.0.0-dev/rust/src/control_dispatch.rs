@@ -226,6 +226,7 @@ impl ControlDispatcher {
                 // adapter. An OP9 client cannot spoof stream provenance.
                 if request.payload.len() > MAX_EVENT_BYTES
                     || request.payload.starts_with(b"MTS3")
+                    || request.payload.starts_with(crate::control_stream::USB_DIAGNOSTIC_MAGIC)
                 {
                     return Reply::error(STATUS_INVALID);
                 }

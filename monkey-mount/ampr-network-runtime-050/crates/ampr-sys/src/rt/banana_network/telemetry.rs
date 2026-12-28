@@ -255,7 +255,132 @@ impl Ring {
 // MTS1 stream. Preserve actual start/end timestamps; the server computes
 // elapsed time. One record per event, independent of any display interval.
 pub(crate) const RAW_MAX_ROOT: usize = BODY_MAX - (40 + 1 + 3 + 32 + 56 + 1);
-pub(crate) const RAW_RECORD_MAX: usize = 128;
+pub(crate) const RAW_RECORD_MAX: usize = 160;
+// USB failure diagnostics are separate from read events and Learning.
+// A stage is published once per loaded runtime, then only read by CONTROL.
+pub(crate) const USB_STAGE_COUNT: usize = 18;
+pub(crate) const USB_INDEX: u8 = 1;
+pub(crate) const USB_PLAN_OPEN: u8 = 2;
+pub(crate) const USB_PLAN_READ: u8 = 3;
+pub(crate) const USB_PLAN_IDENTITY: u8 = 4;
+pub(crate) const USB_PLAN_GEOMETRY: u8 = 5;
+pub(crate) const USB_PLAN_SIZE: u8 = 6;
+pub(crate) const USB_RANGE: u8 = 7;
+pub(crate) const USB_ROOT: u8 = 8;
+pub(crate) const USB_STAMP_RECORD: u8 = 9;
+pub(crate) const USB_FD_BUDGET: u8 = 10;
+pub(crate) const USB_VOLUME_OPEN: u8 = 11;
+pub(crate) const USB_VOLUME_STAT: u8 = 12;
+pub(crate) const USB_STAMP_MISMATCH: u8 = 13;
+pub(crate) const USB_HEADER_READ: u8 = 14;
+pub(crate) const USB_HEADER_INVALID: u8 = 15;
+pub(crate) const USB_PREADV: u8 = 16;
+pub(crate) const USB_PREAD: u8 = 17;
+pub(crate) const USB_DISABLED: u8 = 18;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UsbDiagnostic {
+    pub stage: u8,
+    pub volume: Option<u16>,
+    pub offset: Option<u64>,
+    pub errno: Option<i32>,
+    // Zero is the clock API's explicit failure indicator.
+    pub sample_us: u64,
+    pub stamps: Option<([u64; 7], [u64; 7])>,
+}
+impl UsbDiagnostic {
+    const EMPTY: Self = Self {
+        stage: 0, volume: None, offset: None, errno: None,
+        sample_us: 0, stamps: None,
+    };
+}
+struct UsbDiagnosticSlot {
+    state: AtomicUsize,
+    value: UnsafeCell<UsbDiagnostic>,
+}
+// Only the CAS winner writes; release/acquire publication makes the value
+// immutable before the single CONTROL reader (or test reader) sees it.
+unsafe impl Sync for UsbDiagnosticSlot {}
+impl UsbDiagnosticSlot {
+    const fn new() -> Self {
+        Self { state: AtomicUsize::new(0), value: UnsafeCell::new(UsbDiagnostic::EMPTY) }
+    }
+    fn publish(&self, make: impl FnOnce() -> UsbDiagnostic) {
+        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            unsafe { *self.value.get() = make(); }
+            self.state.store(2, Ordering::Release);
+        }
+    }
+    fn get(&self) -> Option<UsbDiagnostic> {
+        (self.state.load(Ordering::Acquire) == 2).then(|| unsafe { *self.value.get() })
+    }
+}
+static USB_DIAGNOSTICS: [UsbDiagnosticSlot; USB_STAGE_COUNT] =
+    [const { UsbDiagnosticSlot::new() }; USB_STAGE_COUNT];
+
+pub(crate) fn usb_diagnostic(stage: u8, volume: Option<u16>, offset: Option<u64>,
+    errno: Option<i32>, stamps: Option<([u64; 7], [u64; 7])>) {
+    if let Some(slot) = stage.checked_sub(1).and_then(|i| USB_DIAGNOSTICS.get(i as usize)) {
+        slot.publish(|| UsbDiagnostic {
+            stage, volume, offset, errno, stamps,
+            sample_us: crate::rt::sys::monotonic_ns() / 1000,
+        });
+    }
+}
+pub(crate) fn usb_diagnostic_at(index: usize) -> Option<UsbDiagnostic> {
+    USB_DIAGNOSTICS.get(index)?.get()
+}
+pub(crate) fn usb_stage_name(stage: u8) -> &'static str {
+    match stage {
+        USB_INDEX => "index missing",
+        USB_PLAN_OPEN => "replica plan open",
+        USB_PLAN_READ => "replica plan read",
+        USB_PLAN_IDENTITY => "replica plan identity",
+        USB_PLAN_GEOMETRY => "replica plan geometry",
+        USB_PLAN_SIZE => "replica plan stat/size",
+        USB_RANGE => "volume/range",
+        USB_ROOT => "replica root",
+        USB_STAMP_RECORD => "staged file stamp",
+        USB_FD_BUDGET => "descriptor budget",
+        USB_VOLUME_OPEN => "volume open",
+        USB_VOLUME_STAT => "volume fstat",
+        USB_STAMP_MISMATCH => "volume stamp mismatch",
+        USB_HEADER_READ => "volume header read",
+        USB_HEADER_INVALID => "volume header invalid",
+        USB_PREADV => "payload preadv",
+        USB_PREAD => "payload pread",
+        USB_DISABLED => "USB previously disabled",
+        _ => "invalid stage",
+    }
+}
+
+// MTS2 adds kind 4; MTS1 peers never receive this record.
+// Fixed body: stage, flags, volume, errno, sample_us, offset, two stamps.
+// Absent fields are explicit (volume/offset max, errno/stamps presence bits).
+pub(crate) const USB_DIAGNOSTIC_BODY: usize = 136;
+pub(crate) fn raw_usb_diagnostic(buf: &mut [u8; RAW_RECORD_MAX], sequence: u64,
+    dropped: u64, d: &UsbDiagnostic) -> Option<usize> {
+    if !(1..=USB_STAGE_COUNT as u8).contains(&d.stage)
+        || (d.stage == USB_STAMP_MISMATCH) != d.stamps.is_some() {
+        return None;
+    }
+    raw_prefix(buf, 4, sequence, dropped)?;
+    let b = &mut buf[17..17+USB_DIAGNOSTIC_BODY];
+    b.fill(0);
+    b[0] = d.stage;
+    b[1] = u8::from(d.errno.is_some()) | (u8::from(d.stamps.is_some()) << 1);
+    b[2..4].copy_from_slice(&d.volume.unwrap_or(u16::MAX).to_be_bytes());
+    b[4..8].copy_from_slice(&d.errno.unwrap_or(0).to_be_bytes());
+    b[8..16].copy_from_slice(&d.sample_us.to_be_bytes());
+    b[16..24].copy_from_slice(&d.offset.unwrap_or(u64::MAX).to_be_bytes());
+    if let Some((expected, actual)) = d.stamps {
+        for (out, value) in b[24..].chunks_exact_mut(8).zip(expected.into_iter().chain(actual)) {
+            out.copy_from_slice(&value.to_be_bytes());
+        }
+    }
+    Some(17 + USB_DIAGNOSTIC_BODY)
+}
+
 
 pub(crate) fn raw_open(buf: &mut [u8], archive: &[u8;16], session: u64,
     root: &[u8]) -> Option<usize> {
@@ -480,6 +605,41 @@ mod tests {
             }
         });
         assert_eq!(got + r.dropped(), 250_000);
+    }
+
+
+    #[test]
+    fn usb_diagnostic_first_publication_is_immutable() {
+        let slot=UsbDiagnosticSlot::new();
+        assert_eq!(slot.get(),None);
+        let first=UsbDiagnostic {stage:USB_VOLUME_OPEN,volume:Some(7),errno:Some(13),..UsbDiagnostic::EMPTY};
+        slot.publish(||first);
+        slot.publish(|| panic!("must not overwrite first observation"));
+        assert_eq!(slot.get(),Some(first));
+    }
+
+    #[test]
+    fn usb_diagnostic_wire_preserves_all_stamp_fields() {
+        let expected=[1,2,3,4,5,6,7];
+        let actual=[1,2,99,4,5,6,7];
+        let d=UsbDiagnostic {stage:USB_STAMP_MISMATCH,volume:Some(9),offset:Some(262144),
+            sample_us:1234,errno:None,stamps:Some((expected,actual))};
+        let mut b=[0;RAW_RECORD_MAX];
+        assert_eq!(raw_usb_diagnostic(&mut b,42,7,&d),Some(153));
+        assert_eq!(b[0],4);
+        assert_eq!(&b[17..21],&[13,2,0,9]);
+        assert_eq!(&b[21..25],&0i32.to_be_bytes());
+        assert_eq!(&b[25..33],&1234u64.to_be_bytes());
+        assert_eq!(&b[33..41],&262144u64.to_be_bytes());
+        for (word,value) in b[41..153].chunks_exact(8).zip(expected.into_iter().chain(actual)) {
+            assert_eq!(word,&value.to_be_bytes());
+        }
+        let absent=UsbDiagnostic {stage:USB_PLAN_OPEN,errno:Some(2),..UsbDiagnostic::EMPTY};
+        assert_eq!(raw_usb_diagnostic(&mut b,43,7,&absent),Some(153));
+        assert_eq!(&b[17..21],&[2,1,255,255]);
+        assert_eq!(&b[21..25],&2i32.to_be_bytes());
+        assert_eq!(&b[33..41],&u64::MAX.to_be_bytes());
+        assert!(b[41..153].iter().all(|&x|x==0));
     }
 
     #[test]

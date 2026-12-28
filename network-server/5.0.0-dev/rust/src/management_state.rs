@@ -36,6 +36,7 @@ pub fn telemetry_state(live: Option<&LiveStats>) -> Value {
             "counter_resets": s.counter_resets,
             "stream_records": s.stream_records,
             "stream_read_events": s.stream_read_events,
+            "usb_diagnostics": s.usb_diagnostics.iter().map(|d|d.summary()).collect::<Vec<_>>(),
             "stream_processed_age_ms": s.stream_last_processed
                 .map(|t| t.elapsed().as_millis() as u64),
             "lan": source_state(&s.lan),

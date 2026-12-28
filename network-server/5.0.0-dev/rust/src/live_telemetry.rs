@@ -34,6 +34,7 @@ pub struct LiveStats {
     pub stream_records: u64,
     pub stream_read_events: u64,
     pub stream_last_processed: Option<std::time::Instant>,
+    pub(crate) usb_diagnostics: Vec<crate::control_stream::UsbDiagnostic>,
     pub lan: SourceStats,
     pub usb: SourceStats,
     pub ssd: SourceStats,
@@ -308,6 +309,22 @@ impl LiveTelemetry {
     }
 
     pub fn process(&mut self, payload: &[u8]) -> io::Result<()> {
+        if payload.starts_with(crate::control_stream::USB_DIAGNOSTIC_MAGIC) {
+            let d=crate::control_stream::UsbDiagnostic::decode_internal(payload).map_err(|error|{
+                self.stats.invalid_batches=self.stats.invalid_batches.saturating_add(1);
+                error
+            })?;
+            let diagnostics=&mut self.stats.usb_diagnostics;
+            // MTS2 periodically repeats the immutable first observation:
+            // a dropped queue item can be recovered without an ACK.
+            if !diagnostics.iter().any(|previous|previous.same_observation(&d)) {
+                if diagnostics.len()>=crate::control_stream::USB_DIAGNOSTIC_LIMIT {
+                    diagnostics.remove(0);
+                }
+                diagnostics.push(d);
+            }
+            return Ok(());
+        }
         if crate::control_wire::is_io_snapshot(payload) {
             let Some(sample) = crate::control_wire::IoSnapshot::decode(payload) else {
                 self.stats.invalid_batches = self.stats.invalid_batches.saturating_add(1);
@@ -468,6 +485,19 @@ mod tests {
         out.push(1);
 
         out
+    }
+
+    #[test]
+    fn usb_diagnostic_deduplicates_without_read_or_learning_events() {
+        let mut live=LiveTelemetry::new(TelemetryMode::Off);
+        let payload=crate::control_stream::tests::diagnostic_internal();
+        live.process(&payload).unwrap();
+        live.process(&payload).unwrap();
+        assert_eq!(live.stats().usb_diagnostics.len(),1);
+        assert_eq!(live.stats().usb.reads,0);
+        assert_eq!(live.stats().usb.errors,0);
+        assert_eq!(live.stats().batches,0);
+        assert_eq!(live.learned_blocks(),0);
     }
 
     #[test]

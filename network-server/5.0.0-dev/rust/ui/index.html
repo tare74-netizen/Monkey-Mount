@@ -476,6 +476,9 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   <small>
    Cumulative reported data, not instantaneous throughput.
   </small>
+  <h3>USB failure diagnostics</h3>
+  <p class="muted">First observed failure per stage and session. Retained since server startup; not a current error count.</p>
+  <pre id="usbDiagnostics" style="white-space:pre-wrap;overflow-wrap:anywhere">No diagnostic received</pre>
  </div>
 </section>
 
@@ -1422,6 +1425,23 @@ const uptime = seconds => {
   + Math.floor(n % 3600 / 60) + 'm '
   + n % 60 + 's';
 };
+
+function renderUsbDiagnostics(telemetry){
+ const list=telemetry?.usb_diagnostics;
+ if(!Array.isArray(list)||!list.length){
+  show('usbDiagnostics','No diagnostic received (not proof of successful USB reads)');
+  return;
+ }
+ const lines=list.map(d=>{
+  const loc=d.volume==null?'Replica plan / index':'PAK '+String(d.volume).padStart(3,'0');
+  const first=[d.stage,loc,'offset '+(d.offset??'—'),'errno '+(d.errno??'—'),
+   'session '+d.session,'archive '+d.archive].join(' · ');
+  const stamps=Array.isArray(d.stamps)?d.stamps.map(r=>
+   r.field+': expected '+r.expected+' / actual '+r.actual+(r.matches?'':' [DIFF]')):[];
+  return [first,...stamps].join('\n');
+ });
+ show('usbDiagnostics',lines.join('\n\n'));
+}
 
 function renderSource(name, source){
  const available = source && valid(source.reads)
@@ -3189,6 +3209,7 @@ function render(d){
   renderSource(name,d.client_io?.available===true && valid(d.client_io.age_ms) && d.client_io.age_ms<=3000 ? d.client_io[name] : null);
  }
 
+ renderUsbDiagnostics(t);
  show('activeRoots',JSON.stringify(c.roots,null,2));
  show('runningConfig',JSON.stringify(c,null,2));
 

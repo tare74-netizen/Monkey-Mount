@@ -84,7 +84,7 @@ pub(crate) fn check_split(state:&State,staged:&Value,tid:&str)->io::Result<()> {
     let app0=PathBuf::from(network::string(staged,"path")?);
     let cfg=network::read_json_file(&app0.join("network.json"),16*1024*1024)?;
     if network::string(&cfg,"title_id")?!=tid {return Err(error("Staged title changed"))}
-    network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).map(|_|())
+    network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).map(|_|()).map_err(|e|{log!("USB preflight {tid}: {e}");e})
 }
 
 /// `None` is automatic. An explicit "single" or "split" is still honoured.
@@ -165,7 +165,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     atomic_bytes(&app0.join("banana-io.stats"),
         &[0u8; crate::ssd_control_wire::IO_SNAPSHOT_LEN * 2], 0o644)?;
     let flags=if split {
-        let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold())?;
+        let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&plan,0o644)?;
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
         atomic_bytes(&app0.join("banana-dual.conf"),crate::dual_free::saved_text().as_bytes(),0o644)?;
@@ -266,9 +266,17 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     if state.mutation_hold(){return Err(error("game started during preparation"))}
     // Automatic: two compatible sources mean Dual FREE, one means Single. The
     // check is the same one Dual itself requires, done once at Mount.
-    let split=match requested{
-        Some(split)=>split,
-        None=>network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()).is_ok(),
+    let (split,dual_warning)=match requested{
+        Some(split)=>(split,None),
+        None=>match network::split_plan(&cfg,&app0,&usb_candidates(state,tid),||state.mutation_hold()) {
+            Ok(_)=>(true,None),
+            Err(e)=>{
+                let warning=format!("Automatic Dual preflight failed: {e}. Mounted mode will be Single.");
+                log!("USB preflight {tid}: {warning}");
+                network::log_event(&settings,"dual-preflight",&warning);
+                (false,Some(warning))
+            }
+        },
     };
     if state.mutation_hold(){return Err(error("game started during preparation"))}
     network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,split,&app0,&cfg,tid)?;
@@ -300,7 +308,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
         network::progress_phase("clear_old_cache",tid,0,0);
         match crate::network_cleanup::clean(Path::new(ROOT),Some((&app0,tid)),||state.mutation_hold(),crate::web::mount_table){Ok(v)=>v,Err(e)=>json!({"ok":false,"skipped":[e.to_string()]})}
     }else{json!({"ok":false,"skipped":["new mount not verified; old caches retained"]})};
-    Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":"Network game mounted and registered. Start its own title from PS5 Home.","runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup,"ssd_preparation_queued":ssd_queued}))
+    Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":dual_warning.as_ref().map(|warning|format!("Network game mounted and registered. {warning}")).unwrap_or_else(||"Network game mounted and registered. Start its own title from PS5 Home.".to_owned()),"read_mode":(if split {"split"}else{"single"}),"dual_warning":dual_warning,"runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup,"ssd_preparation_queued":ssd_queued}))
 }
 pub(crate) fn reconcile_deleted(state:&State){for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
 pub(crate) fn restore(state:&State){

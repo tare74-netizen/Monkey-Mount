@@ -1663,7 +1663,7 @@ fn switch_source(state:&State,body:&[u8])->Reply {
                 let check=crate::source_guard::describe(state,tid)?;
                 if check["owner"]!="network"||check["network"]["source"].as_str()!=Some(path)||check["network"]["host"]!=v["host"]||check["network"]["port"]!=v["port"]{return Err(Error::other("New network registration not verified; inspect before retry"))}
                 journal["phase"]=json!("verified");crate::network::atomic_json(&intent,&journal)?;
-                Ok(json!({"verified":true,"message":"Network Home source verified", "result":installed}))
+                Ok(json!({"verified":true,"message":installed["dual_warning"].as_str().map(|warning|format!("Network Home source verified. {warning}")).unwrap_or_else(||"Network Home source verified".to_owned()), "result":installed}))
             }
         })();
         if let Err(ref e)=operation{

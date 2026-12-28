@@ -58,13 +58,15 @@ fn config()->Result<&'static Config>{
     unsafe{(&*CONFIG.get()).as_ref().ok_or(Error::Invalid)}
 }
 #[inline(never)]
-fn log(cfg:&Config, line:&[u8]) {
+fn log(cfg:&Config, line:&[u8]) { log_inner(cfg,line,false); }
+#[inline(never)]
+fn log_inner(cfg:&Config, line:&[u8], diagnostic:bool) {
     // Logging and verbose debug are independent; only enabled logging writes
     // to the game cache. Debug gives per-window records; no output when off.
-    if cfg.flags&3==0{return}
+    if cfg.flags&3==0&&!diagnostic{return}
     let _g=LOG_M.lock();
     if cfg.flags&1!=0 { let _=unsafe{super::index::write_all(1,line)}; }
-    if cfg.flags&2==0 {return}
+    if cfg.flags&2==0&&!diagnostic {return}
     // Rotate at session start and every 4096 records. Keep recent failures
     // instead of permanently disabling logging once verbose reads fill it.
     let count=LOG_LINES.fetch_add(1,Ordering::Relaxed);
@@ -128,6 +130,26 @@ pub(crate) fn split_enabled() -> bool {
     config().is_ok_and(|cfg| cfg.flags & 0x40 != 0)
 }
 
+
+fn usb_diag(stage:u8, volume:Option<u16>, offset:Option<u64>, errno:Option<i32>) {
+    telemetry::usb_diagnostic(stage,volume,offset,errno,None);
+}
+fn usb_read_exact_at(fd:c_int, mut out:&mut[u8], mut offset:u64,
+    stage:u8, volume:Option<u16>, requested:Option<u64>)->Result<()> {
+    while !out.is_empty() {
+        let n=unsafe{sys::real_physical_pread(fd,out.as_mut_ptr().cast(),out.len(),offset as i64)};
+        if n>0 && n as usize<=out.len() {
+            offset+=n as u64;out=&mut out[n as usize..];
+        } else {
+            let errno=(n<0).then(sys::errno);
+            if errno==Some(4) {continue}
+            usb_diag(stage,volume,requested,errno);
+            return Err(Error::Io)
+        }
+    }
+    Ok(())
+}
+
 const REPLICA_ROOT_BYTES:usize=1024;
 const REPLICA_STAMP_BYTES:usize=56;
 const REPLICA_MAX_ROOTS:usize=1;
@@ -153,10 +175,12 @@ impl LocalSlot {
 // Existing pack workers are the only callers. These are reusable read-only
 // descriptors, not extra worker threads or data buffers.
 static LOCAL_SLOTS:[LocalSlot;8]=[const{LocalSlot::new()};8];
-fn file_stamp(fd:c_int)->Result<[u64;7]>{
+fn file_stamp(fd:c_int,stage:u8,volume:Option<u16>,offset:Option<u64>)->Result<[u64;7]>{
     let mut st=super::index::Stat::default();
-    if unsafe{sys::real_physical_fstat(fd,(&mut st as *mut super::index::Stat).cast())}!=0
-        ||!st.is_reg()||st.st_size<0{return Err(Error::Io)}
+    if unsafe{sys::real_physical_fstat(fd,(&mut st as *mut super::index::Stat).cast())}!=0 {
+        usb_diag(stage,volume,offset,Some(sys::errno()));return Err(Error::Io)
+    }
+    if !st.is_reg()||st.st_size<0 {usb_diag(stage,volume,offset,None);return Err(Error::Io)}
     Ok([st.st_size as u64,st.st_dev as u64,st.st_ino as u64,
         st.st_mtim.tv_sec as u64,st.st_mtim.tv_nsec as u64,
         st.st_ctim.tv_sec as u64,st.st_ctim.tv_nsec as u64])
@@ -164,15 +188,15 @@ fn file_stamp(fd:c_int)->Result<[u64;7]>{
 fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
     PLAN_INIT.call_once(||{
         let fd=unsafe{sys::real_posix_open(c"/app0/banana-replicas.bin".as_ptr(),0,0)};
-        if fd<0{return}
+        if fd<0{usb_diag(telemetry::USB_PLAN_OPEN,None,None,Some(sys::errno()));return}
         let parsed=(||->Result<ReplicaPlan>{
-            let mut h=[0u8;32];read_exact_at(fd,&mut h,0)?;
-            if &h[..8]!=b"BREP0001"||h[14..16]!=[0;2]||h[16..32]!=index.archive_id()[..]{return Err(Error::Invalid)}
+            let mut h=[0u8;32];usb_read_exact_at(fd,&mut h,0,telemetry::USB_PLAN_READ,None,None)?;
+            if &h[..8]!=b"BREP0001"||h[14..16]!=[0;2]||h[16..32]!=index.archive_id()[..]{usb_diag(telemetry::USB_PLAN_IDENTITY,None,None,None);return Err(Error::Invalid)}
             let volumes=u32::from_le_bytes(h[8..12].try_into().unwrap());
             let roots=u16::from_le_bytes(h[12..14].try_into().unwrap())as usize;
-            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots==0||roots>REPLICA_MAX_ROOTS{return Err(Error::Invalid)}
+            if volumes!=index.volume_count()||volumes==0||volumes>4096||roots==0||roots>REPLICA_MAX_ROOTS{usb_diag(telemetry::USB_PLAN_GEOMETRY,None,None,None);return Err(Error::Invalid)}
             let stride=(2+REPLICA_ROOT_BYTES)as u64+u64::from(volumes)*REPLICA_STAMP_BYTES as u64;
-            if file_stamp(fd)?[0]!=32+stride*roots as u64{return Err(Error::Invalid)}
+            if file_stamp(fd,telemetry::USB_PLAN_SIZE,None,None)?[0]!=32+stride*roots as u64{usb_diag(telemetry::USB_PLAN_SIZE,None,None,None);return Err(Error::Invalid)}
             Ok(ReplicaPlan{fd,roots,volumes,stride})
         })();
         match parsed{
@@ -184,34 +208,39 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
 }
 fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>,index:&super::pack::zstd::ZstdIndex)->Result<()> {
     let v=u32::from(volume);
-    if root>=plan.roots||v>=plan.volumes{return Err(Error::OutOfRange)}
-    let expected=index.volume_size(v)?;
-    if offset.checked_add(len).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
+    let (vol,at)=(Some(volume),Some(offset));
+    if root>=plan.roots||v>=plan.volumes{usb_diag(telemetry::USB_RANGE,vol,at,None);return Err(Error::OutOfRange)}
+    let expected=index.volume_size(v).map_err(|e|{usb_diag(telemetry::USB_RANGE,vol,at,None);e})?;
+    if offset.checked_add(len).is_none_or(|end|end>expected){usb_diag(telemetry::USB_RANGE,vol,at,None);return Err(Error::OutOfRange)}
     if s.fd<0||s.root!=root||s.volume!=volume{
         s.close();
         let base=32+root as u64*plan.stride;
-        let mut rec=[0u8;2+REPLICA_ROOT_BYTES];read_exact_at(plan.fd,&mut rec,base)?;
+        let mut rec=[0u8;2+REPLICA_ROOT_BYTES];usb_read_exact_at(plan.fd,&mut rec,base,telemetry::USB_ROOT,vol,at)?;
         let n=u16::from_le_bytes([rec[0],rec[1]])as usize;
-        if n==0||n>960{return Err(Error::Invalid)}
+        if n==0||n>960{usb_diag(telemetry::USB_ROOT,vol,at,None);return Err(Error::Invalid)}
         let r=&rec[2..2+n];
         if r.len()<9 || !r.starts_with(b"/mnt/usb") || !(b'0'..=b'7').contains(&r[8]) || (r.len()>9 && r[9]!=b'/')||r.contains(&0)||core::str::from_utf8(r).is_err()
-            ||r[1..].split(|&c|c==b'/').any(|p|p.is_empty()||p==b"."||p==b".."){return Err(Error::Invalid)}
+            ||r[1..].split(|&c|c==b'/').any(|p|p.is_empty()||p==b"."||p==b".."){usb_diag(telemetry::USB_ROOT,vol,at,None);return Err(Error::Invalid)}
         let mut stamp_bytes=[0u8;REPLICA_STAMP_BYTES];
-        read_exact_at(plan.fd,&mut stamp_bytes,base+(2+REPLICA_ROOT_BYTES)as u64+u64::from(v)*REPLICA_STAMP_BYTES as u64)?;
+        usb_read_exact_at(plan.fd,&mut stamp_bytes,base+(2+REPLICA_ROOT_BYTES)as u64+u64::from(v)*REPLICA_STAMP_BYTES as u64,telemetry::USB_STAMP_RECORD,vol,at)?;
         let mut stamp=[0u64;7];
         for(i,x)in stamp.iter_mut().enumerate(){*x=u64::from_le_bytes(stamp_bytes[i*8..i*8+8].try_into().unwrap());}
-        if stamp[0]!=expected{return Err(Error::Invalid)}
-        let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(v,&mut name)?.as_bytes();
+        if stamp[0]!=expected{usb_diag(telemetry::USB_STAMP_RECORD,vol,at,None);return Err(Error::Invalid)}
+        let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(v,&mut name).map_err(|e|{usb_diag(telemetry::USB_RANGE,vol,at,None);e})?.as_bytes();
         let mut path=[0u8;1024];path[..n].copy_from_slice(r);path[n]=b'/';path[n+1..n+1+name.len()].copy_from_slice(name);
-        if !super::fd_cache::ampr_index_fd_cache_release_open_fd_budget_headroom(1){return Err(Error::Io)}
+        if !super::fd_cache::ampr_index_fd_cache_release_open_fd_budget_headroom(1){usb_diag(telemetry::USB_FD_BUDGET,vol,at,None);return Err(Error::Io)}
         let fd=unsafe{sys::real_posix_open(path.as_ptr().cast(),0,0)};
-        if fd<0{return Err(Error::Io)}
+        if fd<0{usb_diag(telemetry::USB_VOLUME_OPEN,vol,at,Some(sys::errno()));return Err(Error::Io)}
         super::fd_cache::ampr_index_fd_pack_note_open();
         s.fd=fd;s.root=root;s.volume=volume;s.stamp=stamp;
         // RC49: identity check only when opening a source.
-        if file_stamp(s.fd)?!=s.stamp{return Err(Error::Invalid)}
-        let mut header=[0u8;64];read_exact_at(fd,&mut header,0)?;
-        ampr_format::zstd::volume_header(&header,index,v)?;
+        let actual=file_stamp(s.fd,telemetry::USB_VOLUME_STAT,vol,at)?;
+        if actual!=s.stamp {
+            telemetry::usb_diagnostic(telemetry::USB_STAMP_MISMATCH,vol,at,None,Some((s.stamp,actual)));
+            return Err(Error::Invalid)
+        }
+        let mut header=[0u8;64];usb_read_exact_at(fd,&mut header,0,telemetry::USB_HEADER_READ,vol,at)?;
+        ampr_format::zstd::volume_header(&header,index,v).map_err(|e|{usb_diag(telemetry::USB_HEADER_INVALID,vol,at,None);e})?;
     }
     read(s.fd)
 }
@@ -220,12 +249,12 @@ fn local_read(s:&mut LocalState,plan:&ReplicaPlan,root:usize,volume:u16,offset:u
 // No PACK_M lock or shared pread queue. A failed partial read is overwritten
 // in full by the original reader before the window can become valid.
 fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>)->Result<()> {
-    let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
+    let index=super::pack::zstd::zstd_index().ok_or_else(||{usb_diag(telemetry::USB_INDEX,Some(volume),Some(offset),None);Error::Invalid})?;
     let plan=local_plan(index).ok_or(Error::Invalid)?;
     let key=1+u32::from(volume);
     let mut spins=0;
     loop {
-        if LOCAL_FAILED.load(Ordering::Acquire)!=0 {return Err(Error::Io)}
+        if LOCAL_FAILED.load(Ordering::Acquire)!=0 {usb_diag(telemetry::USB_DISABLED,Some(volume),Some(offset),None);return Err(Error::Io)}
         for pass in 0..2 {
             for slot in &LOCAL_SLOTS {
                 if pass==0 && slot.key.load(Ordering::Relaxed)!=key {continue}
@@ -248,7 +277,7 @@ fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>
 
 fn usb_read_one(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let len=out.len()as u64;
-    usb_read(volume,offset,len,&mut |fd|read_exact_at(fd,out,offset))
+    usb_read(volume,offset,len,&mut |fd|usb_read_exact_at(fd,out,offset,telemetry::USB_PREAD,Some(volume),Some(offset)))
 }
 
 /// Contiguous windows as one physical request, scattered straight into their
@@ -261,16 +290,23 @@ pub(crate) fn read_usb_vectored_for_dual(volume:u16,offset:u64,iov:&mut[SceKerne
     usb_read(volume,offset,len,&mut |fd|{
         let preadv=unsafe{sys::kernel_slot::<F>(sys::hook::preadv).or_else(||sys::resolve_kernel::<F>(c"preadv"))};
         match preadv {
-            Some(f)=>fill_vectored(iov,offset,|v,at|loop{
-                let n=unsafe{f(fd,v.as_ptr(),v.len()as c_int,at as i64)};
-                if n>=0||sys::errno()!=4{return n}
-            }),
+            Some(f)=>{
+                let result=fill_vectored(iov,offset,|v,at|loop{
+                    let n=unsafe{f(fd,v.as_ptr(),v.len()as c_int,at as i64)};
+                    let errno=(n<0).then(sys::errno);
+                    if errno==Some(4){continue}
+                    if n<=0{usb_diag(telemetry::USB_PREADV,Some(volume),Some(at),errno);}
+                    return n
+                });
+                if result.is_err(){usb_diag(telemetry::USB_PREADV,Some(volume),Some(offset),None);}
+                result
+            },
             // No preadv export: same bytes, one pread per window.
             None=>{
                 let mut at=offset;
                 for v in iov.iter() {
                     let out=unsafe{core::slice::from_raw_parts_mut(v.iov_base.cast::<u8>(),v.iov_len)};
-                    read_exact_at(fd,out,at)?;at+=v.iov_len as u64;
+                    usb_read_exact_at(fd,out,at,telemetry::USB_PREAD,Some(volume),Some(at))?;at+=v.iov_len as u64;
                 }
                 Ok(())
             }
@@ -529,6 +565,25 @@ fn cancel_ssd_build(
     ssd::control_cancel_copy();
 }
 
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+fn usb_diagnostic_log(cfg:&Config, d:&telemetry::UsbDiagnostic) {
+    use core::fmt::Write;
+    let mut line=LogLine{buf:[0;192],len:0};
+    let _=write!(line,"USB DIAG {}: volume={:?} offset={:?} errno={:?} sample_us={:?}\n",
+        telemetry::usb_stage_name(d.stage),d.volume,d.offset,d.errno,(d.sample_us!=0).then_some(d.sample_us));
+    log_inner(cfg,&line.buf[..line.len],true);
+    if let Some((expected,actual))=d.stamps {
+        let fields=["size","dev","ino","mtime_sec","mtime_nsec","ctime_sec","ctime_nsec"];
+        for i in 0..fields.len() {
+            let mut line=LogLine{buf:[0;192],len:0};
+            let _=write!(line,"USB DIAG stamp volume={:?} {} expected={} actual={}\n",
+                d.volume,fields[i],expected[i],actual[i]);
+            log_inner(cfg,&line.buf[..line.len],true);
+        }
+    }
+}
+
 /// Dedicated CONTROL sender. DATA connections are unchanged.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn telemetry_run(
@@ -581,6 +636,10 @@ pub(crate) fn telemetry_run(
     let mut conn: Option<Conn> = None;
     let mut stream_mode: Option<bool> = None;
     let mut stream_sequence = 0u64;
+    let mut stream_usb_diagnostics = false;
+    let mut usb_diag_sent = 0u32;
+    let mut usb_diag_logged = 0u32;
+    let mut next_usb_diag_retry = 0u64;
     let mut id = 0u32;
 
     let mut next_sync = 0u64;
@@ -643,6 +702,15 @@ pub(crate) fn telemetry_run(
         // Publish locally even if CONTROL is absent or reconnecting.
         if now >= next_io {
             next_io = now.saturating_add(SYNC_NS);
+            for i in 0..telemetry::USB_STAGE_COUNT {
+                let bit=1u32<<i;
+                if usb_diag_logged&bit==0 {
+                    if let Some(d)=telemetry::usb_diagnostic_at(i) {
+                        usb_diagnostic_log(cfg,&d);
+                        usb_diag_logged|=bit;
+                    }
+                }
+            }
             let rows = io_totals();
             let stamp = sys::monotonic_ns() / 1000;
             let (previous_stamp, previous_rows) = io_previous;
@@ -1206,6 +1274,18 @@ pub(crate) fn telemetry_run(
                 let opened = (|| -> Result<bool> {
                     let Some(n) = telemetry::raw_open(&mut body, &archive, session, root)
                     else { return Ok(false) };
+                    // Try MTS2 first. Older servers reject it without binding
+                    // a stream; then use their original MTS1 (or OP9).
+                    stream_usb_diagnostics=false;
+                    usb_diag_sent=0;
+                    body[..4].copy_from_slice(b"MTS2");
+                    c.reset()?;
+                    id = id.wrapping_add(1);
+                    if banana_wire::fetch(c,id,banana_wire::OP_STREAM_OPEN,&body[..n],&mut [])?==Some(0) {
+                        stream_usb_diagnostics=true;
+                        return Ok(true)
+                    }
+                    body[..4].copy_from_slice(b"MTS1");
                     c.reset()?;
                     id = id.wrapping_add(1);
                     Ok(banana_wire::fetch(c, id, banana_wire::OP_STREAM_OPEN,
@@ -1263,6 +1343,29 @@ pub(crate) fn telemetry_run(
                 // Preserve the existing measured wait counter during the
                 // transport migration. Idle ticks are not synthetic reads.
                 if !transport_error && sys::monotonic_ns() >= next_wait_sample {
+                    // Retry immutable observations at low rate because one-way
+                    // telemetry may be dropped by the server's bounded queue.
+                    // Server deduplicates by archive/session/stage.
+                    if stream_usb_diagnostics {
+                        let stamp=sys::monotonic_ns();
+                        if stamp>=next_usb_diag_retry {
+                            usb_diag_sent=0;
+                            next_usb_diag_retry=stamp.saturating_add(10*SYNC_NS);
+                        }
+                        for i in 0..telemetry::USB_STAGE_COUNT {
+                            let bit=1u32<<i;
+                            if usb_diag_sent&bit!=0 {continue}
+                            let Some(d)=telemetry::usb_diagnostic_at(i) else {continue};
+                            let Some(seq)=stream_sequence.checked_add(1) else {transport_error=true;break};
+                            let Some(len)=telemetry::raw_usb_diagnostic(&mut raw,seq,TELEMETRY.dropped(),&d) else {transport_error=true;break};
+                            stream_sequence=seq;
+                            if c.reset().and_then(|_|banana_wire::stream_record(c,&raw[..len])).is_err() {
+                                transport_error=true;break
+                            }
+                            usb_diag_sent|=bit;
+                        }
+                    }
+                    if !transport_error {
                     let (mode, _) = status();
                     let measurement_mode = if mode == 1 && split_enabled() { 2 } else { mode };
                     let stamp = sys::monotonic_ns();
@@ -1281,6 +1384,7 @@ pub(crate) fn telemetry_run(
                             transport_error = true;
                         }
                     } else { transport_error = true; }
+                    }
                 }
             }
             if transport_error {

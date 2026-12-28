@@ -281,16 +281,21 @@ fn replica_file(p:&Path)->io::Result<(fs::File,ReplicaStamp)> {
     Ok((f,replica_stamp(&after)))
 }
 fn compare_index(a:&Path,b:&Path,blocked:&impl Fn()->bool)->io::Result<bool>{
-    let(mut a,sa)=replica_file(a)?;let(mut b,sb)=replica_file(b)?;
-    if sa[0]!=sb[0]{return Ok(false)}
+    let ap=a;
+    let bp=b;
+    let(mut a,sa)=replica_file(ap).map_err(|e|err(format!("{}: {e}",ap.display())))?;
+    let(mut b,sb)=replica_file(bp).map_err(|e|err(format!("{}: {e}",bp.display())))?;
+    if sa[0]!=sb[0]{return Err(err(format!("index size mismatch: expected {}, actual {}",sa[0],sb[0])))}
     let mut x=vec![0u8;65536];let mut y=vec![0u8;65536];let mut left=sa[0];
     while left!=0{
         if blocked(){return Err(err("engine hold during replica verification"))}
         let n=left.min(x.len()as u64)as usize;
-        a.read_exact(&mut x[..n])?;b.read_exact(&mut y[..n])?;
-        if x[..n]!=y[..n]{return Ok(false)}left-=n as u64;
+        a.read_exact(&mut x[..n]).map_err(|e|err(format!("{}: {e}",ap.display())))?;
+        b.read_exact(&mut y[..n]).map_err(|e|err(format!("{}: {e}",bp.display())))?;
+        if x[..n]!=y[..n]{return Err(err(format!("index content mismatch at range starting {}",sa[0]-left)))}left-=n as u64;
     }
-    Ok(replica_stamp(&a.metadata()?)==sa&&replica_stamp(&b.metadata()?)==sb)
+    if replica_stamp(&a.metadata().map_err(|e|err(format!("{}: {e}",ap.display())))?)==sa
+        &&replica_stamp(&b.metadata().map_err(|e|err(format!("{}: {e}",bp.display())))?)==sb {Ok(true)}else{Err(err("index metadata changed during comparison"))}
 }
 fn encode_replica_plan(archive_id:[u8;16],volumes:usize,roots:&[(String,Vec<ReplicaStamp>)])->io::Result<Vec<u8>> {
     if volumes==0||volumes>4096||roots.len()>REPLICA_MAX_ROOTS{return Err(err("invalid replica plan geometry"))}
@@ -309,38 +314,91 @@ pub(crate) fn split_plan(cfg:&Value,app0:&Path,candidates:&[PathBuf],blocked:imp
     let volumes=archive["volumes"].as_array().ok_or_else(||err("Missing volume list"))?;
     if volumes.is_empty() || volumes.len()>4096 {return Err(err("Invalid volume count"))}
     let index=app0.join("ampr_zstd.index");
-    let (mut file,stamp)=replica_file(&index)?;
+    let (mut file,stamp)=replica_file(&index).map_err(|e|err(format!("{}: {e}",index.display())))?;
     let mut h=[0u8;40];
-    file.read_exact(&mut h)?;
-    if &h[..8]!=b"AMPRZPK1" {return Err(err("Invalid index"))}
+    file.read_exact(&mut h).map_err(|e|err(format!("{}: {e}",index.display())))?;
+    if &h[..8]!=b"AMPRZPK1" {return Err(err(format!("{}: invalid index",index.display())))}
     let mut id=[0;16];
     id.copy_from_slice(&h[24..40]);
+    let mut last_failure="No scanned USB copy for this title".to_owned();
     for root in candidates {
         if blocked(){return Err(err("Close active game first"))}
-        if !(0..=7).any(|i|root.starts_with(format!("/mnt/usb{i}"))) || fs::canonicalize(root).ok().as_ref()!=Some(root){continue}
-        let Some(name)=root.to_str().filter(|n|n.len()<=960) else {continue};
-        match compare_index(&index,&root.join("ampr_zstd.index"),&blocked) {
+        if !(0..=7).any(|i|root.starts_with(format!("/mnt/usb{i}"))) {
+            last_failure=format!("{}: not a USB root",root.display());continue
+        }
+        match fs::canonicalize(root) {
+            Ok(path) if &path==root=>{},
+            Ok(_)=>{last_failure=format!("{}: noncanonical replica root",root.display());continue},
+            Err(e)=>{last_failure=format!("{}: {e}",root.display());continue},
+        }
+        let Some(name)=root.to_str().filter(|n|n.len()<=960) else {
+            last_failure=format!("{}: USB root encoding/length invalid",root.display());continue
+        };
+        let usb_index=root.join("ampr_zstd.index");
+        match compare_index(&index,&usb_index,&blocked) {
             Ok(true)=>{},
             _ if blocked()=>return Err(err("Close active game first")),
-            _=>continue,
+            Ok(false)=>{last_failure=format!("{}: index comparison failed",usb_index.display());continue},
+            Err(e)=>{last_failure=format!("{}: {e}",usb_index.display());continue},
         }
         let mut stamps=Vec::with_capacity(volumes.len());
         for (i,v) in volumes.iter().enumerate() {
             if blocked(){return Err(err("Close active game first"))}
             let filename=format!("ampr_zstd-{i:03}.pak");
-            if v["name"].as_str()!=Some(filename.as_str()){return Err(err("Wrong volume order"))}
-            let Ok((mut f,st))=replica_file(&root.join(filename)) else {break};
+            let path=root.join(&filename);
+            if v["name"].as_str()!=Some(filename.as_str()){return Err(err(format!("{}: wrong volume order",path.display())))}
+            let (mut f,st)=match replica_file(&path) {
+                Ok(pair)=>pair,
+                Err(e)=>{last_failure=format!("{}: {e}",path.display());break},
+            };
             let mut header=[0u8;64];
-            if st[0]!=num(v,"size")? || f.read_exact(&mut header).is_err() || &header[..8]!=b"AMPRZDT1"
-                || header[24..40]!=id[..] || u32le(&header,16)?!=i as u32 || u32le(&header,20)?!=volumes.len() as u32 {break}
+            let expected_size=num(v,"size")?;
+            if st[0]!=expected_size {
+                last_failure=format!("{}: size mismatch: expected {}, actual {}",path.display(),expected_size,st[0]);break
+            }
+            if let Err(e)=f.read_exact(&mut header) {
+                last_failure=format!("{}: volume header read: {e}",path.display());break
+            }
+            if &header[..8]!=b"AMPRZDT1"||header[24..40]!=id[..]
+                ||u32le(&header,16)?!=i as u32||u32le(&header,20)?!=volumes.len() as u32 {
+                last_failure=format!("{}: volume header identity/geometry mismatch",path.display());break
+            }
             let expected=u32le(&header,60)?;
             header[60..64].fill(0);
-            if crc(&header)!=expected || num(v,"header_crc32")?!=u64::from(expected) || replica_stamp(&f.metadata()?)!=st {break}
+            if crc(&header)!=expected || num(v,"header_crc32")?!=u64::from(expected) {
+                last_failure=format!("{}: header CRC mismatch",path.display());break
+            }
+            if replica_stamp(&f.metadata().map_err(|e|err(format!("{}: {e}",path.display())))?)!=st {
+                last_failure=format!("{}: file stamp changed during verification",path.display());break
+            }
             stamps.push(st);
         }
-        if stamps.len()==volumes.len() && replica_stamp(&fs::symlink_metadata(&index)?)==stamp {
-            return encode_replica_plan(id,volumes.len(),&[(name.to_owned(),stamps)])
+        if stamps.len()==volumes.len() {
+            if replica_stamp(&fs::symlink_metadata(&index).map_err(|e|err(format!("{}: {e}",index.display())))?)==stamp {
+                return encode_replica_plan(id,volumes.len(),&[(name.to_owned(),stamps)])
+            }
+            last_failure=format!("{}: staged index stamp changed during verification",index.display());
         }
     }
-    Err(err("Dual requires a scanned USB copy with matching ZSTD index and volume headers"))
+    Err(err(format!("Dual requires a scanned USB copy with matching ZSTD index and volume headers; {last_failure}")))
+}
+
+#[cfg(test)]
+mod usb_preflight_tests {
+    use super::*;
+    #[test]
+    fn usb_index_mismatch_reports_size_or_contents() {
+        let dir=std::env::temp_dir().join(format!("monkey-usb-diag-{}-{}",std::process::id(),now()));
+        fs::create_dir(&dir).unwrap();
+        let a=dir.join("a.index");
+        let b=dir.join("b.index");
+        fs::write(&a,b"abcd").unwrap();
+        fs::write(&b,b"abc").unwrap();
+        assert!(compare_index(&a,&b,&||false).unwrap_err().to_string().contains("size mismatch"));
+        fs::write(&b,b"abce").unwrap();
+        assert!(compare_index(&a,&b,&||false).unwrap_err().to_string().contains("content mismatch"));
+        fs::write(&b,b"abcd").unwrap();
+        assert!(compare_index(&a,&b,&||false).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -268,7 +268,8 @@ mod tests {
         u32::from_be_bytes(header[4..8].try_into().unwrap())
     }
 
-    fn stream_sync(client: &mut TcpStream) {
+    fn stream_sync(client: &mut TcpStream) {stream_sync_version(client,false)}
+    fn stream_sync_version(client: &mut TcpStream, diagnostic:bool) {
         use crate::control_wire::{SyncRequest, UNKNOWN_U32, UNKNOWN_U64, MAX_BODY};
         let sync = SyncRequest {
             archive: [42;16], session: 123, sequence: 1, ack_id: 0,
@@ -288,7 +289,8 @@ mod tests {
         let n=u32::from_be_bytes(reply[20..24].try_into().unwrap()) as usize;
         assert_eq!(n,crate::control_wire::REPLY_LEN);
         client.read_exact(&mut vec![0;n]).unwrap();
-        let request=crate::control_stream::tests::open_request();
+        let mut request=crate::control_stream::tests::open_request();
+        if diagnostic {request.payload[..4].copy_from_slice(b"MTS2");}
         client.write_all(&frame(request.op,11,&request.payload)).unwrap();
         assert_eq!(response(client,11),STATUS_OK);
     }
@@ -320,6 +322,25 @@ mod tests {
             assert_eq!(b.events[0].latency_us,400);
         }
         assert_eq!(rx.try_receive().unwrap(),vec![7]);
+        drop(client);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn usb_diagnostic_is_one_way_and_internal_marker_cannot_be_spoofed() {
+        let (tx,rx)=channel(8);
+        let dispatcher=ControlDispatcher::new(tx);
+        let (mut client,server)=socket_pair();
+        let worker=thread::spawn(move || handle(server,&dispatcher));
+        stream_sync_version(&mut client,true);
+        let wire=crate::control_stream::tests::diagnostic_wire(1);
+        client.write_all(&frame(crate::control_stream::OP_STREAM_RECORD,0,&wire)).unwrap();
+        let internal=crate::control_stream::tests::diagnostic_internal();
+        client.write_all(&frame(OP_TELEMETRY,99,&internal)).unwrap();
+        assert_eq!(response(&mut client,99),STATUS_INVALID);
+        let received=rx.try_receive().unwrap();
+        assert_eq!(received,internal);
+        assert!(rx.try_receive().is_err());
         drop(client);
         worker.join().unwrap().unwrap();
     }
