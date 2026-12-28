@@ -375,9 +375,65 @@ impl Session {
         else {
             return;
         };
-        let aliases = if crate::network_launch::owned(&self.tid) {Vec::new()}else{crate::storage::mounted_aliases()};
+        let network = crate::network_launch::owned(&self.tid);
+
+        let aliases = if network {
+            crate::network_launch::usb_mounts(&self.tid)
+        } else {
+            crate::storage::mounted_aliases()
+        };
+
         for from in std::iter::once("/data".to_string()).chain(aliases) {
-            self.mount_dir(&format!("{}{from}", root.display()), &from, 0);
+            let path = format!("{}{from}", root.display());
+
+            if !network || from == "/data" {
+                self.mount_dir(&path, &from, 0);
+                continue;
+            }
+
+            // Do not replace a conflicting existing mount.
+            if let Ok(t) = top_mount(&path) {
+                if t.on == path {
+                    if t.fstype == "nullfs" && t.from == from && t.rdonly {
+                        if !self.data.iter().any(|(p,id)| {
+                            p == &path && same_fsid(id,&t.fsid)
+                        }) {
+                            self.data.push((path.clone(),t.fsid));
+                        }
+                    } else {
+                        tlog!("{} USB mount conflict: {}", self.tid, path);
+                    }
+                    continue;
+                }
+            }
+
+            let before = self.data.len();
+
+            self.mount_dir(
+                &path,
+                &from,
+                libc::MNT_RDONLY as i32,
+            );
+
+            // Verify the identity and read-only state of a new mount.
+            if self.data.len() > before {
+                let (_,fsid) = self.data.last().unwrap();
+
+                if !top_mount(&path).is_ok_and(|t| {
+                    t.on == path
+                        && t.from == from
+                        && t.fstype == "nullfs"
+                        && t.rdonly
+                        && same_fsid(fsid,&t.fsid)
+                }) {
+                    tlog!("{} USB read-only mount verification failed: {}",
+                        self.tid,path);
+
+                    if unmount_fsid(fsid,0).is_ok() {
+                        self.data.pop();
+                    }
+                }
+            }
         }
         // Writable /app0 (the game's files: the dump folder, or the pkg cache), then the pkg's folder
         // at /app0/kraken (ng finds the .pkg there). Both on top of the system's /app0.
@@ -864,10 +920,24 @@ impl Watcher {
             }
             // Ours only: from == the alias itself (ShellCore's own /data is from /user/data).
             let root = format!("{SANDBOX_ROOT}/{name}");
-            let aliases = if crate::network_launch::owned(&tid) {Vec::new()}else{crate::storage::mounted_aliases()};
+            let network = crate::network_launch::owned(&tid);
+
+            // Adoption follows existing mount identities, even if
+            // the locator or physical USB drive has disappeared.
+            let aliases = if network {
+                (0..8).map(|i| format!("/mnt/usb{i}")).collect()
+            } else {
+                crate::storage::mounted_aliases()
+            };
+
             for from in std::iter::once("/data".to_string()).chain(aliases) {
                 let path = format!("{root}{from}");
-                for m in all.iter().filter(|m| m.on == path && m.fstype == "nullfs" && m.from == from) {
+                for m in all.iter().filter(|m| {
+                    m.on == path
+                        && m.fstype == "nullfs"
+                        && m.from == from
+                        && (!network || from == "/data" || m.rdonly)
+                }) {
                     s.data.push((path.clone(), m.fsid));
                 }
             }

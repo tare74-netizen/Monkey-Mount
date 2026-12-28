@@ -39,6 +39,167 @@ fn record(tid:&str)->PathBuf{Path::new(ROOT).join("registered").join(format!("{t
 // Even a damaged/pending ownership record protects the title from the local
 // scanner. The watcher only uses a fully verified, registered owner.
 pub(crate) fn owned(tid:&str)->bool{valid_tid(tid)&&!matches!(fs::symlink_metadata(record(tid)),Err(e) if e.kind()==io::ErrorKind::NotFound)}
+
+// Validate the existing locator against the shared archive index.
+// No additional archive map and no runtime file identity comparison.
+fn usb_locator_root<'a>(
+    b: &'a [u8],
+    index: &[u8;128],
+) -> Option<(&'a str, &'a str)> {
+    const BASE:usize = 32 + 2 + 1024;
+
+    if b.len() < BASE || &index[..8] != b"AMPRZPK1" {
+        return None;
+    }
+
+    let legacy = &b[..8] == b"BREP0001";
+
+    if !legacy && &b[..8] != b"BUSB0001" {
+        return None;
+    }
+
+    let volumes = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
+
+    if volumes == 0
+        || volumes > 4096
+        || b[8..12] != index[20..24]
+        || b[12..16] != [1,0,0,0]
+        || b[16..32] != index[24..40]
+    {
+        return None;
+    }
+
+    let expected = BASE + if legacy { volumes * 56 } else { 0 };
+
+    if b.len() != expected {
+        return None;
+    }
+
+    let n = u16::from_le_bytes(b[32..34].try_into().ok()?) as usize;
+
+    if !(9..=960).contains(&n)
+        || b[34+n..BASE].iter().any(|&v| v != 0)
+    {
+        return None;
+    }
+
+    let root = core::str::from_utf8(&b[34..34+n]).ok()?;
+    let r = root.as_bytes();
+
+    if !r.starts_with(b"/mnt/usb")
+        || !(b'0'..=b'7').contains(&r[8])
+        || (r.len() > 9 && r[9] != b'/')
+        || r.contains(&0)
+        || root[1..].split('/').any(|p| {
+            p.is_empty() || p == "." || p == ".."
+        })
+    {
+        return None;
+    }
+
+    Some((root, &root[..9]))
+}
+
+fn usb_open_input(path:&Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+
+    if !f.metadata()?.is_file() {
+        return Err(error("Invalid USB source input"));
+    }
+
+    Ok(f)
+}
+
+fn usb_index_header(path:&Path) -> io::Result<([u8;128],u64)> {
+    use std::io::Read;
+
+    let mut f = usb_open_input(path)?;
+    let len = f.metadata()?.len();
+
+    if len < 128 {
+        return Err(error("Invalid USB index size"));
+    }
+
+    let mut header = [0u8;128];
+    f.read_exact(&mut header)?;
+
+    Ok((header,len))
+}
+
+/// Only the selected, present USB source of an installed Dual title.
+pub(crate) fn usb_mounts(tid:&str) -> Vec<String> {
+    use std::io::Read;
+
+    let selected = (|| -> Option<String> {
+        let owner = read_record(tid).ok()?;
+
+        if owner["status"] != "installed"
+            || owner["read_mode"] != "split"
+        {
+            return None;
+        }
+
+        let app0 = owner_path(tid,&owner).ok()?;
+
+        let mut cfg = [0u8;20];
+
+        usb_open_input(&app0.join("banana-network.bin"))
+            .ok()?
+            .read_exact(&mut cfg)
+            .ok()?;
+
+        if &cfg[..8] != b"BNET0001" || cfg[15] & 0x40 == 0 {
+            return None;
+        }
+
+        let staged = usb_index_header(
+            &app0.join("ampr_zstd.index")
+        ).ok()?;
+
+        let mut b = Vec::new();
+
+        usb_open_input(&app0.join("banana-replicas.bin"))
+            .ok()?
+            .take((1058 + 4096 * 56 + 1) as u64)
+            .read_to_end(&mut b)
+            .ok()?;
+
+        let (root,alias) = usb_locator_root(&b,&staged.0)?;
+
+        if !crate::storage::mounted_aliases()
+            .iter()
+            .any(|p| p == alias)
+        {
+            return None;
+        }
+
+        let root = Path::new(root);
+
+        if fs::canonicalize(root).ok().as_deref() != Some(root) {
+            return None;
+        }
+
+        // Fast launch-time identity check only.
+        // Full replica verification remains in the existing preflight.
+        let usb = usb_index_header(
+            &root.join("ampr_zstd.index")
+        ).ok()?;
+
+        if usb != staged {
+            return None;
+        }
+
+        Some(alias.to_owned())
+    })();
+
+    selected.into_iter().collect()
+}
+
 fn read_record(tid:&str)->io::Result<Value>{if !valid_tid(tid){return Err(error("invalid network title"))}network::read_json_file(&record(tid),65536)}
 fn owner_path(tid:&str,v:&Value)->io::Result<PathBuf>{
     let p=PathBuf::from(network::string(v,"app0")?);let games=Path::new(ROOT).join("games");
@@ -172,6 +333,19 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
         flags | 0x40
     } else {
+        // A newly prepared Single mount must not retain an old
+        // Dual source locator from a reused staging cache.
+        let locator = app0.join("banana-replicas.bin");
+
+        match fs::symlink_metadata(&locator) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+                fs::remove_file(&locator)?;
+            }
+            Ok(_) => return Err(error("Unsafe stale USB locator")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+
         // Single uses the shared settings for SSD assist, telemetry and I/O monitoring.
         let saved=crate::dual_free::saved_text();
         let conf=app0.join("banana-dual.conf");
