@@ -995,9 +995,8 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
             // Readers take it. Drain here when FREE is off, they could not
             // start, or shutdown has begun.
             if !unsafe { dual_readers::ensure(sp) } || WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-                if !unsafe { super::fd_read::dual_drain_one_lan(sp) } {
-                    unsafe { super::fd_read::dual_drain_one_usb(sp, 8 * 1024 * 1024) };
-                }
+                // The inline fallback is LAN/SSD only. USB is never a game reader.
+                unsafe { super::fd_read::dual_drain_one_lan(sp) };
             }
         }
         if notify_workers {
@@ -1340,13 +1339,13 @@ mod tests {
     }
 }
 
-/// Independent Dual readers: one USB and 1-4 LAN, sharing the claimable
+/// Independent FREE readers: one optional SSD and 1-4 LAN, sharing the claimable
 /// windows. Started by the first Dual window; Single mode never gets here.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) mod dual_readers {
     use super::*;
     use crate::rt::banana_network::usb_gate::UsbGate;
-    use crate::rt::banana_network::{dual_config, dual_report_active, telemetry_run, usb_release, UsbAdaptive};
+    use crate::rt::banana_network::{dual_config, dual_report_active, telemetry_run};
     use core::sync::atomic::AtomicPtr;
 
     const COUNT: usize = 7;
@@ -1377,136 +1376,26 @@ pub(crate) mod dual_readers {
         }
     }
 
-    /// `wait_for_work` for the USB reader, which also parks here on request.
-    /// LAN readers go on claiming windows meanwhile.
-    unsafe fn wait_for_usb_work(sp: *mut PackState) -> bool {
-        loop {
-            if USB_GATE.pause_requested() {
-                // Finish releasing physical USB descriptors before
-                // allowing the builder to observe PARKED.
-                usb_release();
-                let _ = USB_GATE.acknowledge();
-            }
-            let mut g = PACK_M.lock();
-            if USB_GATE.running()
-                && unsafe { super::super::schedule::dual_head_locked(sp) }.is_some()
-            {
-                return true;
-            }
-            if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-                return false;
-            }
-            // Recheck under PACK_M: a pause request broadcasts while holding it.
-            if !USB_GATE.pause_requested() {
-                DUAL_CV.wait(&mut g);
-            }
-        }
-    }
-
-    /// Stops new FREE USB claims under the same lock as the claim.
-    /// The caller owns the SSD builder reservation only on success.
+    // USB is reserved for the copy worker for this mount. No reader
+    // handshake or physical USB I/O is needed under PACK_M.
     pub(crate) fn pause_usb() -> bool {
         let _g = PACK_M.lock();
-
         if WORKER_STOP_REQUESTED.load(Ordering::Acquire)
             || STATE.load(Ordering::Acquire) != READY
             || !USB_GATE.request()
         {
             return false;
         }
-
-        DUAL_CV.notify_all();
+        if !USB_GATE.acknowledge() {
+            USB_GATE.resume();
+            return false;
+        }
         true
     }
 
-    /// Called by the FREE reader with PACK_M already held.
-    pub(crate) fn usb_claim_allowed() -> bool {
-        USB_GATE.running()
-    }
-
-    /// Release only a runtime mode reservation, never the SSD builder.
-    fn restore_runtime_mode() {
-        let _g = PACK_M.lock();
-
-        if USB_GATE.resume_mode() {
-            DUAL_CV.notify_all();
-        }
-    }
-
-    /// Keep the existing shared FREE queue and LAN readers.
-    /// Mode 1 parks USB; mode 2 restores its normal participation.
-    ///
-    /// The control thread waits only for a bounded reader handshake.
-    /// It never waits with PACK_M held and never performs disk I/O.
-    fn apply_runtime_mode(
-        mode: u8,
-        deadline: u64,
-        sleep: &dyn Fn(u32),
-    ) -> bool {
-        let now = crate::rt::sys::monotonic_ns();
-
-        if now == 0 || now >= deadline || !matches!(mode, 1 | 2) {
-            return false;
-        }
-
-        // Do not monopolize the CONTROL telemetry sender.
-        let until = deadline.min(now.saturating_add(500_000_000));
-
-        {
-            let _g = PACK_M.lock();
-            let now = crate::rt::sys::monotonic_ns();
-
-            if now == 0
-                || now >= until
-                || STATE.load(Ordering::Acquire) != READY
-                || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
-            {
-                return false;
-            }
-
-            if mode == 2 {
-                if USB_GATE.running() {
-                    return true;
-                }
-
-                if USB_GATE.resume_mode() {
-                    DUAL_CV.notify_all();
-                    return true;
-                }
-
-                // Builder ownership cannot be overridden.
-                return false;
-            }
-
-            if USB_GATE.mode_parked() {
-                return true;
-            }
-
-            if !USB_GATE.request_mode() {
-                return false;
-            }
-
-            DUAL_CV.notify_all();
-        }
-
-        loop {
-            let now = crate::rt::sys::monotonic_ns();
-
-            if now == 0
-                || now >= until
-                || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
-            {
-                restore_runtime_mode();
-                return false;
-            }
-
-            if USB_GATE.mode_parked() {
-                return true;
-            }
-
-            sleep(10);
-        }
-    }
+    // Legacy automatic Single/Dual commands must not reattach USB.
+    fn restore_runtime_mode() {}
+    fn apply_runtime_mode(_: u8, _: u64, _: &dyn Fn(u32)) -> bool { false }
 
     pub(crate) fn usb_parked() -> bool {
         USB_GATE.parked()
@@ -1515,6 +1404,7 @@ pub(crate) mod dual_readers {
     pub(crate) fn resume_usb() {
         let _g = PACK_M.lock();
         USB_GATE.resume();
+        // A newly published SSD range is eligible immediately.
         DUAL_CV.notify_all();
     }
 
@@ -1587,28 +1477,14 @@ pub(crate) mod dual_readers {
         let status = || {
             let ready = STATE.load(Ordering::Acquire) == READY;
 
-            let mode = if !crate::rt::banana_network::split_enabled()
-                || (ready && USB_GATE.mode_parked())
-            {
-                1
-            } else if ready {
-                2
-            } else {
-                0
-            };
-
-            // USB state describes the reader assignment, not a physical
-            // device health check. Unknown when not established.
-            let usb = if ready
-                && !USB_GATE.running()
-                && crate::rt::banana_network::ssd::control_worker_active()
-            {
-                // Builder owns the USB reservation, including parking.
+            use ampr_format::control_wire::USB_FILLER_READY;
+            let mode = if !crate::rt::banana_network::split_enabled() { 1 }
+                else if ready { 2 } else { 0 };
+            // 6 = available exclusively for SSD building; 4 = copy active.
+            let usb = if ready && crate::rt::banana_network::ssd::control_worker_active() {
                 4
-            } else if ready && (USB_GATE.parked() || USB_GATE.mode_parked()) {
-                3
-            } else if ready && USB_GATE.running() {
-                2
+            } else if ready && crate::rt::banana_network::ssd::control_worker_ready() {
+                USB_FILLER_READY
             } else {
                 0
             };
@@ -1662,16 +1538,20 @@ pub(crate) mod dual_readers {
         }
     }
 
-    unsafe extern "C" fn usb(arg: *mut c_void) -> *mut c_void {
+    unsafe extern "C" fn ssd(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
-        // Settings are validated by the parser, so this is always Some.
-        let Some(mut adaptive) = UsbAdaptive::new(dual_config().usb) else {
-            return core::ptr::null_mut();
-        };
-        while unsafe { wait_for_usb_work(sp) } {
-            unsafe { super::super::fd_read::dual_drain_usb(sp, 0, Some(&mut adaptive)) };
+        loop {
+            {
+                let mut g = PACK_M.lock();
+                while unsafe { super::super::schedule::dual_ssd_head_locked(sp) }.is_none() {
+                    if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
+                        return core::ptr::null_mut();
+                    }
+                    DUAL_CV.wait(&mut g);
+                }
+            }
+            unsafe { super::super::fd_read::dual_drain_one_ssd(sp) };
         }
-        core::ptr::null_mut()
     }
 
     unsafe extern "C" fn lan(arg: *mut c_void) -> *mut c_void {
@@ -1682,7 +1562,7 @@ pub(crate) mod dual_readers {
         core::ptr::null_mut()
     }
 
-    /// True when the USB reader and at least one LAN reader are running.
+    /// LAN is primary; SSD is optional. USB only has its copy worker.
     pub(crate) unsafe fn ensure(sp: *mut PackState) -> bool {
         if let Err(state) =
             STATE.compare_exchange(NONE, STARTING, Ordering::AcqRel, Ordering::Acquire)
@@ -1690,42 +1570,41 @@ pub(crate) mod dual_readers {
             return state == READY;
         }
         let config = dual_config();
-        let (mut usb_count, mut lan_count) = (0, 0);
+        let mut lan_count = 0;
         if config.free && !WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-            for i in 0..1 + config.lan_lanes as usize {
-                // Within the runtime thread budget; one of each is always allowed.
+            for i in 0..config.lan_lanes as usize {
                 if !crate::rt::thread_hooks::reserve(i <= 1) {
                     break;
                 }
                 let mut thread: *mut c_void = core::ptr::null_mut();
-                // create_counted releases the slot on failure and on return.
                 let rc = unsafe {
                     crate::rt::thread_hooks::create_counted(
-                        &mut thread,
-                        if i == 0 { usb } else { lan },
-                        sp.cast(),
-                        c"ampr_dual_read".as_ptr(),
-                        worker_stack(),
+                        &mut thread, lan, sp.cast(),
+                        c"ampr_dual_read".as_ptr(), worker_stack(),
                     )
                 };
-                if rc != 0 {
-                    break;
-                }
+                if rc != 0 { break; }
                 THREADS[i].store(thread, Ordering::Release);
-                if i == 0 {
-                    usb_count = 1;
-                } else {
-                    lan_count += 1;
-                }
+                lan_count += 1;
             }
         }
-        let ready = usb_count != 0 && lan_count != 0;
+        let ready = lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
         ensure_control();
-        if ready {
-            ensure_ssd_copy_worker();
+        if ready && config.ssd && !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            && crate::rt::thread_hooks::reserve(false)
+        {
+            let mut thread: *mut c_void = core::ptr::null_mut();
+            let rc = unsafe {
+                crate::rt::thread_hooks::create_counted(
+                    &mut thread, ssd, sp.cast(),
+                    c"ampr_ssd_read".as_ptr(), worker_stack(),
+                )
+            };
+            if rc == 0 { THREADS[4].store(thread, Ordering::Release); }
         }
-        dual_report_active(&config, usb_count, lan_count);
+        if ready { ensure_ssd_copy_worker(); }
+        dual_report_active(&config, 0, lan_count);
         ready
     }
 

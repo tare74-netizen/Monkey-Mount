@@ -439,28 +439,10 @@ pub(crate) fn read_usb_locked_for_dual(volume: u16, offset: u64, out: &mut [u8])
 }
 
 pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
-    let start=sys::monotonic_ns();
-    let ticket=ROUTES.take(LOCAL_FAILED.load(Ordering::Acquire)==0);
-    let mut used_usb=false;
-    if ticket.local || LAN_FAILED.load(Ordering::Acquire)!=0 {
-        let _io=USB_IO.lock();
-        if usb_read_one(volume,offset,out).is_ok(){used_usb=true;}
-        else if LOCAL_FAILED.swap(1,Ordering::AcqRel)==0 {
-            if let Ok(cfg)=config(){log(cfg,b"Dual USB unavailable, retrying full range over LAN\n");}
-        }
-    }
-    // A partial USB failure must be fully overwritten before success.
-    let mut r=if used_usb{Ok(())}else{read_zstd(volume,offset,out)};
-    if r.is_err() && LOCAL_FAILED.load(Ordering::Acquire)==0 {
-        let _io=USB_IO.lock();
-        if usb_read_one(volume,offset,out).is_ok(){
-            LAN_FAILED.store(1,Ordering::Release);
-            used_usb=true;r=Ok(());
-        }else{LOCAL_FAILED.store(1,Ordering::Release);}
-    }
-    drop(ticket);
-    sample(start,used_usb,out.len(),r.is_ok());
-    r
+    // Network mounts must never use USB as a game-data fallback.
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    if ssd::read(volume,offset,out) { return Ok(()); }
+    read_zstd(volume,offset,out)
 }
 
 // Called only after the upstream pack and reactor workers have stopped.
@@ -723,7 +705,7 @@ pub(crate) fn telemetry_run(
 
             if !b.live(now)
                 || mode != 2
-                || !matches!(usb, 2 | 3 | 4)
+                || !matches!(usb, cw::USB_FILLER_READY | 4)
                 || !dual_config().ssd_update_during_game
                 || !ssd::control_worker_ready()
             {
@@ -781,7 +763,7 @@ pub(crate) fn telemetry_run(
                     cw::SSD_GATE_RESERVED
                 } else if active_mode != 2 {
                     cw::SSD_GATE_NEEDS_DUAL
-                } else if usb_state != 2 {
+                } else if usb_state != cw::USB_FILLER_READY {
                     cw::SSD_GATE_USB_NOT_READY
                 } else if ssd::control_used_blocks().is_none() {
                     cw::SSD_GATE_CACHE_UNAVAILABLE
@@ -934,7 +916,7 @@ pub(crate) fn telemetry_run(
                                 let (mode, usb) = status();
 
                                 if mode == 2
-                                    && usb == 2
+                                    && usb == cw::USB_FILLER_READY
                                     && ssd::apply_capacity(argument, deadline)
                                 {
                                     cw::ACK_DONE
@@ -970,7 +952,7 @@ pub(crate) fn telemetry_run(
                         if reply.command != cw::CMD_NONE
                             || !b.live(now)
                             || mode != 2
-                            || !matches!(usb, 2 | 3 | 4)
+                            || !matches!(usb, cw::USB_FILLER_READY | 4)
                             || !dual_config().ssd_update_during_game
                             || !ssd::control_worker_ready()
                             || target_mib != b.target
@@ -1007,8 +989,8 @@ pub(crate) fn telemetry_run(
                             }
                         } else {
                             let finish = b.complete(used_blocks)
-                                && usb_state == 2
-                                && usb == 2
+                                && usb_state == cw::USB_FILLER_READY
+                                && usb == cw::USB_FILLER_READY
                                 && ssd::control_worker_idle();
 
                             let action = if finish {
@@ -1068,8 +1050,8 @@ pub(crate) fn telemetry_run(
                         if now >= next_build
                             && reply.command == cw::CMD_NONE
                             && active_mode == 2
-                            && usb_state == 2
-                            && status() == (2, 2)
+                            && usb_state == cw::USB_FILLER_READY
+                            && status() == (2, cw::USB_FILLER_READY)
                             && dual_config().ssd
                             && dual_config().ssd_update_during_game
                             && ssd::control_worker_ready()
@@ -1270,7 +1252,7 @@ pub(crate) fn telemetry_run(
                 b.cancel();
                 ssd::control_cancel_copy();
             } else if ssd::control_worker_idle()
-                && status() == (2, 2)
+                && status() == (2, cw::USB_FILLER_READY)
                 && b.deadline.saturating_sub(now) >= SYNC_NS
             {
                 if let Some(used) = ssd::control_used_blocks() {

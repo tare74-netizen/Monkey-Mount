@@ -656,7 +656,7 @@ impl SsdPlanner {
             return decision;
         }
 
-        if console.usb_state != 2
+        if !matches!(console.usb_state, 2 | crate::control_wire::USB_FILLER_READY)
             || !matches!(console.learning_mode, 1 | 2)
         {
             decision.reason = "source_unavailable";
@@ -745,7 +745,7 @@ impl SsdPlanner {
         console: ConsoleState,
         now: Instant,
     ) -> Vec<RankedBlock> {
-        if console.usb_state != 2
+        if !matches!(console.usb_state, 2 | crate::control_wire::USB_FILLER_READY)
             || !matches!(console.learning_mode, 1 | 2)
         {
             return Vec::new();

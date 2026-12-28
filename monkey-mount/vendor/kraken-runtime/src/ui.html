@@ -1442,7 +1442,7 @@ async function ioPoll(epoch){
     $('io-reads').textContent=sum(reads)??'—';
     $('io-errors').textContent=sum(errors)??'—';
     const mode=({1:'Single',2:'Dual FREE'})[sample.active_mode]||'Unknown';
-    const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[sample.usb_state]||'Unknown';
+    const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready'})[sample.usb_state]||'Unknown';
     const gate=typeof sample.ssd_gate==='string'
       ?' · SSD '+sample.ssd_gate.replace(/_/g,' '):'';
     $('io-active').textContent='Runtime: '+mode+' · USB '+usb+gate;

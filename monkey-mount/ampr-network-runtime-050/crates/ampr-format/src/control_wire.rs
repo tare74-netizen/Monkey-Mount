@@ -27,6 +27,8 @@ pub const MODE_PREPARATION: u8 = 3;
 // Local preparation owns the USB/SSD preparation resources.
 // This is a reported state, not proof of a physical file lock.
 pub const USB_PREPARATION: u8 = 5;
+// Verified USB reserved for the independent SSD fill worker, never game reads.
+pub const USB_FILLER_READY: u8 = 6;
 
 pub const UNKNOWN_U32: u32 = u32::MAX;
 pub const UNKNOWN_U64: u64 = u64::MAX;
@@ -72,7 +74,7 @@ pub struct SyncRequest<'a> {
     pub active_mode: u8,
 
     // 0 unknown, 1 unavailable, 2 reader, 3 parked,
-    // 4 game-time copying, 5 Manager preparation.
+    // 4 game-time copying, 5 Manager preparation, 6 SSD filler ready.
     pub usb_state: u8,
 
     // 0 off, 1 LEARN, 2 DEEP LEARN, 255 unknown.
@@ -265,7 +267,8 @@ impl SyncRequest<'_> {
             || self.ack_state > ACK_CANCELLED
             || (self.ack_id == 0) != (self.ack_state == ACK_NONE)
             || self.active_mode > MODE_PREPARATION
-            || self.usb_state > USB_PREPARATION
+            || self.usb_state > USB_FILLER_READY
+            || (self.usb_state == USB_FILLER_READY && self.active_mode != 2)
             || (self.active_mode == MODE_PREPARATION)
                 != (self.usb_state == USB_PREPARATION)
             || (self.active_mode == MODE_PREPARATION
@@ -761,6 +764,17 @@ mod tests {
         r.max_mib = 1024;
         r.free_bytes = 4 * 1024 * 1024 * 1024;
         r
+    }
+
+    #[test]
+    fn filler_ready_round_trip_is_dual_only() {
+        let mut r = status();
+        r.usb_state = USB_FILLER_READY;
+        let mut b = [0; MAX_BODY];
+        let n = r.encode(&mut b).unwrap();
+        assert_eq!(decode_request(&b[..n]), Some(r));
+        r.active_mode = 1;
+        assert!(r.encode(&mut b).is_none());
     }
 
     #[test]
@@ -1960,7 +1974,7 @@ impl IoSnapshot {
             && self.sample_us >= self.span_us
             && self.sample_us >= self.session / 1000
             && self.active_mode <= 2
-            && self.usb_state <= 4
+            && (self.usb_state <= 4 || (self.usb_state == USB_FILLER_READY && self.active_mode == 2))
             && self.measured & !7 == 0
             && self.ssd_gate <= SSD_GATE_WAITING_FOR_SERVER
             && self.rows.iter().enumerate().all(|(i, row)| {

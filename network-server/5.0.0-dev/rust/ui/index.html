@@ -2346,7 +2346,7 @@ function renderIoMonitor(){
  show('ioTelemetry',!available?'Unavailable':
   fresh?'Measured on PS5':'Stale or unavailable');
  const mode=({1:'Single',2:'Dual FREE'})[sample?.client?.activeMode]||'Unknown';
- const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder'})[sample?.client?.usbState]||'Unknown';
+ const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready'})[sample?.client?.usbState]||'Unknown';
  show('ioRuntime',fresh?mode+' · USB '+usb:'—');
 
  for(const [name,id] of [
@@ -3022,7 +3022,7 @@ function renderControlSync(d){
    ({1:'Single FREE',2:'Dual FREE',3:'SSD preparation'})[s.active_mode] || '—');
 
  show('intSyncUsb',
-   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',5:'Manager preparation'})[
+   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready',5:'Manager preparation'})[
       s.usb_state
    ] || '—');
 

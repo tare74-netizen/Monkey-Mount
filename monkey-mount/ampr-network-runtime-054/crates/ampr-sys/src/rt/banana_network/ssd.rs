@@ -1,5 +1,5 @@
 //! SSD assist: the map and data files in /app0, and the builder that fills them
-//! from USB while the FREE USB reader is parked. Blocks keep their packed form.
+//! from the verified USB source, reserved exclusively for filling the cache.
 use super::ssd_map::{
     Map, Record, StartupAccess, BLOCK, HEADER, MAX_SLOTS, RECORD,
 };
@@ -288,6 +288,20 @@ pub(crate) fn has_blocks() -> bool {
 
 pub(crate) fn control_used_blocks() -> Option<u32> {
     (DATA.load(Ordering::Acquire) >= 0).then(|| MAP.count())
+}
+
+// The dedicated SSD reader never claims a partially cached window.
+// After a physical failure it yields future work to the existing LAN readers.
+static SSD_READER_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn reader_can_read(volume: u16, offset: u64, length: usize) -> bool {
+    !SSD_READER_FAILED.load(Ordering::Acquire)
+        && DATA.load(Ordering::Acquire) >= 0
+        && MAP.pieces(volume, offset, length, &mut |_, _| true)
+}
+
+pub(crate) fn disable_dedicated_reader() {
+    SSD_READER_FAILED.store(true, Ordering::Release);
 }
 
 /// LAN lanes. One load when SSD assist is off; false means "read it from LAN".

@@ -405,6 +405,42 @@ pub(crate) unsafe fn dual_head_locked(state: *mut PackState) -> Option<usize> {
     }
 }
 
+/// Oldest eligible window in the existing FREE pool. No I/O under PACK_M.
+#[cfg(any(test, target_os = "freebsd"))]
+unsafe fn dual_ssd_head_matching_locked(
+    state: *mut PackState,
+    mut resident: impl FnMut(u16, u64, usize) -> bool,
+) -> Option<usize> {
+    unsafe {
+        (0..(*state).pipeline_capacity as usize)
+            .filter(|&i| {
+                if !dual_claimable_locked(state, i) { return false; }
+                let r = (*state).pipelines[i].io_range;
+                resident(r.pack_id, r.offset, r.length as usize)
+            })
+            .min_by_key(|&i| (*state).pipelines[i].dual_seq)
+    }
+}
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_ssd_head_locked(state: *mut PackState) -> Option<usize> {
+    unsafe {
+        dual_ssd_head_matching_locked(
+            state, crate::rt::banana_network::ssd::reader_can_read,
+        )
+    }
+}
+
+/// Caller must hold PACK_M. Claim 3 now belongs to the SSD reader.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn claim_dual_ssd_locked(state: *mut PackState) -> Option<u32> {
+    unsafe {
+        let index = dual_ssd_head_locked(state)?;
+        (*state).pipelines[index].dual_claim = 3;
+        Some(index as u32)
+    }
+}
+
 /// Caller must hold PACK_M.
 pub(crate) unsafe fn claim_dual_lan_locked(
     state: *mut PackState,
@@ -565,6 +601,34 @@ mod tests {
             push(state, 8, true);
             assert!(queue_remove_locked(state, 8), "retained list");
             assert_eq!((*state).retained_tail[2][1], INVALID_INDEX);
+            std::alloc::dealloc(state.cast(), std::alloc::Layout::new::<PackState>());
+        }
+    }
+
+    #[test]
+    fn ssd_only_selects_resident_free_windows() {
+        let state = queue_state();
+        unsafe {
+            (*state).pipeline_capacity = 3;
+            for i in 0..3 {
+                let p = &mut (*state).pipelines[i];
+                p.active = true;
+                p.owner = i as u32;
+                p.dual_claim = 1;
+                p.dual_seq = i as u64;
+                p.io_range = PipelineIoRange::EMPTY;
+                p.io_range.pack_id = 1;
+                p.io_range.offset = i as u64 * 262144;
+                p.io_range.length = 262144;
+                (*state).virtual_aio[i].phase = VirtualAioPhase::IoQueued;
+            }
+            // Only windows 1 and 2 have full map coverage. LAN still
+            // takes the oldest window 0 without waiting for SSD.
+            assert_eq!(dual_ssd_head_matching_locked(state, |_, at, _| at != 0), Some(1));
+            (*state).pipelines[1].dual_claim = 3;
+            assert_eq!(claim_dual_lan_locked(state), Some(0));
+            assert_eq!(dual_ssd_head_matching_locked(state, |_, at, _| at != 0), Some(2));
+            assert_eq!(dual_ssd_head_matching_locked(state, |_, _, _| false), None);
             std::alloc::dealloc(state.cast(), std::alloc::Layout::new::<PackState>());
         }
     }

@@ -1146,7 +1146,7 @@ pub(crate) unsafe fn complete_dual_window_locked(
 /// completion state. The physical read must have finished before
 /// calling this function. The caller must not hold PACK_M.
 ///
-/// expected_claim: 2 = LAN, 3 = USB.
+/// expected_claim: 2 = LAN, 3 = SSD.
 /// result: bytes read on success, negative kernel error on failure.
 pub(crate) unsafe fn complete_dual_window(
     state: *mut PackState,
@@ -1268,289 +1268,68 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
     true
 }
 
-/// Inline (FREE off) USB drain with a fixed merge limit.
+/// Dedicated SSD reader: claim only resident ranges from the original FREE queue.
+/// Physical SSD reads run outside PACK_M, like LAN. On a read failure, the
+/// original LAN reader gets the entire window back, never partial data.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) unsafe fn dual_drain_one_usb(state: *mut PackState, limit: usize) -> usize {
-    unsafe { dual_drain_usb(state, limit, None) }
-}
-
-/// Claims the oldest window and those contiguous with it under PACK_M, reads
-/// them in one request without the lock, and completes each exactly once. A
-/// failed USB request is read again over LAN, window by window.
-#[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) unsafe fn dual_drain_usb(
-    state: *mut PackState,
-    fixed_limit: usize,
-    mut adaptive: Option<&mut super::super::banana_network::UsbAdaptive>,
-) -> usize {
+pub(crate) unsafe fn dual_drain_one_ssd(state: *mut PackState) -> bool {
     use super::super::banana_network as net;
-    const MAX_BATCH: usize = 8;
-    let mut claimed = [INVALID_INDEX; MAX_BATCH];
     let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
-    let mut jobs = [(
-        0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>(),
-        net::telemetry::DispatchTiming::UNKNOWN,
-    ); MAX_BATCH];
-
-    let count = {
+    let (index, owner, pack_id, offset, length, scratch, dispatch) = {
         let _lock = PACK_M.lock();
-
-        // FREE USB parking and claims are serialized by PACK_M.
-        // Inline (FREE off) retains its existing scheduling.
-        if adaptive.is_some()
-            && !super::worker::dual_readers::usb_claim_allowed()
-        {
-            return 0;
-        }
-
         unsafe {
-            let Some(head) = dual_head_locked(state) else {
-                return 0;
+            let Some(index) = super::schedule::claim_dual_ssd_locked(state) else {
+                return false;
             };
-            let limit = match adaptive.as_deref_mut() {
-                Some(a) => {
-                    let range = (*state).pipelines[head].io_range;
-                    a.before_read(range.pack_id, range.offset);
-                    a.limit() as usize
-                }
-                None => fixed_limit,
-            };
-            let n = claim_dual_usb_locked(state, limit, &mut claimed);
-            let (now, queued, inflight) = dual_claim_snapshot(state, observed);
-            for i in 0..n {
-                let p = &(*state).pipelines[claimed[i] as usize];
-                jobs[i] = (
-                    claimed[i],
-                    p.owner,
-                    p.io_range.pack_id,
-                    p.io_range.offset,
-                    p.io_range.length as usize,
-                    p.io_scratch,
-                    net::telemetry::DispatchTiming::from_claim(
-                        p.dual_queued_ns, now, queued, inflight,
-                    ),
-                );
-            }
-            n
+            let (now, queued, claimed) = dual_claim_snapshot(state, observed);
+            let p = &(*state).pipelines[index as usize];
+            (index, p.owner, p.io_range.pack_id, p.io_range.offset,
+             p.io_range.length as usize, p.io_scratch,
+             net::telemetry::DispatchTiming::from_claim(
+                 p.dual_queued_ns, now, queued, claimed))
         }
     };
-    if count == 0 {
-        return 0;
+    if scratch.is_null() || length == 0 {
+        unsafe { complete_dual_window(state, index, owner, 3, SCE_KERNEL_ERROR_EIO as i64) };
+        return true;
     }
-    let jobs = &jobs[..count];
-    let mut iov = [SceKernelIovec { iov_base: core::ptr::null_mut(), iov_len: 0 }; MAX_BATCH];
-    let mut usable = true;
-    for (v, job) in iov.iter_mut().zip(jobs) {
-        usable &= !job.5.is_null() && job.4 != 0;
-        *v = SceKernelIovec { iov_base: job.5.cast(), iov_len: job.4 };
+    let started = if observed { super::super::sys::monotonic_ns() } else { 0 };
+    let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
+    let ok = net::ssd::read(pack_id, offset, dst);
+    let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
+    if observed {
+        net::telemetry_record_at(pack_id, offset, length, started, finished,
+            net::telemetry::SOURCE_SSD, ok, 0, dispatch);
     }
-
-    let meter = net::dual_config().metering();
-
-    let mut ssd_hits = [false; MAX_BATCH];
-    let mut ssd_times = [(0u64, 0u64); MAX_BATCH];
-
-    // No disk or map traversal when SSD assist has no published blocks.
-    if net::ssd::has_blocks() {
-        for (i, job) in jobs.iter().enumerate() {
-            if job.5.is_null() || job.4 == 0 {
-                continue;
-            }
-
-            let started = if observed {
-                super::super::sys::monotonic_ns()
-            } else {
-                0
-            };
-
-            let dst = unsafe {
-                core::slice::from_raw_parts_mut(job.5, job.4)
-            };
-
-            if net::ssd::read(job.2, job.3, dst) {
-                ssd_hits[i] = true;
-
-                ssd_times[i] = (
-                    started,
-                    if observed {
-                        super::super::sys::monotonic_ns()
-                    } else {
-                        0
-                    },
-                );
-            }
-        }
-    }
-
-    let mut first = 0usize;
-
-    while first < count {
-        if ssd_hits[first] {
-            let (
-                pipeline_index, owner, pack_id, offset,
-                length, _, dispatch,
-            ) = jobs[first];
-
-            if observed {
-                let (started, finished) = ssd_times[first];
-
-                net::telemetry_record_at(
-                    pack_id,
-                    offset,
-                    length,
-                    started,
-                    finished,
-                    net::telemetry::SOURCE_SSD,
-                    true,
-                    0,
-                    dispatch,
-                );
-            }
-
-            // Do not count SSD bytes as USB or LAN throughput.
+    if ok {
+        unsafe { complete_dual_window(state, index, owner, 3, length as i64) };
+    } else {
+        net::ssd::disable_dedicated_reader();
+        let requeued = {
+            let _lock = PACK_M.lock();
             unsafe {
-                complete_dual_window(
-                    state, pipeline_index, owner, 3, length as i64,
-                )
-            };
-
-            first += 1;
-            continue;
-        }
-
-        let end = crate::rt::ssd_copy::miss_end(
-            &ssd_hits[..count], first,
-        );
-
-        let group = &jobs[first..end];
-
-        let total: usize = group.iter().map(|j| j.4).sum();
-        let (volume, begin) = (group[0].2, group[0].3);
-
-        if first != 0 {
-            if let Some(a) = adaptive.as_deref_mut() {
-                a.before_read(volume, begin);
+                let p = &mut (*state).pipelines[index as usize];
+                let job = &(*state).virtual_aio[owner as usize];
+                if !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+                    && !job.cancel_requested.load(Ordering::Acquire)
+                    && job.phase == VirtualAioPhase::IoQueued
+                    && p.active && p.owner == owner && p.dual_claim == 3
+                    && p.native_accepted && !p.native_completion_ready
+                {
+                    p.dual_claim = 1;
+                    DUAL_CV.notify_all();
+                    true
+                } else { false }
             }
-        }
-
-        let started = if meter || observed || adaptive.is_some() {
-            super::super::sys::monotonic_ns()
-        } else {
-            0
         };
-
-        // With no SSD hits this is exactly one original contiguous group.
-        // Mixed SSD hits split only the remaining USB ranges.
-        let usb_ok = usable
-            && net::read_usb_vectored_for_dual(
-                volume, begin, &mut iov[first..end],
-            ).is_ok();
-
-        let finished = if observed {
-            super::super::sys::monotonic_ns()
-        } else {
-            0
-        };
-
-        if observed && usable && !usb_ok {
-            let request_id = net::telemetry::next_request_id();
-            for job in group {
-                net::telemetry_record_at(
-                    job.2, job.3, job.4, started, finished,
-                    net::telemetry::SOURCE_USB, false, request_id, job.6,
-                );
-            }
+        // At shutdown LAN readers may already have exited; never leave
+        // a newly requeued reservation behind them.
+        if !requeued {
+            unsafe { complete_dual_window(state, index, owner, 3,
+                SCE_KERNEL_ERROR_ECANCELED as i64) };
         }
-
-        if usb_ok {
-            if let Some(a) = adaptive.as_deref_mut() {
-                let elapsed = super::super::sys::monotonic_ns()
-                    .saturating_sub(started);
-
-                a.completed(
-                    volume,
-                    begin + total as u64,
-                    total as u32,
-                    elapsed,
-                );
-            }
-
-            if meter {
-                net::sample(started, true, total, true);
-            }
-
-            if observed {
-                // Each physical USB request has its own group identifier.
-                let request_id = net::telemetry::next_request_id();
-
-                for job in group {
-                    net::telemetry_record_at(
-                        job.2, job.3, job.4,
-                        started, finished,
-                        net::telemetry::SOURCE_USB,
-                        true, request_id, job.6,
-                    );
-                }
-            }
-        }
-
-        for &(
-            pipeline_index, owner, pack_id, offset,
-            length, scratch, dispatch,
-        ) in group {
-            let mut result = length as i64;
-
-            if !usb_ok {
-                let fallback = if meter || observed {
-                    super::super::sys::monotonic_ns()
-                } else {
-                    0
-                };
-
-                // Even a partially read SSD/USB window is fully overwritten
-                // by the original LAN fallback before reporting success.
-                let ok = !scratch.is_null() && length != 0 && {
-                    let dst = unsafe {
-                        core::slice::from_raw_parts_mut(scratch, length)
-                    };
-
-                    net::read_zstd(pack_id, offset, dst).is_ok()
-                };
-
-                let fallback_finished = if observed {
-                    super::super::sys::monotonic_ns()
-                } else {
-                    0
-                };
-
-                if !ok {
-                    result = SCE_KERNEL_ERROR_EIO as i64;
-                }
-
-                if meter {
-                    net::sample(fallback, false, length, ok);
-                }
-
-                if observed {
-                    net::telemetry_record_at(
-                        pack_id, offset, length,
-                        fallback, fallback_finished,
-                        net::telemetry::SOURCE_LAN,
-                        ok, 0, dispatch,
-                    );
-                }
-            }
-
-            unsafe {
-                complete_dual_window(
-                    state, pipeline_index, owner, 3, result,
-                )
-            };
-        }
-
-        first = end;
     }
-    count
+    true
 }
 
 pub(crate) unsafe extern "C" fn complete_pack_backing_aio(

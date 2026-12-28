@@ -3,7 +3,7 @@
 
 use crate::config::TelemetryMode;
 use crate::control_sync::ACTIVE_TIMEOUT;
-use crate::control_wire::{SyncRequest, USB_PREPARATION};
+use crate::control_wire::{SyncRequest, USB_PREPARATION, USB_FILLER_READY};
 use crate::learning_session::SessionKey;
 use crate::ssd_planner::{
     CapacityDecision, ConsoleState, RankedBlock, SsdPlanner,
@@ -84,6 +84,7 @@ enum BuildRows {
 
 struct BuildLease {
     ticket: BuildTicket,
+    filler: bool,
     rows: BuildRows,
     expires: Instant,
     last_sequence: u64,
@@ -102,10 +103,10 @@ impl BuildLease {
         if now >= self.expires
             || state.target_mib != Some(self.ticket.target_mib)
             || if self.prepared_owner().is_some() {
-                !matches!(state.usb_state, 2 | 3 | 4 | USB_PREPARATION)
+                !matches!(state.usb_state, 2 | 3 | 4 | USB_PREPARATION | USB_FILLER_READY)
                     || !matches!(state.learning_mode, 0..=2)
             } else {
-                !matches!(state.usb_state, 2 | 3 | 4)
+                !matches!(state.usb_state, 2 | 3 | 4 | USB_FILLER_READY)
                     || !matches!(state.learning_mode, 1 | 2)
             }
         {
@@ -416,7 +417,7 @@ impl SsdPlanService {
 
         let candidate = (|| {
             if r.active_mode != 2
-                || r.usb_state != 2
+                || !matches!(r.usb_state, 2 | USB_FILLER_READY)
                 || !matches!(r.learning_mode, 1 | 2)
                 || r.build_done != 0
                 || r.build_total != 0
@@ -533,7 +534,7 @@ impl SsdPlanService {
             && c.active_mode != crate::control_wire::MODE_PREPARATION
         {
             ("blocked", "requires_dual_or_preparation")
-        } else if !matches!(c.state.usb_state, 2 | USB_PREPARATION) {
+        } else if !matches!(c.state.usb_state, 2 | USB_PREPARATION | USB_FILLER_READY) {
             ("blocked", "usb_not_available")
         } else if c.state.copy_room_blocks() == Some(0) {
             ("idle", "no_copy_room")
@@ -673,7 +674,7 @@ impl SsdPlanService {
             return None;
         }
 
-        let ready = c.state.usb_state == 2
+        let ready = matches!(c.state.usb_state, 2 | USB_FILLER_READY)
             && matches!(c.state.learning_mode, 1 | 2);
 
         let room = c.state.copy_room_blocks();
@@ -774,7 +775,7 @@ impl SsdPlanService {
         let c = self.consoles.get_mut(key)?;
 
         if now.saturating_duration_since(c.touched) >= ACTIVE_TIMEOUT
-            || c.state.usb_state != 2
+            || !matches!(c.state.usb_state, 2 | USB_FILLER_READY)
             || !matches!(c.state.learning_mode, 1 | 2)
             || self.planner.current_pressure(key, now) != Some(true)
             || c.shrink_until.is_some_and(|until| now < until)
@@ -824,6 +825,7 @@ impl SsdPlanService {
 
         c.build = Some(BuildLease {
             ticket,
+            filler: c.state.usb_state == USB_FILLER_READY,
             rows: BuildRows::Live(rows),
             expires,
             last_sequence: c.sequence,
@@ -846,6 +848,7 @@ impl SsdPlanService {
         rows: Option<Vec<crate::ssd_planner::Block>>,
         now: Instant,
     ) -> Option<BuildTicket> {
+        let pressure = self.planner.current_pressure(key, now);
         let last_build_id = &mut self.last_build_id;
         let c = self.consoles.get_mut(key)?;
         c.begin_attempts = c.begin_attempts.saturating_add(1);
@@ -861,8 +864,13 @@ impl SsdPlanService {
             if c.shrink_until.is_some_and(|until| now < until) {
                 return Err("shrink_reserved");
             }
-            if !matches!(c.state.usb_state, 2 | USB_PREPARATION) {
+            if !matches!(c.state.usb_state, 2 | USB_PREPARATION | USB_FILLER_READY) {
                 return Err("usb_not_available");
+            }
+            // The new role cannot fill merely because a historical list exists.
+            // Keep the existing intelligence and verified inventory ranking.
+            if c.state.usb_state == USB_FILLER_READY && pressure != Some(true) {
+                return Err("waiting_for_live_pressure");
             }
             if !matches!(c.state.learning_mode, 0..=2) {
                 return Err("learning_mode_unknown");
@@ -919,6 +927,7 @@ impl SsdPlanService {
             c.prepared_terminal = None;
             c.build = Some(BuildLease {
                 ticket,
+                filler: c.state.usb_state == USB_FILLER_READY,
                 rows: BuildRows::Prepared { owner, rows },
                 expires,
                 last_sequence: sequence,
@@ -1000,6 +1009,13 @@ impl SsdPlanService {
             {
                 return None;
             }
+            // Never extend a filler lease just to fill reserved capacity.
+            // History and ranking remain intact; completion/cancel still work.
+            if build.filler && matches!(request.action, BUILD_RENEW | BUILD_PAGE)
+                && self.planner.current_pressure(key, now) != Some(true)
+            {
+                return None;
+            }
 
             (build.ticket, build.last_sequence)
         };
@@ -1056,7 +1072,7 @@ impl SsdPlanService {
                 // Completion must report the actual map growth, and USB
                 // must already have been returned to its normal reader.
                 if !matches!(
-                    c.state.usb_state, 2 | USB_PREPARATION
+                    c.state.usb_state, 2 | USB_PREPARATION | USB_FILLER_READY
                 )
                     || c.reported_done != Some(ticket.total_rows)
                     || c.state.used_blocks
@@ -1305,6 +1321,27 @@ mod tests {
                 single_reads: 0,
             }),
         }
+    }
+
+    #[test]
+    fn filler_requires_live_pressure_without_removing_history() {
+        let now = Instant::now();
+        let mut service = SsdPlanService::default();
+        let mut report = status();
+        report.usb_state = USB_FILLER_READY;
+        let rows = vec![crate::ssd_planner::Block {
+            volume: b"ampr_zstd-000.pak".to_vec(),
+            block: 1,
+        }];
+        let peer = "127.0.0.1".parse().unwrap();
+        service.sync(&report, now);
+        assert!(service.begin_prepared(&key(), peer, 1, Some(rows.clone()), now).is_none());
+        service.observe(TelemetryMode::Learn, &batch(1, 0), now);
+        let at = now + Duration::from_secs(1);
+        service.observe(TelemetryMode::Learn, &batch(2, 20_000), at);
+        report.sequence = 2;
+        service.sync(&report, at);
+        assert!(service.begin_prepared(&key(), peer, 2, Some(rows), at).is_some());
     }
 
     #[test]

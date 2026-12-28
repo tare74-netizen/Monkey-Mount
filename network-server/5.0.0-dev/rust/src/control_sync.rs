@@ -335,7 +335,7 @@ impl SyncRegistry {
         if matches!(request.action,
             BUILD_BEGIN | BUILD_INSPECT | BUILD_SHRINK)
             && (
-                !matches!(report.usb_state, 2 | USB_PREPARATION)
+                !matches!(report.usb_state, 2 | USB_PREPARATION | crate::control_wire::USB_FILLER_READY)
                 || report.build_done != 0
                 || report.build_total != 0
                 || state.pending.is_some_and(|p| p.expires > now)
@@ -424,7 +424,7 @@ impl SyncRegistry {
             || now.saturating_duration_since(s.touched) >= ACTIVE_TIMEOUT
             || s.pending.is_some_and(|p| p.expires > now)
             || r.active_mode != 2
-            || r.usb_state != 2
+            || !matches!(r.usb_state, 2 | crate::control_wire::USB_FILLER_READY)
             || !matches!(r.learning_mode, 1 | 2)
             || r.build_done != 0
             || r.build_total != 0
