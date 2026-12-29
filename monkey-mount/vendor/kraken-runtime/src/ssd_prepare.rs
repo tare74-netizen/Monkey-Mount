@@ -1187,19 +1187,36 @@ impl Cache {
         // recovering the physical prefix before more writes.
         self.poisoned = true;
 
-        self.data.write_all_at(&bytes, offset)?;
-        self.data.sync_all()?;
+        // The unpublished append is exclusively owned by this writer.
+        // On cancellation or readback failure, restore the previous exact
+        // physical length before dropping the lock. A new game mount can
+        // therefore use the existing map without treating it as dirty.
+        let previous_end = self.records.last().map_or(0, |last| {
+            u64::from(slot - 1) * BLOCK + u64::from(last.length)
+        });
+        let written = (|| -> io::Result<()> {
+            self.data.write_all_at(&bytes, offset)?;
+            self.data.sync_all()?;
+            check(allowed)?;
 
-        check(allowed)?;
+            let mut verified = vec![0; bytes.len()];
+            self.data.read_exact_at(&mut verified, offset)?;
+            // Exact byte equality is stronger than repeating CRC32 on the
+            // same bytes. Retain the single source CRC in the published
+            // record; do not perform a redundant second CRC pass.
+            if verified != bytes {
+                return Err(error("SSD physical readback mismatch"));
+            }
+            check(allowed)
+        })();
 
-        let mut verified = vec![0; bytes.len()];
-        self.data.read_exact_at(&mut verified, offset)?;
-
-        if verified != bytes || crc32(&verified) != crc {
-            return Err(error("SSD physical readback mismatch"));
+        if let Err(e) = written {
+            if let Err(rollback) = resize_synced(&self.data, previous_end) {
+                return Err(io::Error::new(rollback.kind(),
+                    format!("{e}; unpublished SSD data rollback failed: {rollback}")));
+            }
+            return Err(e);
         }
-
-        check(allowed)?;
 
         let record = Record {
             volume,
@@ -1208,14 +1225,16 @@ impl Cache {
             crc,
         };
 
-        // This is the publication boundary. Cancellation before it
-        // leaves only an unadvertised data tail. Once publication
-        // starts, finish syncing the record before reporting success.
+        // This is the publication boundary. Before it a cancelled append
+        // has restored the old prefix. Once publication starts, finish
+        // syncing the record before reporting success.
         if let Err(e) = self.meta
             .write_all_at(&record.encode(), meta_at)
             .and_then(|_| self.meta.sync_all())
         {
-            let _ = resize_synced(&self.meta, meta_at);
+            if resize_synced(&self.meta, meta_at).is_ok() {
+                let _ = resize_synced(&self.data, previous_end);
+            }
             return Err(e);
         }
 
@@ -1720,7 +1739,9 @@ mod tests {
             HEADER as u64,
         );
 
-        assert!(fs::metadata(&data).unwrap().len() > 0);
+        // A graceful cancellation cleans the unpublished tail before
+        // surrendering ownership, not on some later preparation.
+        assert_eq!(fs::metadata(&data).unwrap().len(), 0);
 
         drop(cache);
 
@@ -1730,6 +1751,25 @@ mod tests {
 
         assert_eq!(recovered.used_blocks(), 0);
         assert_eq!(fs::metadata(data).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn cancelled_append_keeps_published_prefix_and_exact_length() {
+        let f = fixture();
+        let mut cache = Cache::open(&f.cache, &f.replica, &|| true).unwrap();
+        let first = append(&mut cache, &f, 0);
+        let data = f.cache.join("banana-ssd.dat");
+        let before = fs::read(&data).unwrap();
+        let allowed = || fs::metadata(&data).unwrap().len() == BLOCK;
+        assert!(cache.append_with_room(
+            &f.replica, 0, 1, 1, 64, Some(MIN_FREE), &allowed,
+        ).is_err());
+        assert_eq!(cache.records, vec![first]);
+        assert_eq!(fs::read(&data).unwrap(), before);
+        assert_eq!(cache.meta.metadata().unwrap().len(), (HEADER + RECORD) as u64);
+        drop(cache);
+        let cache = Cache::open(&f.cache, &f.replica, &|| true).unwrap();
+        assert_eq!(cache.records, vec![first]);
     }
 
     #[test]

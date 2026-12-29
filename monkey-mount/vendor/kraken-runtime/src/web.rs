@@ -176,7 +176,8 @@ impl State {
     pub(crate) fn native_work_drained(&self) -> bool {
         let Ok(_work) = self.work.try_lock() else { return false; };
         let Ok(_settings) = self.settings.try_lock() else { return false; };
-        crate::register::snd0_idle() && !crate::AMPR_UPDATING.load(Ordering::SeqCst)
+        !crate::ssd_idle::active()
+            && crate::register::snd0_idle() && !crate::AMPR_UPDATING.load(Ordering::SeqCst)
     }
 
     /// Title ids of the library (duplicates excluded).
@@ -509,6 +510,20 @@ fn route(state: &State, head: &str, body: &[u8], peer: Option<SocketAddr>, local
             let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/read-modes"|"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache") {
                 match state.work.try_lock() { Ok(g) => Some(g), Err(_) => return reply(409,"text/plain","local engine busy") }
             } else { None };
+            // Only cache lifecycle mutations conflict with offline physical
+            // filling. Settings, meters, catalogue reads and title control
+            // never wait for the filler. A conflicting operation requests a
+            // safe drain rather than racing the active cache generation.
+            if method == "POST"
+                && matches!(p, "/api/banana-network/stage" | "/api/banana-network/install"
+                    | "/api/banana-network/uninstall" | "/api/banana-network/repair"
+                    | "/api/banana-network/clear-old-cache")
+                && !crate::ssd_idle::request_drain()
+            {
+                return reply(409,"application/json",serde_json::json!({
+                    "error":"SSD preparation pausing for cache lifecycle; retry shortly"
+                }).to_string());
+            }
             let tracked=_work.is_some() && method=="POST" && !matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile");
             let toast=tracked && crate::network::load().is_ok_and(|cfg|crate::network::flag(&cfg,"notifications"));
             if tracked{crate::network::progress_begin(p.trim_start_matches("/api/banana-network/"));}
@@ -1703,6 +1718,9 @@ fn source_profile_request(state:&State,body:&[u8])->Reply {
 // A persistent intent documents interrupted operations. Never attempt a second uninstall on ambiguity.
 fn switch_source(state:&State,body:&[u8])->Reply {
     let Ok(_work)=state.work.try_lock() else{return reply(409,"text/plain","Engine busy; retry source switch")};
+    if !crate::ssd_idle::request_drain() {
+        return reply(409,"text/plain","SSD preparation pausing for source switch; retry shortly");
+    }
     crate::network::progress_begin("source-switch");
     let result=(||->std::io::Result<serde_json::Value>{
         use serde_json::{json,Value};use std::io::Error;

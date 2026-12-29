@@ -42,6 +42,22 @@ static COPY: CopyMailbox = CopyMailbox::new();
 /// Already published reader mappings remain available.
 static WRITES_DISABLED: AtomicBool = AtomicBool::new(false);
 
+// The initial mount can overlap cancellation of an offline preparation.
+// Only a real lock-contention failure is retried by background workers.
+static INIT_BUSY: AtomicBool = AtomicBool::new(false);
+static INIT_RETRY: AtomicBool = AtomicBool::new(false);
+
+struct InitAttempt;
+impl Drop for InitAttempt {
+    fn drop(&mut self) {
+        INIT_BUSY.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn init_pending() -> bool {
+    INIT_RETRY.load(Ordering::Acquire) || INIT_BUSY.load(Ordering::Acquire)
+}
+
 type Pwrite = unsafe extern "C" fn(c_int, *const u8, usize, i64) -> isize;
 type Fsync = unsafe extern "C" fn(c_int) -> c_int;
 
@@ -108,28 +124,29 @@ fn open_existing(path: &CStr) -> (c_int, bool) {
 /// The Manager uses this same physical lock file before preparing
 /// the cache outside gameplay. Unsupported locking disables SSD
 /// assist, not the normal LAN/USB read chain.
-fn lock_cache() -> c_int {
+fn lock_cache() -> (c_int, bool) {
     type Flock = unsafe extern "C" fn(c_int, c_int) -> c_int;
 
     let Some(flock) =
         (unsafe { sys::resolve_kernel::<Flock>(c"flock") })
     else {
-        return -1;
+        return (-1, false);
     };
 
     let fd = open_lock();
 
     if fd < 0 {
-        return -1;
+        return (-1, false);
     }
 
-    // FreeBSD LOCK_EX | LOCK_NB.
+    // FreeBSD LOCK_EX | LOCK_NB. Capture errno before close.
     if unsafe { flock(fd, 2 | 4) } != 0 {
+        let errno = sys::errno();
         unsafe { sys::real_physical_close(fd); }
-        return -1;
+        return (-1, matches!(errno, 4 | 35));
     }
 
-    fd
+    (fd, false)
 }
 
 type Lseek = unsafe extern "C" fn(c_int, i64, c_int) -> i64;
@@ -167,9 +184,19 @@ pub(crate) fn init(index: &ZstdIndex) {
         return;
     }
 
-    let owner = lock_cache();
+    if INIT_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _attempt = InitAttempt;
+    // Another background attempt may have completed before this one.
+    if DATA.load(Ordering::Acquire) >= 0 {
+        return;
+    }
+    INIT_RETRY.store(false, Ordering::Release);
+    let (owner, retry) = lock_cache();
 
     if owner < 0 {
+        INIT_RETRY.store(retry, Ordering::Release);
         return;
     }
 
@@ -611,31 +638,25 @@ fn copy_job(
     )
 }
 
-/// Ensures the USB reader is returned on every normal exit path,
-/// including lease expiry, cancellation and I/O failure.
-struct UsbReturn<'a>(&'a dyn Fn());
-
-impl Drop for UsbReturn<'_> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
-/// Separate counted worker. No CONTROL socket access and no telemetry lock.
-///
-/// One block per transfer of ownership keeps game-time USB pauses bounded
-/// between actual physical I/O operations.
+/// Independent physical copy worker. USB is already reserved exclusively
+/// for filling in FREE; it never pauses or parks a game-data reader.
+/// Publication precedes a best-effort scheduler wake, not vice versa.
 pub(crate) fn run_copy_worker(
     index: &ZstdIndex,
     stop: &dyn Fn() -> bool,
     pause_ms: &dyn Fn(u32),
-    take_usb: &dyn Fn() -> bool,
-    usb_parked: &dyn Fn() -> bool,
-    return_usb: &dyn Fn(),
+    published: &dyn Fn(),
 ) {
     COPY.set_ready(true);
 
     while !stop() {
+        if init_pending() {
+            init(index);
+            if init_pending() {
+                pause_ms(250);
+                continue;
+            }
+        }
         let Some(job) = COPY.take() else {
             pause_ms(10);
             continue;
@@ -647,27 +668,10 @@ pub(crate) fn run_copy_worker(
                 && !WRITES_DISABLED.load(Ordering::Acquire)
         };
 
-        let success = if allowed() && take_usb() {
-            let guard = UsbReturn(return_usb);
-
-            while !usb_parked() && allowed() {
-                pause_ms(5);
-            }
-
-            let result = if usb_parked() && allowed() {
-                copy_job(index, job, &allowed).is_ok()
-            } else {
-                false
-            };
-
-            // USB must be back before CONTROL observes completion.
-            drop(guard);
-
-            result
-        } else {
-            false
-        };
-
+        let success = allowed() && copy_job(index, job, &allowed).is_ok();
+        if success {
+            published();
+        }
         let _ = COPY.finish(success);
     }
 

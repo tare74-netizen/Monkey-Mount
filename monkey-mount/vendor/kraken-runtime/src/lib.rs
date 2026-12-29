@@ -987,6 +987,14 @@ fn main() {
     // The scan checks explicit activation and actual installation paths.
     let watch_state = state.clone();
     std::thread::spawn(move || launch::watch(titles, running, direct_folders, engine_stopped, monitor_ready, watch_state));
+    // SSD preparation has its own lifetime, not the scan's work lock.
+    // The short admission still serializes with destructive cache lifecycle.
+    let ssd_state = state.clone();
+    if let Err(e) = std::thread::Builder::new().name("monkey-ssd-idle".into())
+        .spawn(move || crate::network_launch::run_idle_preparation(ssd_state))
+    {
+        log!("SSD preparation worker not started: {e}");
+    }
     let (mut registered, mut failed) = (HashSet::new(), HashMap::new());
     let mut resume_folders: HashSet<String> = HashSet::new();
     // Auto-remove timers start only after the first full pass: a drive not mounted yet at start
@@ -1082,10 +1090,6 @@ fn main() {
         crate::network_launch::reconcile_deleted(&state);
         crate::network_launch::restore(&state);
         crate::network_launch::process_home_refresh(&state);
-
-        // Serialized with existing Manager maintenance. The launch
-        // watcher continues independently and can cancel the job.
-        crate::network_launch::prepare_idle_one(&state);
 
         check_space(&state, &s);
         let (mut full, mut staged) = (true, Vec::new());

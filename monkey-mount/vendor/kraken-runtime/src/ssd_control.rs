@@ -159,11 +159,13 @@ impl Exchange for TcpControl {
         // No connection reuse after incomplete framing.
         self.poisoned = true;
 
-        self.io.write_all(&header)?;
-        self.io.write_all(body)?;
+        let context = |step: &str, e: io::Error|
+            io::Error::new(e.kind(), format!("CONTROL OP{op} {step}: {e}"));
+        self.io.write_all(&header).map_err(|e| context("write header", e))?;
+        self.io.write_all(body).map_err(|e| context("write body", e))?;
 
         let mut response = [0u8; 24];
-        self.io.read_exact(&mut response)?;
+        self.io.read_exact(&mut response).map_err(|e| context("read header", e))?;
 
         let size = u32::from_be_bytes(
             response[20..24].try_into().unwrap(),
@@ -178,7 +180,7 @@ impl Exchange for TcpControl {
 
         let mut output = vec![0; size];
 
-        self.io.read_exact(&mut output)?;
+        self.io.read_exact(&mut output).map_err(|e| context("read body", e))?;
 
         // A complete explicit refusal does not corrupt framing.
         self.poisoned = false;
@@ -1010,7 +1012,7 @@ impl<X: Exchange> Client<'_, X> {
         }
 
         result.map_err(|e| {
-            io::Error::other(format!(
+            io::Error::new(e.kind(), format!(
                 "SSD preparation stopped after {} additions and {} removals: {e}",
                 disk.used().saturating_sub(base),
                 base.saturating_sub(disk.used()),

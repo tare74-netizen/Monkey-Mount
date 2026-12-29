@@ -1419,21 +1419,24 @@ pub(crate) mod dual_readers {
             unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
         };
 
-        let take = || {
-            if stop() {
-                return false;
+        let published = || {
+            // The mapping is already visible. Never hold PACK_M while
+            // copying, verifying, syncing or waiting for the server.
+            // A short wake under the mutex avoids a lost condvar wake.
+            while !stop() {
+                if let Some(_g) = PACK_M.try_lock() {
+                    DUAL_CV.notify_all();
+                    break;
+                }
+                sleep(1);
             }
-
-            pause_usb()
         };
 
         crate::rt::banana_network::ssd::run_copy_worker(
             index,
             &stop,
             &sleep,
-            &take,
-            &usb_parked,
-            &resume_usb,
+            &published,
         );
 
         core::ptr::null_mut()
@@ -1540,6 +1543,18 @@ pub(crate) mod dual_readers {
 
     unsafe extern "C" fn ssd(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
+        // A launch need not wait for an offline writer to release ownership.
+        // Until background recovery succeeds, LAN continues to claim work.
+        if let Some(index) = crate::rt::pack::zstd::zstd_index() {
+            while crate::rt::banana_network::ssd::init_pending()
+                && !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            {
+                crate::rt::banana_network::ssd::init(index);
+                if crate::rt::banana_network::ssd::init_pending() {
+                    unsafe { crate::rt::sys::sceKernelUsleep(250_000) };
+                }
+            }
+        }
         loop {
             {
                 let mut g = PACK_M.lock();

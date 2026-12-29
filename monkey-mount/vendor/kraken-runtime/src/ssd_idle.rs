@@ -40,6 +40,7 @@ struct Queue {
     known: BTreeSet<String>,
     pending: VecDeque<Job>,
     active: Option<(Job, u32, u32)>,
+    drain_requested: bool,
     last: Option<Value>,
     next_at: Option<Instant>,
     seeded: bool,
@@ -55,6 +56,7 @@ impl Queue {
             known: BTreeSet::new(),
             pending: VecDeque::new(),
             active: None,
+            drain_requested: false,
             last: None,
             next_at: None,
             seeded: false,
@@ -198,9 +200,19 @@ impl Queue {
 
         self.deferred_usb.remove(&job.title);
         self.active_usb_arrivals.clear();
+        self.drain_requested = false;
         self.active = Some((job.clone(), 0, 0));
 
         Some(job)
+    }
+
+    fn request_drain(&mut self) -> bool {
+        if self.active.is_some() {
+            self.drain_requested = true;
+            false
+        } else {
+            true
+        }
     }
 
     fn progress(&mut self, title: &str, copied: u32) {
@@ -235,6 +247,7 @@ impl Queue {
             return;
         }
 
+        self.drain_requested = false;
         result["title_id"] = json!(job.title);
         result["reason"] = json!(job.reason);
         result["copied"] = json!(copied);
@@ -280,7 +293,7 @@ impl Queue {
                 "reason": job.reason,
                 "copied": copied,
                 "removed_blocks": removed,
-                "state": "preparing"
+                "state": if self.drain_requested { "pausing" } else { "preparing" }
             })
         });
 
@@ -323,8 +336,31 @@ pub(crate) fn closed(title: &str) {
     }
 }
 
+pub(crate) fn has_ready() -> bool {
+    let now = Instant::now();
+    let q = queue();
+    q.active.is_none()
+        && !q.next_at.is_some_and(|at| now < at)
+        && q.pending.iter().any(|job| now >= job.ready_at)
+}
+
 pub(crate) fn take() -> Option<Job> {
     queue().take(Instant::now())
+}
+
+/// These checks are only for Manager cache lifecycle operations. No DATA
+/// reader or decoder consults them. The work mutex must be held by callers
+/// of request_drain before starting a conflicting mutation.
+pub(crate) fn active() -> bool {
+    queue().active.is_some()
+}
+
+pub(crate) fn request_drain() -> bool {
+    queue().request_drain()
+}
+
+pub(crate) fn draining() -> bool {
+    queue().drain_requested
 }
 
 pub(crate) fn progress(title: &str, copied: u32) {
@@ -492,6 +528,28 @@ mod tests {
 
         assert_eq!(job.title, "PPSA12346");
         assert!(q.take(now).is_none());
+    }
+
+    #[test]
+    fn drain_preserves_active_ownership_until_physical_worker_completes() {
+        let now = Instant::now();
+        let mut q = Queue::new();
+        assert!(q.request_drain());
+        q.enqueue("PPSA12345", "manual", now);
+        q.enqueue("PPSA12346", "manual", now);
+        let job = q.take(now).unwrap();
+        assert!(!q.request_drain());
+        assert!(q.drain_requested);
+        assert!(q.take(now + COOLDOWN).is_none());
+        assert_eq!(q.snapshot()["active"]["state"], "pausing");
+        q.progress(&job.title, 1);
+        q.complete(&job, json!({"state":"paused"}), now, true);
+        assert!(q.request_drain());
+        assert!(!q.drain_requested);
+        assert_eq!(q.last.as_ref().unwrap()["copied"], 1);
+        assert!(q.take(now).is_none());
+        assert!(q.take(now + COOLDOWN).is_some());
+        assert!(!q.drain_requested);
     }
 
     #[test]

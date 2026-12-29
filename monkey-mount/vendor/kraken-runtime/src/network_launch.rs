@@ -599,6 +599,10 @@ pub(crate) fn home_refresh_status(state:&State)->Value {
 /// a potentially partial install. The user can retry after re-verification.
 pub(crate) fn process_home_refresh(state:&State) {
     if state.mutation_hold(){return;}
+    // A queued refresh wins over offline filling. Keep the refresh queued
+    // while the physical writer finishes its current safe boundary.
+    if !HOME_REFRESH.lock().unwrap().pending.is_empty()
+        && !crate::ssd_idle::request_drain() { return; }
     let job={let mut q=HOME_REFRESH.lock().unwrap();
         let Some(job)=q.pending.pop_front() else{return;};q.active=Some(job.title.clone());job};
     if state.mutation_hold(){
@@ -666,7 +670,7 @@ mod home_refresh_tests {
     }
 }
 
-pub(crate) fn reconcile_deleted(state:&State){for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
+pub(crate) fn reconcile_deleted(state:&State){if crate::ssd_idle::active(){return}for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
 pub(crate) fn restore(state:&State){
     if state.mutation_hold(){return}
     let ids = active_ids();
@@ -688,6 +692,9 @@ pub(crate) fn restore(state:&State){
     };
     crate::ssd_idle::usb_sources(usb_sources);
 
+    // Registration/mount repair is a cache lifecycle operation. Continue
+    // updating the scan and queue while a preparation lease is active.
+    if crate::ssd_idle::active() { return; }
     for tid in ids{if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};
         if crate::web::physical_install_guard_tid(&tid).is_err(){state.titles.lock().unwrap().remove(&tid);continue}
         // Never recreate a title the user removed directly from Home.
@@ -1062,33 +1069,45 @@ fn prepare_registered(
     }))
 }
 
-/// Called only while the Manager's existing work lock is held.
-///
-/// A time slice avoids monopolizing maintenance for a very large cache.
-/// Requeue a productive partial slice; do not loop forever on zero
-/// progress. Game activity always takes precedence.
-pub(crate) fn prepare_idle_one(state: &State) {
+/// Dedicated offline worker. No scan or management lock is held during
+/// USB/SSD IO, network exchanges, inventory sync, or publication.
+pub(crate) fn run_idle_preparation(state: std::sync::Arc<State>) {
+    loop {
+        prepare_idle_one(&state);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Admit under the existing lifecycle lock, then drop it immediately.
+/// The queue's active entry protects the registered cache generation until
+/// the physical writer and its file lock have been released.
+fn prepare_idle_one(state: &State) {
     use std::{
         cell::Cell,
         time::{Duration, Instant},
     };
 
-    if state.mutation_hold() {
-        return;
-    }
-
-    let Some(job) = crate::ssd_idle::take() else {
-        return;
+    if !crate::ssd_idle::has_ready() { return; }
+    let (job, generation) = {
+        let Ok(_work) = state.work.try_lock() else { return; };
+        if state.mutation_hold()
+            || !HOME_REFRESH.lock().unwrap().pending.is_empty()
+        {
+            return;
+        }
+        let generation = crate::dual_free::generation();
+        let Some(job) = crate::ssd_idle::take() else { return; };
+        (job, generation)
     };
 
     let started = Instant::now();
     let budget = Duration::from_secs(120);
-    let generation = crate::dual_free::generation();
     let copied = Cell::new(0u32);
     let removed = Cell::new(0u32);
 
     let allowed = || {
         !state.mutation_hold()
+            && !crate::ssd_idle::draining()
             && crate::dual_free::generation() == generation
             && started.elapsed() < budget
     };
@@ -1117,8 +1136,7 @@ pub(crate) fn prepare_idle_one(state: &State) {
         &evicted,
     );
 
-    let mut retry = false;
-
+    let retry;
     let status = match result {
         Ok(value) => {
             // Reinspect after real progress only. A capacity-limited
@@ -1135,12 +1153,20 @@ pub(crate) fn prepare_idle_one(state: &State) {
                 crate::dual_free::generation() == generation;
 
             let game_hold = state.mutation_hold();
+            let drain = crate::ssd_idle::draining();
             let budget_used = started.elapsed() >= budget;
 
+            // One automatic retry on a transient connection/lock failure.
+            // Repeated zero-progress errors are not an infinite retry loop.
+            let transient = matches!(e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted);
             retry = unchanged
-                && (game_hold
+                && (game_hold || drain
                     || removed.get() > 0
-                    || (budget_used && copied.get() > 0));
+                    || (budget_used && copied.get() > 0)
+                    || (transient && (copied.get() > 0 || job.reason != "resume")));
 
             json!({
                 "state": if !unchanged {
@@ -1166,4 +1192,9 @@ pub(crate) fn prepare_idle_one(state: &State) {
     );
 
     crate::ssd_idle::complete(&job, status, retry);
+    // Wake a queued Home refresh immediately after the physical lock drains.
+    // Do not repeatedly wake the scan for a normal completed preparation.
+    if !HOME_REFRESH.lock().unwrap().pending.is_empty() {
+        state.wake();
+    }
 }

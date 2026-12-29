@@ -766,10 +766,10 @@ pub(crate) fn telemetry_run(
                     cw::SSD_GATE_NEEDS_DUAL
                 } else if ssd::control_used_blocks().is_none() {
                     cw::SSD_GATE_CACHE_UNAVAILABLE
-                } else if usb_state != cw::USB_FILLER_READY {
-                    cw::SSD_GATE_USB_NOT_READY
                 } else if !ssd::control_worker_ready() {
                     cw::SSD_GATE_WORKER_NOT_READY
+                } else if usb_state != cw::USB_FILLER_READY {
+                    cw::SSD_GATE_USB_NOT_READY
                 } else if !ssd::control_worker_idle() {
                     cw::SSD_GATE_WORKER_BUSY
                 } else if conn.is_none() {
