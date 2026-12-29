@@ -272,6 +272,9 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
     let saved_title_settings=crate::dual_free::saved_text_for_title(peer,tid);
+    let ssd_enabled = crate::ssd_idle::staged_bounds(&saved_title_settings)
+        .is_ok_and(|bounds| bounds.is_some());
+    let mut verified_archive: Option<[u8;16]> = None;
     let ip=peer.ip().octets();let prefix=network::string(cfg,"remote_root")?.as_bytes();
     if prefix.len()>4000{return Err(error("network path exceeds runtime limit"))}
     
@@ -329,6 +332,7 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     let flags=if split {
         let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
         atomic_bytes(&app0.join("banana-replicas.bin"),&network::usb_runtime_locator(&plan)?,0o644)?;
+        verified_archive = plan.get(16..32).and_then(|bytes| bytes.try_into().ok());
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
         atomic_bytes(&app0.join("banana-dual.conf"),saved_title_settings.as_bytes(),0o644)?;
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
@@ -363,6 +367,24 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::
     // RC3.1.1 readers require reserved byte 17 to be zero.
     let mut b=b"BNET0001".to_vec();b.extend(ip);b.extend(peer.port().to_be_bytes());b.extend([timeout,flags,workers,0]);b.extend((prefix.len()as u16).to_be_bytes());b.extend(prefix);
     atomic_bytes(&app0.join("banana-network.bin"),&b,0o644)?;
+    if ssd_enabled {
+        // Provision only locally owned empty metadata before the title can
+        // start. A verified USB source is still mandatory for actual copies.
+        // Single can open an empty map without a USB copy; its existing
+        // read mode and outside-game preparation policy remain unchanged.
+        let initialized = (|| -> io::Result<bool> {
+            let archive = match verified_archive {
+                Some(archive) => archive,
+                None => network::verified_staged_archive_id(cfg,app0,||state.mutation_hold())?,
+            };
+            crate::ssd_prepare::initialize_empty(app0,archive,&||!state.mutation_hold())
+        })();
+        match initialized {
+            Ok(true) => { log!("{tid} SSD: initialized empty archive map"); }
+            Ok(false) => { log!("{tid} SSD: existing archive map retained; runtime will validate"); }
+            Err(e) => { log!("{tid} SSD initialization deferred: {e}"); }
+        }
+    }
     // Same fakelib preference as Kraken: fakelib2 is exclusive when present.
     // Short independent overlay path avoids FreeBSD11 statfs f_mntfromname truncation.
     let overlay=Path::new(ROOT).join("overlays").join(tid).join(network::now().to_string());network::local_dir(&overlay)?;
@@ -493,6 +515,18 @@ pub(crate) fn restore(state:&State){
         &ids,
         ids.iter().any(|tid| staged_ssd_enabled(tid)),
     );
+
+    // Notify only on a newly scanned USB candidate. This never approves
+    // a source: prepare_registered repeats the original full verification.
+    let usb_sources = {
+        let games = state.games.lock().unwrap();
+        games.iter()
+            .filter(|g| g.src.kind == crate::scan::Kind::Folder(crate::scan::Packing::Zstd)
+                && (0..=7).any(|i| g.src.path.starts_with(format!("/mnt/usb{i}"))))
+            .map(|g| (g.src.title_id.clone(), g.src.path.clone()))
+            .collect()
+    };
+    crate::ssd_idle::usb_sources(usb_sources);
 
     for tid in ids{if state.mutation_hold(){break}let Some(p)=active_path(&tid)else{continue};
         if crate::web::physical_install_guard_tid(&tid).is_err(){state.titles.lock().unwrap().remove(&tid);continue}
@@ -733,6 +767,7 @@ fn prepare_registered(
     if !crate::ssd_idle::runtime_ready(bundled, &actual) {
         return Ok(json!({
             "state": "deferred",
+            "deferred_reason": "refresh_runtime",
             "detail": "Refresh Home mount with the new lock-aware runtime"
         }));
     }
@@ -781,6 +816,7 @@ fn prepare_registered(
     if candidates.is_empty() {
         return Ok(json!({
             "state": "deferred",
+            "deferred_reason": "usb_unavailable",
             "detail": "Compatible USB source not currently available"
         }));
     }
@@ -925,10 +961,11 @@ pub(crate) fn prepare_idle_one(state: &State) {
 
     let status = match result {
         Ok(value) => {
-            // Another slice is useful only after actual progress.
-            // Zero eligible/removed rows never create a busy retry loop.
-            retry = removed.get() > 0
-                && crate::dual_free::generation() == generation;
+            // Reinspect after real progress only. A capacity-limited
+            // partial result must not produce a busy retry loop.
+            retry = crate::ssd_idle::retry_after_success(
+                &value, copied.get(), removed.get(),
+            ) && crate::dual_free::generation() == generation;
 
             value
         },
@@ -960,11 +997,12 @@ pub(crate) fn prepare_idle_one(state: &State) {
     };
 
     log!(
-        "{} offline SSD: {} copied, {} removed, {}",
+        "{} offline SSD: {} copied, {} removed, {} ({})",
         job.title,
         copied.get(),
         removed.get(),
-        status["state"].as_str().unwrap_or("unknown")
+        status["state"].as_str().unwrap_or("unknown"),
+        status["detail"].as_str().unwrap_or("")
     );
 
     crate::ssd_idle::complete(&job, status, retry);

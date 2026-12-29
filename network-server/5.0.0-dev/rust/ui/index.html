@@ -924,8 +924,8 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 <details class="panel" id="ssd-title-panel"><summary>Server-synced SSD settings</summary>
 <form id="ssd-title-form"><div class="settings-grid">
 <label>Title ID (or default) <input name="title_id" value="default" maxlength="9" required pattern="default|[A-Z]{4}[0-9]{5}"></label>
-<label>SSD Assist <input name="ssd" type="checkbox" checked></label>
-<label>During-game USB filling <input name="ssd_update" type="checkbox" checked></label>
+<label>SSD Assist <input name="ssd" type="checkbox"></label>
+<label>During-game USB filling <input name="ssd_update" type="checkbox"></label>
 <label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
 <label>Initial target (MiB) <input name="ssd_mib" type="number" min="64" max="40960" value="32768" required></label>
 <label>Maximum capacity (MiB) <input name="ssd_max_mib" type="number" min="64" max="40960" value="40960" required></label>
@@ -3692,15 +3692,20 @@ poll();
  const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
  const load=document.getElementById('ssd-title-load'),f=form.elements;
  const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
- let revision=null,loadedTitle='',busy=false,dirty=false;
+ let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0;
  const exchange=payload=>managementApi('/api/ssd-settings',true,payload);
  function sync(v){
-  const p=v.settings||v.defaults||v.effective||{ssd:1,ssd_update:1,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
+  const policy=v.settings||v.defaults;
+  const p=policy||v.effective||{ssd:0,ssd_update:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
   for(const k of fields)f.namedItem(k).value=p[k];
   for(const k of flags)f.namedItem(k).checked=p[k]===1;
   loadedTitle=v.title_id;revision=v.revision;dirty=false;
-  message.textContent=v.conflict?'Changed elsewhere. Latest settings loaded; review before saving.':
-    (v.settings?'Saved server policy loaded.':'No title override; inherited/default settings shown.')+' Applies after Refresh Home mount.';
+  const source=v.settings?'Saved server policy loaded.':
+    v.defaults?'Inherited server default policy.':
+    v.effective?'No server policy. Showing the PS5 local fallback preferences.':
+    'No server policy. These are draft values; the PS5 local fallback is unknown. Save to establish a server policy.';
+  message.textContent=(v.conflict?'Changed elsewhere. Review before saving. ':'')+
+    source+' Running settings are not confirmed here. Saved policy applies after Refresh Home mount.';
  }
  async function request(action){
   const title=f.namedItem('title_id').value.trim();
@@ -3714,14 +3719,32 @@ poll();
    }
    Object.assign(req,{revision,settings});
   }
-  busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
+  ++epoch;busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
+  for(const k of [...fields,...flags])f.namedItem(k).disabled=true;
   try{sync(await exchange(req));if(action==='set'&&!dirty)message.textContent+=' Refresh the Home mount to apply.';}
   catch(e){revision=null;message.textContent='SSD settings unavailable: '+String(e.message||e);}
-  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
+  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
  }
- load.addEventListener('click',()=>void request('get'));
+ // Read only the saved revision while this panel is visible. This is
+ // not an acknowledgement from the running game. Never overwrite edits
+ // or race a manual request with an older background response.
+ async function refreshSaved(){
+  if(!panel.open||document.hidden||busy||quietBusy||dirty||revision===null
+    ||f.namedItem('title_id').value.trim()!==loadedTitle)return;
+  const title=loadedTitle,token=epoch;
+  quietBusy=true;
+  try{
+   const v=await exchange({title_id:title,action:'get'});
+   if(panel.open&&!document.hidden&&!busy&&!dirty&&token===epoch
+     &&v.title_id===title&&f.namedItem('title_id').value.trim()===title
+     &&v.revision!==revision)sync(v);
+  }catch(e){/* Existing manual status remains; no false runtime acknowledgement. */}
+  finally{quietBusy=false;}
+ }
+ setInterval(()=>void refreshSaved(),1000);
+ load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved SSD settings?'))void request('get');});
  form.addEventListener('submit',e=>{e.preventDefault();void request('set');});
- form.addEventListener('input',e=>{dirty=true;if(e.target===f.namedItem('title_id'))save.disabled=true;});
+ form.addEventListener('input',e=>{++epoch;dirty=true;if(e.target===f.namedItem('title_id'))save.disabled=true;});
  panel.addEventListener('toggle',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
  window.addEventListener('focus',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
 })();

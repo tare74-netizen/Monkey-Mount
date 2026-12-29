@@ -236,6 +236,30 @@ mod tests {
         for p in ["/etc/passwd","../foo","x/../y","x\\y","x//y", "x\0y"] {assert!(!safe_rel(p),"{p}");}
     }
     #[test]
+    fn ssd_identity_uses_verified_staged_index_not_usb() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkey-ssd-staged-identity-{}-{}", std::process::id(), now()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("ampr_zstd.index");
+        let mut bytes = vec![0u8; 128];
+        bytes[..8].copy_from_slice(b"AMPRZPK1");
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&128u32.to_le_bytes());
+        bytes[24..40].fill(7);
+        let mut cfg = json!({"archive":{"verified":true,"format":"zstd",
+            "index_crc32":format!("{:08x}",crc(&bytes))}});
+        fs::write(&path,&bytes).unwrap();
+        assert_eq!(verified_staged_archive_id(&cfg,&dir,||false).unwrap(),[7;16]);
+        assert!(verified_staged_archive_id(&cfg,&dir,||true).is_err());
+        bytes[24] ^= 1;
+        fs::write(&path,&bytes).unwrap();
+        assert!(verified_staged_archive_id(&cfg,&dir,||false).is_err());
+        cfg["archive"]["verified"] = json!(false);
+        assert!(verified_staged_archive_id(&cfg,&dir,||false).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
     fn actual_client_staging_on_loopback() {
         let dir=std::env::temp_dir().join(format!("monkey-network-client-{}-{}",std::process::id(),now()));
         std::env::set_var("MONKEY_NETWORK_TEST_ROOT",&dir);
@@ -280,6 +304,49 @@ fn replica_file(p:&Path)->io::Result<(fs::File,ReplicaStamp)> {
     if !after.is_file()||replica_stamp(&before)!=replica_stamp(&after){return Err(err("replica changed while opening"))}
     Ok((f,replica_stamp(&after)))
 }
+/// Read the identity from a staged, verified archive, even without USB.
+pub(crate) fn verified_staged_archive_id(
+    cfg: &Value, app0: &Path, blocked: impl Fn() -> bool,
+) -> io::Result<[u8;16]> {
+    let archive = &cfg["archive"];
+    if archive["verified"] != true || archive["format"] != "zstd" {
+        return Err(err("SSD requires a verified staged ZSTD archive"));
+    }
+    let expected = archive["index_crc32"].as_str()
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .ok_or_else(|| err("Missing verified staged index CRC"))?;
+    let path = app0.join("ampr_zstd.index");
+    let (mut file, stamp) = replica_file(&path)?;
+    if !(128..=64*1024*1024).contains(&stamp[0]) || blocked() {
+        return Err(err("Invalid or unavailable staged SSD index"));
+    }
+    let mut header = [0u8;128];
+    file.read_exact(&mut header)?;
+    if &header[..8] != b"AMPRZPK1" || u32le(&header,8)? != 1
+        || u32le(&header,12)? != 128
+    {
+        return Err(err("Invalid staged SSD index header"));
+    }
+    let mut crc = Crc::new();
+    crc.update(&header);
+    let mut buf = vec![0u8;64*1024];
+    let mut left = stamp[0] - header.len() as u64;
+    while left != 0 {
+        if blocked() { return Err(err("Engine hold during SSD index validation")); }
+        let n = left.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        crc.update(&buf[..n]);
+        left -= n as u64;
+    }
+    if blocked() || crc.finish() != expected
+        || replica_stamp(&file.metadata()?) != stamp
+        || replica_stamp(&fs::symlink_metadata(&path)?) != stamp
+    {
+        return Err(err("Verified staged SSD index changed"));
+    }
+    Ok(header[24..40].try_into().unwrap())
+}
+
 fn compare_index(a:&Path,b:&Path,blocked:&impl Fn()->bool)->io::Result<bool>{
     let ap=a;
     let bp=b;

@@ -722,6 +722,91 @@ fn recover_shrink(
     finish_shrink(app0, meta, data, journal, &payload)
 }
 
+/// Provision only an empty BSSD0001 pair. The staged archive identity
+/// comes from Manager's verified source, never from an existing SSD map.
+/// No source bytes are copied, no journal is recovered, and no existing
+/// records are removed here. All physical copying still requires CONTROL.
+pub(crate) fn initialize_empty(
+    app0: &Path,
+    archive: [u8; 16],
+    allowed: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    check(allowed)?;
+    directory(app0)?;
+    let owner = lock_cache(app0)?;
+    check(allowed)?;
+
+    if read_shrink(app0)?.is_some() {
+        return Err(error("SSD shrink recovery required before initialization"));
+    }
+
+    let dir = File::open(app0)?;
+    let dev = owner.metadata()?.dev();
+    if dir.metadata()?.dev() != dev {
+        return Err(error("SSD lock is on another filesystem"));
+    }
+
+    let existing = |name: &str| -> io::Result<Option<File>> {
+        match open_regular(&app0.join(name), false) {
+            Ok(file) if file.metadata()?.dev() == dev => Ok(Some(file)),
+            Ok(_) => Err(error("SSD files are on different filesystems")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    let meta = existing("banana-ssd.map")?;
+    let data = existing("banana-ssd.dat")?;
+    let meta_len = meta.as_ref().map(|f| f.metadata().map(|m| m.len())).transpose()?;
+    let data_len = data.as_ref().map(|f| f.metadata().map(|m| m.len())).transpose()?;
+
+    let mut want = [0u8; HEADER];
+    want[..8].copy_from_slice(b"BSSD0001");
+    want[8..].copy_from_slice(&archive);
+
+    if meta_len.unwrap_or(0) != 0 || data_len.unwrap_or(0) != 0 {
+        // Leave every existing nonempty pair untouched, including a foreign,
+        // truncated or otherwise invalid pair. Only the offline recovery
+        // path may inspect/repair its records with the verified USB source.
+        let (Some(meta), Some(_data)) = (meta.as_ref(), data.as_ref()) else {
+            return Err(error("Incomplete existing SSD cache pair"));
+        };
+        if meta_len.unwrap_or(0) < HEADER as u64 {
+            return Err(error("Incomplete SSD archive identity"));
+        }
+        let mut actual = [0u8; HEADER];
+        meta.read_exact_at(&mut actual, 0)?;
+        if actual != want {
+            return Err(error("SSD cache belongs to another archive"));
+        }
+        return Ok(false);
+    }
+
+    // Only missing / zero-length files are eligible. This also handles a
+    // crash between creating the two empty files, without guessing at any
+    // previously published data. The stable owner lock covers both files.
+    drop(meta);
+    drop(data);
+    check(allowed)?;
+    dir.sync_all()?;
+    let data = open_regular(&app0.join("banana-ssd.dat"), true)?;
+    let meta = open_regular(&app0.join("banana-ssd.map"), true)?;
+    if data.metadata()?.dev() != dev || meta.metadata()?.dev() != dev
+        || data.metadata()?.len() != 0 || meta.metadata()?.len() != 0
+    {
+        return Err(error("SSD cache changed during initialization"));
+    }
+
+    // Publish the empty data file before the archive header. The next
+    // writer may append only after normal inventory and lease checks.
+    data.sync_all()?;
+    dir.sync_all()?;
+    check(allowed)?;
+    meta.write_all_at(&want, 0)?;
+    meta.sync_all()?;
+    dir.sync_all()?;
+    Ok(true)
+}
+
 pub(crate) struct Cache {
     app0: PathBuf,
     meta: File,
@@ -1215,6 +1300,46 @@ mod tests {
             &f.replica, 0, block, slot, 64,
             Some(MIN_FREE), &|| true,
         ).unwrap()
+    }
+
+    #[test]
+    fn mount_initializes_empty_map_without_usb_and_preserves_existing() {
+        let f = fixture();
+        fs::remove_dir_all(&f.usb).unwrap();
+        let archive = f.replica.archive;
+        assert!(initialize_empty(&f.cache, archive, &|| true).unwrap());
+        let mut expected = b"BSSD0001".to_vec();
+        expected.extend(archive);
+        assert_eq!(fs::read(f.cache.join("banana-ssd.map")).unwrap(), expected);
+        assert_eq!(fs::metadata(f.cache.join("banana-ssd.dat")).unwrap().len(), 0);
+        assert!(!initialize_empty(&f.cache, archive, &|| true).unwrap());
+        assert!(initialize_empty(&f.cache, [0x22;16], &|| true).is_err());
+        assert_eq!(fs::read(f.cache.join("banana-ssd.map")).unwrap(), expected);
+        assert_eq!(fs::metadata(f.cache.join("banana-ssd.dat")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn mount_does_not_replace_nonempty_or_incomplete_ssd_data() {
+        let f = fixture();
+        let path = f.cache.join("banana-ssd.dat");
+        fs::write(&path, b"preserve").unwrap();
+        assert!(initialize_empty(&f.cache, f.replica.archive, &|| true).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"preserve");
+        assert!(!f.cache.join("banana-ssd.map").exists());
+    }
+
+    #[test]
+    fn mount_respects_owner_lock_cancellation_and_pending_journal() {
+        let f = fixture();
+        assert!(initialize_empty(&f.cache, f.replica.archive, &|| false).is_err());
+        assert!(!f.cache.join("banana-ssd.map").exists());
+        let owner = lock_cache(&f.cache).unwrap();
+        assert!(initialize_empty(&f.cache, f.replica.archive, &|| true).is_err());
+        drop(owner);
+        fs::write(f.cache.join(SHRINK_FILE), b"pending").unwrap();
+        assert!(initialize_empty(&f.cache, f.replica.archive, &|| true).is_err());
+        assert!(!f.cache.join("banana-ssd.map").exists());
+        assert!(!f.cache.join("banana-ssd.dat").exists());
     }
 
     #[test]

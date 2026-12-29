@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     io,
     net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -43,6 +44,8 @@ struct Queue {
     next_at: Option<Instant>,
     seeded: bool,
     deferred_count: u64,
+    deferred_usb: BTreeSet<String>,
+    usb_sources: BTreeSet<(String, PathBuf)>,
 }
 
 impl Queue {
@@ -55,6 +58,8 @@ impl Queue {
             next_at: None,
             seeded: false,
             deferred_count: 0,
+            deferred_usb: BTreeSet::new(),
+            usb_sources: BTreeSet::new(),
         }
     }
 
@@ -134,6 +139,8 @@ impl Queue {
             .collect();
 
         self.pending.retain(|job| self.known.contains(&job.title));
+        self.deferred_usb.retain(|title| self.known.contains(title));
+        self.usb_sources.retain(|(title, _)| self.known.contains(title));
 
         if !self.seeded && enabled {
             self.seeded = true;
@@ -142,6 +149,23 @@ impl Queue {
 
             for title in titles {
                 self.enqueue(&title, "startup", now);
+            }
+        }
+    }
+
+    fn usb_sources(&mut self, sources: BTreeSet<(String, PathBuf)>, now: Instant) {
+        let sources: BTreeSet<_> = sources.into_iter()
+            .filter(|(title, _)| self.known.contains(title))
+            .collect();
+        let arrived: BTreeSet<_> = sources.difference(&self.usb_sources)
+            .map(|(title, _)| title.clone())
+            .filter(|title| self.deferred_usb.contains(title))
+            .collect();
+        self.usb_sources = sources;
+
+        for title in arrived {
+            if self.enqueue(&title, "usb-arrived", now) {
+                self.deferred_usb.remove(&title);
             }
         }
     }
@@ -201,6 +225,17 @@ impl Queue {
         result["removed_blocks"] = json!(removed);
         result["retry_queued"] = json!(retry);
 
+        // An unavailable USB source is not an immediate retry request.
+        // Another scan must observe a newly available candidate, or the
+        // normal manual/install/close path must request preparation.
+        self.deferred_usb.remove(&job.title);
+        if result["state"] == "deferred"
+            && result["deferred_reason"] == "usb_unavailable"
+            && self.known.contains(&job.title)
+        {
+            self.deferred_usb.insert(job.title.clone());
+        }
+
         self.next_at = Some(now + COOLDOWN);
 
         if retry {
@@ -234,7 +269,8 @@ impl Queue {
                 .map(|job| &job.title)
                 .collect::<Vec<_>>(),
             "last": self.last,
-            "deferred_count": self.deferred_count
+            "deferred_count": self.deferred_count,
+            "waiting_for_usb": &self.deferred_usb
         })
     }
 }
@@ -247,6 +283,10 @@ fn queue() -> std::sync::MutexGuard<'static, Queue> {
 
 pub(crate) fn registered(titles: &[String], enabled: bool) {
     queue().registered(titles, enabled, Instant::now());
+}
+
+pub(crate) fn usb_sources(sources: BTreeSet<(String, PathBuf)>) {
+    queue().usb_sources(sources, Instant::now());
 }
 
 pub(crate) fn enqueue(title: &str, reason: &'static str) -> bool {
@@ -279,6 +319,17 @@ pub(crate) fn complete(job: &Job, value: Value, retry: bool) {
 
 pub(crate) fn snapshot() -> Value {
     queue().snapshot()
+}
+
+/// A productive partial copy can use another slice only when the last
+/// verified report still indicated missing rows and room beyond what was
+/// copied. The next slice must obtain a fresh server decision and capacity.
+/// Preserve the existing retry after a physical removal.
+pub(crate) fn retry_after_success(result: &Value, copied: u32, removed: u32) -> bool {
+    removed > 0 || (result["state"] == "partial"
+        && copied > 0
+        && result["remaining_missing"].as_u64().is_some_and(|n| n > 0)
+        && result["room_blocks"].as_u64().is_some_and(|n| n > u64::from(copied)))
 }
 
 /// A missing or disabled staged SSD configuration authorizes no writes.
@@ -497,6 +548,43 @@ mod tests {
             q.take(now + COOLDOWN).unwrap().title,
             "PPSA12345",
         );
+    }
+
+    #[test]
+    fn deferred_usb_retries_only_on_new_candidate() {
+        let now = Instant::now();
+        let title = "PPSA12345".to_owned();
+        let mut q = Queue::new();
+        q.registered(&[title.clone()], true, now);
+        q.usb_sources(BTreeSet::new(), now);
+        let job = q.take(now).unwrap();
+        q.complete(&job, json!({
+            "state":"deferred","deferred_reason":"usb_unavailable"
+        }), now, false);
+        assert!(q.deferred_usb.contains(&title));
+        q.usb_sources(BTreeSet::new(), now + COOLDOWN);
+        assert!(q.take(now + COOLDOWN).is_none());
+        let present = BTreeSet::from([(title.clone(), PathBuf::from("/mnt/usb0/test"))]);
+        q.usb_sources(present.clone(), now + COOLDOWN);
+        let job = q.take(now + COOLDOWN).unwrap();
+        assert_eq!(job.reason, "usb-arrived");
+        q.complete(&job, json!({
+            "state":"deferred","deferred_reason":"refresh_runtime"
+        }), now + COOLDOWN, false);
+        q.usb_sources(present, now + COOLDOWN * 2);
+        assert!(q.take(now + COOLDOWN * 2).is_none());
+        assert!(!q.deferred_usb.contains(&title));
+    }
+
+    #[test]
+    fn partial_retry_needs_progress_missing_rows_and_remaining_room() {
+        let partial = json!({"state":"partial","remaining_missing":5,"room_blocks":10});
+        assert!(retry_after_success(&partial, 4, 0));
+        assert!(!retry_after_success(&partial, 0, 0));
+        assert!(!retry_after_success(&partial, 10, 0));
+        assert!(!retry_after_success(&json!({"state":"partial","remaining_missing":5}),4,0));
+        assert!(!retry_after_success(&json!({"state":"partial","remaining_missing":0,"room_blocks":10}),4,0));
+        assert!(retry_after_success(&json!({"state":"shrunk"}),0,1));
     }
 
     #[test]
