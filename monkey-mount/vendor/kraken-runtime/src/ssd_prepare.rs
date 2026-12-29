@@ -119,9 +119,16 @@ fn ssd_step<T>(step: &str, result: io::Result<T>) -> io::Result<T> {
 }
 
 fn lock_cache(app0: &Path) -> io::Result<File> {
+    // flock coordinates access; the lock file itself is never written.
+    // Open an existing lock read-only, preserving its owner and mode.
+    let path = app0.join("banana-ssd.lock");
     let owner = ssd_step(
         "open banana-ssd.lock",
-        open_regular(&app0.join("banana-ssd.lock"), true),
+        match open_regular(&path, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound =>
+                open_regular(&path, true),
+            result => result,
+        },
     )?;
 
     let result = unsafe {
@@ -1591,6 +1598,31 @@ mod tests {
         );
 
         assert!(f.cache.join(SHRINK_FILE).exists());
+    }
+
+    #[test]
+    fn existing_read_only_lock_preserves_exclusion_and_identity() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let f = fixture();
+        let path = f.cache.join("banana-ssd.lock");
+        File::create(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let before = fs::metadata(&path).unwrap();
+
+        let owner = lock_cache(&f.cache).unwrap();
+        let flags = unsafe { libc::fcntl(owner.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+        assert!(lock_cache(&f.cache).is_err());
+        drop(owner);
+
+        let next = lock_cache(&f.cache).unwrap();
+        let after = next.metadata().unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(after.mode(), before.mode());
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(after.len(), before.len());
     }
 
     #[test]

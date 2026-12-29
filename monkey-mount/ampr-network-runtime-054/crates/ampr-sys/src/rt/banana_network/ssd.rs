@@ -74,13 +74,17 @@ fn sync(fd: c_int) -> bool {
     unsafe { sys::resolve_kernel::<Fsync>(c"fsync") }.is_some_and(|f| unsafe { f(fd) } == 0)
 }
 fn open_lock() -> c_int {
-    // Only the coordination lock may be created at mount time.
-    // RDWR | CREAT | NOFOLLOW.
-    unsafe {
-        sys::real_posix_open(
-            c"/app0/banana-ssd.lock".as_ptr(), 0x302, 0o644,
-        )
+    // The existing coordination file needs no write access for flock.
+    // RDONLY | NOFOLLOW | NONBLOCK.
+    let path = c"/app0/banana-ssd.lock";
+    let fd = unsafe { sys::real_posix_open(path.as_ptr(), 0x104, 0) };
+    if fd >= 0 || sys::errno() != 2 {
+        return fd;
     }
+
+    // Only genuine ENOENT permits creation, with the original owner/mode.
+    // RDWR | CREAT | NOFOLLOW | NONBLOCK.
+    unsafe { sys::real_posix_open(path.as_ptr(), 0x306, 0o644) }
 }
 
 fn open_existing(path: &CStr) -> (c_int, bool) {
