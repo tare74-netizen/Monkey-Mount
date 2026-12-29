@@ -182,13 +182,27 @@ fn game_tid(tid: &str) -> bool {
     crate::scan::valid_tid(tid) && (tid.starts_with("PPSA") || tid.starts_with("CUSA"))
 }
 
-fn game_processes() -> io::Result<HashMap<libc::pid_t, String>> {
+pub(crate) fn game_processes() -> io::Result<HashMap<libc::pid_t, String>> {
     let mut titles = HashMap::new();
     proc_walk(|pid, _| {
         if let Some(tid) = title_of(pid).filter(|t| game_tid(t)) { titles.insert(pid, tid); }
         false
     })?;
     Ok(titles)
+}
+
+/// Confirm at least one process of the selected title has the system app ID.
+pub(crate) fn title_app_matches(tid: &str, app: u32) -> io::Result<bool> {
+    if !game_tid(tid) || app == 0 { return Ok(false); }
+    let found = proc_walk(|pid, _| {
+        let mut info: AppInfo = unsafe { std::mem::zeroed() };
+        if unsafe { sceKernelGetAppInfo(pid, &mut info) } != 0 || info.app_id != app {
+            return false;
+        }
+        let end = info.title_id.iter().position(|&b| b == 0).unwrap_or(info.title_id.len());
+        end < info.title_id.len() && &info.title_id[..end] == tid.as_bytes()
+    })?;
+    Ok(found.is_some())
 }
 
 /// Only an event-watched native-only workload may stop periodic reconciliation.
@@ -612,6 +626,7 @@ struct Watcher {
     monitor_ready: Arc<AtomicBool>,
     /// All observed game processes, independent of the Monkey library.
     observed: HashSet<String>,
+    title_observed: Arc<Mutex<HashSet<String>>>,
     /// Short pre-exec hold for a newly created game sandbox; expires if it never launches.
     starting: HashMap<String, u64>,
     next_activity_poll: u64,
@@ -656,7 +671,7 @@ pub fn watch(titles: Arc<Mutex<HashSet<String>>>, running: Arc<Mutex<HashSet<Str
     tlog!("watching {SANDBOX_ROOT} ({})", if vnode_ok { "EVFILT_VNODE" } else { "polling every 250 ms" });
     let known = list(SANDBOX_ROOT).unwrap_or_default().into_iter().collect();
     let mut w = Watcher { kq, titles, running, direct_folders, known, sessions: HashMap::new(), pending: Vec::new(),
-        engine_stopped, monitor_ready, observed: HashSet::new(), starting: HashMap::new(), next_activity_poll: 0,
+        engine_stopped, monitor_ready, observed: HashSet::new(), title_observed:state.title_observed.clone(), starting: HashMap::new(), next_activity_poll: 0,
         native_pids: HashSet::new(), native_watches: HashSet::new(), native_only: false, classified_processes: HashMap::new() };
     for name in &w.known {
         if sandbox_tid(name).is_some_and(game_tid) { w.starting.insert(name.clone(), now_ms() + PENDING_TIMEOUT_MS); }
@@ -880,6 +895,10 @@ impl Watcher {
 
     /// Hold for all game processes plus pre-launch candidates and owned sessions awaiting cleanup.
     fn publish(&self) {
+        {
+            let mut observed=self.title_observed.lock().unwrap();
+            if *observed!=self.observed {*observed=self.observed.clone();}
+        }
         let mut now: HashSet<String> = self.sessions.values().map(|s| s.tid.clone()).collect();
         now.extend(self.observed.iter().cloned());
         now.extend(self.starting.keys().filter_map(|s| sandbox_tid(s)).map(str::to_string));

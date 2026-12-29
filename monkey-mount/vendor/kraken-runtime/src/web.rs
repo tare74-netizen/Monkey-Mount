@@ -7,7 +7,7 @@ use crate::{cache, register, storage, sys};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -66,6 +66,11 @@ pub struct State {
     pub titles: Arc<Mutex<HashSet<String>>>,
     /// Title ids with a live game session (launch::watch); the scan loop pauses while non-empty.
     pub running: Arc<Mutex<HashSet<String>>>,
+    /// Independent, serialized title control; no lock held by the launch watcher.
+    title_control: Mutex<()>,
+    pub(crate) title_observed: Arc<Mutex<HashSet<String>>>,
+    title_start_until: AtomicU64,
+    title_last_request: Mutex<Option<serde_json::Value>>,
     rescan: Mutex<bool>,
     wake: Condvar,
 }
@@ -93,6 +98,10 @@ impl State {
             cache_total: Mutex::new(0),
             titles: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(Mutex::new(HashSet::new())),
+            title_control: Mutex::new(()),
+            title_observed: Arc::new(Mutex::new(HashSet::new())),
+            title_start_until: AtomicU64::new(0),
+            title_last_request: Mutex::new(None),
             rescan: Mutex::new(false),
             wake: Condvar::new(),
         }
@@ -137,9 +146,13 @@ impl State {
         drop(self.wake.wait_while(flag, |_| self.native_sleeping()).unwrap());
     }
 
+    fn title_starting(&self) -> bool {
+        sys::uptime_ms() < self.title_start_until.load(Ordering::SeqCst)
+    }
+
     /// A game runs: no scan/build/register/purge until it exits (requests stay queued).
     pub fn paused(&self) -> bool {
-        !self.activity_monitor_ready.load(Ordering::SeqCst) || !self.running.lock().unwrap().is_empty() || self.native_sleeping() || crate::register::native_snd0_held()
+        self.title_starting() || !self.activity_monitor_ready.load(Ordering::SeqCst) || !self.running.lock().unwrap().is_empty() || self.native_sleeping() || crate::register::native_snd0_held()
     }
 
     /// Read-only explanation of the existing pause conditions; does not change policy.
@@ -147,6 +160,7 @@ impl State {
         let mut reasons = Vec::new();
         if !self.activity_monitor_ready.load(Ordering::SeqCst) { reasons.push("activity_monitor_not_ready"); }
         if !self.running.lock().unwrap().is_empty() { reasons.push("title_running"); }
+        if self.title_starting() { reasons.push("system_launch_pending"); }
         if self.native_sleeping() { reasons.push("native_sleep"); }
         if crate::register::native_snd0_held() { reasons.push("native_write_hold"); }
         reasons
@@ -313,9 +327,10 @@ fn not_found() -> Reply {
 fn handle(state: &State, mut conn: TcpStream) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     conn.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let loopback = conn.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+    let peer = conn.peer_addr().ok();
+    let local = conn.local_addr().ok();
     let r = match read_request(&mut conn)? {
-        Ok((head, body)) => route(state, &head, &body, loopback),
+        Ok((head, body)) => route(state, &head, &body, peer, local),
         Err(code) => reply(code, "text/plain", "bad or too large request"),
     };
     let reason = match r.code {
@@ -383,12 +398,111 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Result<(String, Vec<u8>
     }
 }
 
-fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
+// Do not expose new remote lifecycle mutations to every LAN client by default.
+// Native Windows uses the configured server IP and the actual PS5 Manager address.
+// A browser must use the same origin; cross-origin forms cannot send JSON here.
+fn title_control_allowed(peer:Option<SocketAddr>,local:Option<SocketAddr>,head:&str,post:bool,configured:Option<IpAddr>)->bool {
+    let (Some(peer),Some(local))=(peer,local) else{return false;};
+    if !peer.ip().is_loopback() && configured!=Some(peer.ip()){return false;}
+    let header=|name:&str|head.lines().skip(1).filter_map(|line|line.split_once(':'))
+        .find(|(k,_)|k.eq_ignore_ascii_case(name)).map(|(_,v)|v.trim());
+    let Some(host)=header("Host")else{return false;};
+    if host!=local.to_string().as_str() && !(peer.ip().is_loopback()&&local.ip().is_loopback()&&host==format!("localhost:{}",local.port()).as_str()) {return false;}
+    if header("Origin").is_some_and(|v|v!=format!("http://{host}").as_str()){return false;}
+    !post || header("Content-Type").is_some_and(|v|v.split(';').next().is_some_and(|m|m.trim().eq_ignore_ascii_case("application/json")))
+}
+fn title_control_status(state:&State)->serde_json::Value {
+    let mut running:Vec<String>=state.title_observed.lock().unwrap().iter().cloned().collect();
+    running.sort();
+    serde_json::json!({"available":true,"monitor_ready":state.activity_monitor_ready.load(Ordering::SeqCst),
+        "starting":state.title_starting(),"running":running,
+        "last_request":state.title_last_request.lock().unwrap().clone()})
+}
+fn title_control_request(state:&State,body:&[u8])->std::io::Result<serde_json::Value>{
+    use std::io::Error;
+    if body.len()>1024{return Err(Error::other("Title request too large"));}
+    let v:serde_json::Value=serde_json::from_slice(body).map_err(Error::other)?;
+    let tid=v["title_id"].as_str().filter(|t|crate::scan::valid_tid(t)&&(t.starts_with("PPSA")||t.starts_with("CUSA")))
+        .ok_or_else(||Error::other("Invalid title ID"))?;
+    if v["confirm"].as_str()!=Some(tid){return Err(Error::other("Title confirmation required"));}
+    let op=v["operation"].as_str().filter(|op|matches!(*op,"launch"|"stop")).ok_or_else(||Error::other("Invalid title operation"))?;
+    let _ctl=state.title_control.try_lock().map_err(|_|Error::other("Title control busy"))?;
+    if !state.activity_monitor_ready.load(Ordering::SeqCst){return Err(Error::other("Activity monitor not ready"));}
+    if op=="launch"&&state.title_starting(){return Err(Error::other("Previous launch still within its observation window"));}
+    if op=="launch" {
+        let _work=state.work.try_lock().map_err(|_|Error::other("Manager busy; retry when idle"))?;
+        if state.mutation_hold() || crate::AMPR_UPDATING.load(Ordering::SeqCst){return Err(Error::other("Manager on hold; close other games and start Engine"));}
+        if !crate::launch::game_processes()?.is_empty() || sys::foreground_app().is_some(){return Err(Error::other("Another application is running; close it first"));}
+        let home=crate::source_guard::describe(state,tid)?;
+        if home["home_visible"]!=true || !register::is_registered(tid) || !state.titles.lock().unwrap().contains(tid){return Err(Error::other("Registered managed Home title required"));}
+        match home["owner"].as_str(){
+            Some("network")=>{crate::network_launch::refresh_owner(tid)?;},
+            Some("local")=>{
+                let active=home["active_local"].as_str().ok_or_else(||Error::other("Local Home path unavailable"))?;
+                if !home["local"].as_array().into_iter().flatten().any(|g|g["path"].as_str()==Some(active)&&g["available"]==true&&g["mount_verified"]==true){
+                    return Err(Error::other("Local Home source unavailable"));
+                }
+            },
+            _=>return Err(Error::other("Verified managed Home mount required")),
+        }
+        let refresh=crate::network_launch::home_refresh_status(state);
+        if refresh["active"].as_str()==Some(tid)||refresh["pending"].as_array().into_iter().flatten().any(|t|t.as_str()==Some(tid)){
+            return Err(Error::other("Home refresh pending; wait for its result"));
+        }
+        if state.mutation_hold() || !crate::launch::game_processes()?.is_empty() || sys::foreground_app().is_some(){
+            return Err(Error::other("Console activity changed; launch not submitted"));
+        }
+        // Keep maintenance out of the acceptance-to-watcher gap. This does
+        // not create a synthetic running title and expires even if launch fails.
+        state.title_start_until.store(sys::uptime_ms().saturating_add(12_000),Ordering::SeqCst);
+        match sys::launch_title(tid){
+            Ok(())=>{state.title_start_until.store(sys::uptime_ms().saturating_add(12_000),Ordering::SeqCst);},
+            Err(e)=>{state.title_start_until.store(0,Ordering::SeqCst);return Err(e);}
+        }
+    } else {
+        // Stop is allowed even if Engine is stopped or source is disconnected.
+        // Match the live app to the exact managed game, not a stale UI PID.
+        if !state.title_observed.lock().unwrap().contains(tid) ||
+            !(state.titles.lock().unwrap().contains(tid)||crate::network_launch::owned(tid)){
+            return Err(Error::other("Selected managed title is not observed running"));
+        }
+        let app=sys::foreground_app().ok_or_else(||Error::other("Foreground game not found"))?;
+        if state.title_last_request.lock().unwrap().as_ref().is_some_and(|last|
+            last["operation"]=="stop"&&last["title_id"]==tid&&
+            last["accepted_at_ms"].as_u64().is_some_and(|ms|sys::uptime_ms().saturating_sub(ms)<3000)){
+            return Err(Error::other("Close already submitted; wait for system exit"));
+        }
+        sys::stop_title(tid,app)?;
+    }
+    let result=serde_json::json!({"ok":true,"accepted":true,"title_id":tid,"operation":op,
+        "accepted_at_ms":sys::uptime_ms(),"message":if op=="launch"{"Launch submitted; wait for observed running state"}else{"Close submitted; wait for observed exit. Unsaved progress may be lost."}});
+    *state.title_last_request.lock().unwrap()=Some(result.clone());
+    state.wake();
+    Ok(result)
+}
+
+fn route(state: &State, head: &str, body: &[u8], peer: Option<SocketAddr>, local: Option<SocketAddr>) -> Reply {
+    let loopback = peer.is_some_and(|a| a.ip().is_loopback());
     let mut parts = head.lines().next().unwrap_or("").split(' ');
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match (method, path) {
+        ("GET"|"POST", "/api/game-control") => {
+            let config = crate::network::load().ok();
+            let configured = config.as_ref().and_then(|v|v["host"].as_str())
+                .and_then(|v|v.parse::<IpAddr>().ok());
+            if !title_control_allowed(peer,local,head,method=="POST",configured) {
+                return reply(409,"application/json",serde_json::json!({"error":"Title control requires the console or configured server, numeric Manager address and same-origin JSON"}).to_string());
+            }
+            if method == "GET" {
+                return reply(200,"application/json",title_control_status(state).to_string());
+            }
+            match title_control_request(state,body) {
+                Ok(v)=>reply(200,"application/json",v.to_string()),
+                Err(e)=>reply(409,"application/json",serde_json::json!({"error":e.to_string()}).to_string()),
+            }
+        },
         (_, p) if p.starts_with("/api/banana-network/") => {
             // Network mutation owns the existing work lock, preventing local
             // scanning/registration from racing the network install.
@@ -401,6 +515,8 @@ fn route(state: &State, head: &str, body: &[u8], loopback: bool) -> Reply {
             if toast{sys::notify("Banana Network - preparing operation");}
             let network_result: Option<std::io::Result<serde_json::Value>> = match (method,p) {
                 ("GET","/api/banana-network/progress") => Some(Ok(crate::network::progress_snapshot())),
+                ("GET","/api/banana-network/home-refresh") => Some(Ok(crate::network_launch::home_refresh_status(state))),
+                ("POST","/api/banana-network/home-refresh") => Some(crate::network_launch::queue_home_refresh(state,body)),
                 ("GET","/api/banana-network/ssd-preparation") => Some(Ok(crate::ssd_idle::snapshot())),
                 ("POST","/api/banana-network/ssd-preparation") => Some(crate::network_launch::queue_preparation(state,body)),
                 ("POST","/api/banana-network/read-modes") => Some(crate::network_launch::read_modes(state,body)),
@@ -1684,4 +1800,23 @@ fn switch_source(state:&State,body:&[u8])->Reply {
     let msg=match &result{Ok(v)=>v["message"].as_str().unwrap_or("Switch request completed").to_owned(),Err(e)=>e.to_string()};
     crate::network::progress_finish(result.is_ok(),&msg);
     match result{Ok(v)=>reply(200,"application/json",v.to_string()),Err(e)=>reply(409,"text/plain",format!("{e}. Review the SourceGuard journal. A safe local rollback may be queued only if no new Home installation remains."))}
+}
+
+#[cfg(test)]
+mod title_control_tests {
+    use super::*;
+    #[test]
+    fn title_control_restricts_peer_host_origin_and_json() {
+        let local=Some("192.168.100.18:18765".parse().unwrap());
+        let peer=Some("192.168.100.13:50000".parse().unwrap());
+        let cfg=Some("192.168.100.13".parse().unwrap());
+        let h="POST /api/game-control HTTP/1.1\r\nHost: 192.168.100.18:18765\r\nContent-Type: application/json\r\n";
+        assert!(title_control_allowed(peer,local,h,true,cfg));
+        assert!(!title_control_allowed(Some("192.168.100.2:50000".parse().unwrap()),local,h,true,cfg));
+        assert!(!title_control_allowed(peer,local,&format!("{h}Origin: http://outside.invalid\r\n"),true,cfg));
+        assert!(!title_control_allowed(peer,local,&h.replace("application/json","text/plain"),true,cfg));
+        assert!(!title_control_allowed(peer,local,&h.replace("192.168.100.18:18765","outside.invalid:18765"),true,cfg));
+        assert!(title_control_allowed(Some("127.0.0.1:50000".parse().unwrap()),Some("127.0.0.1:18765".parse().unwrap()),
+            &h.replace("192.168.100.18:18765","localhost:18765"),true,None));
+    }
 }

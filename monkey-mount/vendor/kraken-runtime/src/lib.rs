@@ -1081,6 +1081,7 @@ fn main() {
         }
         crate::network_launch::reconcile_deleted(&state);
         crate::network_launch::restore(&state);
+        crate::network_launch::process_home_refresh(&state);
 
         // Serialized with existing Manager maintenance. The launch
         // watcher continues independently and can cancel the job.

@@ -3692,14 +3692,19 @@ poll();
  const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
  const load=document.getElementById('ssd-title-load'),f=form.elements;
  const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
- let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0;
+ let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0,seenPolicy=null;
  const exchange=payload=>managementApi('/api/ssd-settings',true,payload);
+ function signature(v){
+  const policy=v.settings||v.defaults||v.effective||null;
+  const source=v.settings?'title':v.defaults?'default':v.effective?'fallback':'draft';
+  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null)]);
+ }
  function sync(v){
   const policy=v.settings||v.defaults;
   const p=policy||v.effective||{ssd:0,ssd_update:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
   for(const k of fields)f.namedItem(k).value=p[k];
   for(const k of flags)f.namedItem(k).checked=p[k]===1;
-  loadedTitle=v.title_id;revision=v.revision;dirty=false;
+  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;
   const source=v.settings?'Saved server policy loaded.':
     v.defaults?'Inherited server default policy.':
     v.effective?'No server policy. Showing the PS5 local fallback preferences.':
@@ -3737,7 +3742,7 @@ poll();
    const v=await exchange({title_id:title,action:'get'});
    if(panel.open&&!document.hidden&&!busy&&!dirty&&token===epoch
      &&v.title_id===title&&f.namedItem('title_id').value.trim()===title
-     &&v.revision!==revision)sync(v);
+     &&signature(v)!==seenPolicy)sync(v);
   }catch(e){/* Existing manual status remains; no false runtime acknowledgement. */}
   finally{quietBusy=false;}
  }

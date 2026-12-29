@@ -267,11 +267,13 @@ pub(crate) fn read_modes(state:&State,body:&[u8])->io::Result<Value>{
     if usb_candidates(state,tid).is_empty(){Ok(single)}else{Ok(json!({"modes":["single","split"],"requires_verification":true}))}
 }
 
-fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str)->io::Result<PathBuf> {
+fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str,require_server_policy:bool)->io::Result<PathBuf> {
     let profile=&cfg["profile"];let version=runtime_version(profile);let sprx=runtime_sprx(version);if sprx.len()<4096{return Err(error("missing network SPRX build"))}
     // Use the actually connected IPv4 address (hostname may be configured).
     let peer=network::runtime_endpoint(cfg)?;
-    let saved_title_settings=crate::dual_free::saved_text_for_title(peer,tid);
+    let saved_title_settings=if require_server_policy {
+        crate::dual_free::strict_saved_text_for_title(peer,tid)?
+    } else { crate::dual_free::saved_text_for_title(peer,tid) };
     let ssd_enabled = crate::ssd_idle::staged_bounds(&saved_title_settings)
         .is_ok_and(|bounds| bounds.is_some());
     let mut verified_archive: Option<[u8;16]> = None;
@@ -442,6 +444,9 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     let requested=read_mode(&request)?;
     let source=network::string(&request,"path")?;let settings=network::load()?;
     let (expected_tid,_,_)=network::inspect_game(&settings,source)?;
+    if let Some(expected)=request["expected_title_id"].as_str() {
+        if expected != expected_tid { return Err(error("Refresh source title changed")); }
+    }
     guard_source(state,&expected_tid,&settings,source)?;
     let (rc,s)=network::handle("POST","/api/banana-network/stage",body,||state.mutation_hold());
     let staged:Value=serde_json::from_str(&s).map_err(io::Error::other)?;
@@ -450,6 +455,15 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     let cfg=network::read_json_file(&app0.join("network.json"),16*1024*1024)?;
     let tid=network::string(&cfg,"title_id")?;
     if tid!=expected_tid{return Err(error("staged title ID mismatch"))}
+    if let Some(expected)=request.get("expected_archive") {
+        if !expected.is_object() || &cfg["archive"]!=expected {
+            return Err(error("Registered archive changed; explicit Install to Home required"));
+        }
+        let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
+        if manifest["version"]!=request["expected_version"] {
+            return Err(error("Registered title version changed; explicit Install to Home required"));
+        }
+    }
     crate::web::physical_install_guard_tid(tid)?;
     let had=match read_record(tid){Ok(v)=>Some(v),Err(e)if e.kind()==io::ErrorKind::NotFound=>None,Err(e)=>return Err(e)};
     if let Some(v)=&had {
@@ -476,7 +490,7 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
         },
     };
     if state.mutation_hold(){return Err(error("game started during preparation"))}
-    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,split,&app0,&cfg,tid)?;
+    network::progress_phase("runtime_overlay",tid,0,0);let overlay=prepare_runtime(state,split,&app0,&cfg,tid,request["require_server_policy"]==true)?;
     let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
     let mut owner=json!({"schema":1,"status":"install_pending","read_mode":(if split {"split"} else {"single"}),"title_id":tid,"app0":app0,"overlay":overlay,"host":cfg["host"],"port":cfg["port"],"remote_root":cfg["remote_root"],"title_name":manifest["title_name"],"ampr":runtime_version(&cfg["profile"])});
     owner_path(tid,&owner)?;
@@ -506,6 +520,152 @@ pub(crate) fn install(state:&State,body:&[u8])->io::Result<Value>{
     }else{json!({"ok":false,"skipped":["new mount not verified; old caches retained"]})};
     Ok(json!({"ok":true,"title_id":tid,"path":app0,"home_installed":true,"launch_ready":true,"message":dual_warning.as_ref().map(|warning|format!("Network game mounted and registered. {warning}")).unwrap_or_else(||"Network game mounted and registered. Start its own title from PS5 Home.".to_owned()),"read_mode":(if split {"split"}else{"single"}),"dual_warning":dual_warning,"runtime":format!("Banana AMPR {} Network",runtime_version(&cfg["profile"])),"cleanup":cleanup,"ssd_preparation_queued":ssd_queued}))
 }
+// A saved policy needs a freshly staged mount, not a live remount of an
+// executing title. This queue owns no mount paths: the existing installer
+// and its work lock/mutation holds remain the sole mutation authority.
+const HOME_REFRESH_LIMIT: usize = 32;
+#[derive(Clone)]
+struct HomeRefresh {
+    title: String,
+    owner: Value,
+    strict_policy: bool,
+}
+struct HomeRefreshQueue {
+    pending: std::collections::VecDeque<HomeRefresh>,
+    active: Option<String>,
+    last: Option<Value>,
+}
+static HOME_REFRESH: std::sync::Mutex<HomeRefreshQueue> = std::sync::Mutex::new(HomeRefreshQueue {
+    pending: std::collections::VecDeque::new(), active: None, last: None,
+});
+pub(crate) fn refresh_owner(tid:&str)->io::Result<Value> {
+    let owner=read_record(tid)?;
+    if owner["status"]!="installed" || owner["title_id"].as_str()!=Some(tid) {
+        return Err(error("Verified installed network title required"));
+    }
+    crate::web::physical_install_guard_tid(tid)?;
+    let app0=owner_path(tid,&owner)?;
+    if !register::is_registered(tid) || !register::home_db_presence(tid).is_ok_and(|(_,visible)|visible)
+        || register::network_mount_health(tid,&app0)!="mounted" {
+        return Err(error("Home owner or mount not verified; refresh not queued"));
+    }
+    let cfg=network::load()?;
+    if cfg["enabled"]!=true || cfg["host"]!=owner["host"] || cfg["port"]!=owner["port"] {
+        return Err(error("Configured server differs from registered source"));
+    }
+    if !matches!(owner["read_mode"].as_str(),Some("single"|"split")) {
+        return Err(error("Registered read mode unavailable"));
+    }
+    Ok(owner)
+}
+fn same_refresh_owner(a:&Value,b:&Value)->bool {
+    // Overlay/app0 generation changes invalidate an earlier queued request.
+    ["status","title_id","app0","overlay","host","port","remote_root","read_mode"]
+        .iter().all(|key|a[*key]==b[*key])
+}
+fn queue_refresh(q:&mut HomeRefreshQueue,job:HomeRefresh)->bool {
+    if let Some(old)=q.pending.iter_mut().find(|old|old.title==job.title) {
+        // Never downgrade a pending saved-policy refresh to a fallback one.
+        if same_refresh_owner(&old.owner,&job.owner) {
+            old.strict_policy |= job.strict_policy;
+        } else { *old=job; }
+        return true;
+    }
+    if q.pending.len()>=HOME_REFRESH_LIMIT {return false;}
+    q.pending.push_back(job); true
+}
+pub(crate) fn queue_home_refresh(state:&State,body:&[u8])->io::Result<Value> {
+    if body.len()>1024 {return Err(error("Home refresh request too large"));}
+    let request:Value=serde_json::from_slice(body).map_err(io::Error::other)?;
+    let tid=network::string(&request,"title_id")?;
+    let owner=refresh_owner(tid)?;
+    if let Some(expected)=request.get("expected_source") {
+        if !expected.is_object() || expected["path"]!=owner["remote_root"] || expected["host"]!=owner["host"] || expected["port"]!=owner["port"] {
+            return Err(error("Saved profile source no longer matches Home owner"));
+        }
+    }
+    let job=HomeRefresh { title:tid.to_owned(), owner, strict_policy:request["require_server_policy"]==true };
+    if !queue_refresh(&mut HOME_REFRESH.lock().unwrap(),job) {return Err(error("Home refresh queue is full"));}
+    state.wake();
+    Ok(json!({"ok":true,"queued":true,"title_id":tid,"held":state.mutation_hold()}))
+}
+pub(crate) fn home_refresh_status(state:&State)->Value {
+    let q=HOME_REFRESH.lock().unwrap();
+    json!({"held":state.mutation_hold(),"pending":q.pending.iter().map(|j|&j.title).collect::<Vec<_>>(),
+           "active":q.active,"last":q.last})
+}
+/// Called only from the existing idle scan while it holds State::work.
+/// One request per pass; failures are reported, not retried blindly after
+/// a potentially partial install. The user can retry after re-verification.
+pub(crate) fn process_home_refresh(state:&State) {
+    if state.mutation_hold(){return;}
+    let job={let mut q=HOME_REFRESH.lock().unwrap();
+        let Some(job)=q.pending.pop_front() else{return;};q.active=Some(job.title.clone());job};
+    if state.mutation_hold(){
+        let mut q=HOME_REFRESH.lock().unwrap();q.active=None;
+        if !q.pending.iter().any(|j|j.title==job.title){
+            if q.pending.len()<HOME_REFRESH_LIMIT {q.pending.push_front(job);}
+            else {q.last=Some(json!({"title_id":job.title,"state":"failed","error":"Queue full during hold; retry refresh"}));}
+        }
+        return;
+    }
+    let result=(||->io::Result<Value>{
+        let owner=refresh_owner(&job.title)?;
+        if !same_refresh_owner(&owner,&job.owner){return Err(error("Registered source changed; request refresh again"));}
+        let app0=owner_path(&job.title,&owner)?;
+        let cfg=network::read_json_file(&app0.join("network.json"),16*1024*1024)?;
+        let manifest=network::read_json_file(&app0.join(".monkey-network-source.json"),16*1024*1024)?;
+        if cfg["archive"]["verified"]!=true||!manifest["version"].is_string(){return Err(error("Registered archive/version not verified"));}
+        let request=json!({"path":owner["remote_root"],"read_mode":owner["read_mode"],"force":false,
+            "preserve_old_cache":true,"expected_title_id":job.title,"require_server_policy":job.strict_policy,
+            "expected_archive":cfg["archive"],"expected_version":manifest["version"]});
+        if state.mutation_hold(){return Err(error("Game started before refresh; request refresh again after closing"));}
+        let result=install(state,&serde_json::to_vec(&request).map_err(io::Error::other)?)?;
+        if result["ok"]!=true||result["title_id"].as_str()!=Some(job.title.as_str()) {
+            return Err(error("Home refresh acknowledgement unavailable"));
+        }
+        // Existing install's completion and current mounted Home evidence
+        // are both required; neither is a live runtime policy acknowledgement.
+        refresh_owner(&job.title)?;
+        Ok(result)
+    })();
+    let last=match result {
+        Ok(v)=>json!({"title_id":job.title,"state":"refreshed","result":v}),
+        Err(e)=>json!({"title_id":job.title,"state":"failed","error":e.to_string()}),
+    };
+    log!("Home refresh {}: {}",job.title,last["state"]);
+    let mut q=HOME_REFRESH.lock().unwrap();q.active=None;q.last=Some(last);
+    if !q.pending.is_empty(){state.wake();}
+}
+
+#[cfg(test)]
+mod home_refresh_tests {
+    use super::*;
+    fn job(title:&str,source:&str,strict:bool)->HomeRefresh {
+        HomeRefresh{title:title.into(),owner:json!({"title_id":title,"remote_root":source,"read_mode":"single","status":"installed","app0":"cache","overlay":"overlay","host":"server","port":18773}),strict_policy:strict}
+    }
+    #[test]
+    fn refresh_queue_is_bounded_and_deduplicates_without_downgrade(){
+        let mut q=HomeRefreshQueue{pending:std::collections::VecDeque::new(),active:None,last:None};
+        assert!(queue_refresh(&mut q,job("PPSA00001","first",true)));
+        assert!(queue_refresh(&mut q,job("PPSA00001","first",false)));
+        assert_eq!(q.pending.len(),1);assert!(q.pending[0].strict_policy);
+        assert!(queue_refresh(&mut q,job("PPSA00001","second",false)));
+        assert_eq!(q.pending[0].owner["remote_root"],"second");
+        for i in 2..=HOME_REFRESH_LIMIT{assert!(queue_refresh(&mut q,job(&format!("PPSA{i:05}"),"root",false)));}
+        assert!(!queue_refresh(&mut q,job("PPSA99999","root",true)));
+        assert_eq!(q.pending.len(),HOME_REFRESH_LIMIT);
+    }
+    #[test]
+    fn stale_owner_cannot_refresh_another_source_or_mode(){
+        let a=job("PPSA00001","first",true).owner;
+        let mut b=a.clone();assert!(same_refresh_owner(&a,&b));
+        for (key,value) in [("remote_root","different"),("read_mode","split"),("overlay","other"),("host","other")]{
+            b=a.clone();b[key]=json!(value);assert!(!same_refresh_owner(&a,&b));
+        }
+    }
+}
+
 pub(crate) fn reconcile_deleted(state:&State){for v in list(){if state.mutation_hold(){return}let Some(tid)=v["title_id"].as_str().filter(|t|valid_tid(t))else{continue};if v["status"]!="installed"||crate::web::physical_install_guard_tid(tid).is_err(){continue}if !crate::web::network_home_present(tid).is_ok_and(|present|!present){continue}let Ok(path)=owner_path(tid,&v)else{continue};if register::network_mount_health(tid,&path)!="missing"{continue}if crate::monkey_policy::disarm_home(tid).is_err(){continue}if finish_uninstall(tid).is_ok(){state.titles.lock().unwrap().remove(tid);log!("{tid}: absent network Home reconciled; original data and cache retained");}}}
 pub(crate) fn restore(state:&State){
     if state.mutation_hold(){return}

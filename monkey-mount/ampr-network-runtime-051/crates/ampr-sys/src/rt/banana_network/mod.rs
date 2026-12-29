@@ -669,6 +669,7 @@ pub(crate) fn telemetry_run(
     let mut id = 0u32;
 
     let mut next_sync = 0u64;
+    let mut policy_wire = true;
     let mut reconnect_at = 0u64;
     let mut telemetry_retry_at = 0u64;
     let mut next_wait_sample = 0u64;
@@ -842,7 +843,35 @@ pub(crate) fn telemetry_run(
                 root,
             };
 
-            let Some(n) = request.encode(&mut body) else {
+            // MCS2 reports configured policy and observable readiness.
+            // Neither a ready worker nor a staged locator proves a USB read.
+            let configured = dual_config();
+            let (policy_min, policy_initial, policy_max) = configured.ssd_bounds();
+            let policy = cw::PolicySnapshot {
+                ssd_enabled: configured.ssd,
+                update_during_game: configured.ssd && configured.ssd_update_during_game,
+                automatic_mode: false, // LAN+SSD FREE has no live Single/Dual switch.
+                cache_writable: configured.ssd && ssd::control_worker_ready(),
+                lan_source: cw::SOURCE_UNKNOWN,
+                usb_source: if usb_state == 1 { cw::SOURCE_UNAVAILABLE } else { cw::SOURCE_UNKNOWN },
+                lan_lanes: configured.lan_lanes as u8,
+                usb_adaptive: cw::SETTING_UNKNOWN, // not a game reader in this model
+                min_mib: policy_min,
+                initial_mib: policy_initial,
+                max_mib: policy_max,
+            };
+            let encoded = if policy_wire {
+                match request.encode_with_policy(&policy, &mut body) {
+                    Some(n) => Some(n),
+                    None => {
+                        policy_wire = false;
+                        request.encode(&mut body)
+                    }
+                }
+            } else {
+                request.encode(&mut body)
+            };
+            let Some(n) = encoded else {
                 break;
             };
 
@@ -866,6 +895,12 @@ pub(crate) fn telemetry_run(
                     &mut reply_body,
                 )?;
 
+                // A legacy server rejects MCS2. Retry MCS1 on the
+                // next heartbeat, preserving the existing cancellation path.
+                if response.is_none() && policy_wire {
+                    policy_wire = false;
+                    next_sync = 0;
+                }
                 // A server without OP11 does not disable OP9.
                 if let Some(size) = response {
                     let reply = cw::decode_reply(

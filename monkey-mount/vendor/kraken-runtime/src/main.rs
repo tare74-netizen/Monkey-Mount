@@ -1068,6 +1068,7 @@ fn main() {
             active_titles.extend(permitted);
         }
         crate::network_launch::restore(&state);
+        crate::network_launch::process_home_refresh(&state);
         check_space(&state, &s);
         let (mut full, mut staged) = (true, Vec::new());
         // V3.8: automatic runtime is PKG/FPKG only. Folder sources are published above,

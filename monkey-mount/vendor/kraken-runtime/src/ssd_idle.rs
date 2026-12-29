@@ -46,6 +46,7 @@ struct Queue {
     deferred_count: u64,
     deferred_usb: BTreeSet<String>,
     usb_sources: BTreeSet<(String, PathBuf)>,
+    active_usb_arrivals: BTreeSet<PathBuf>,
 }
 
 impl Queue {
@@ -60,6 +61,7 @@ impl Queue {
             deferred_count: 0,
             deferred_usb: BTreeSet::new(),
             usb_sources: BTreeSet::new(),
+            active_usb_arrivals: BTreeSet::new(),
         }
     }
 
@@ -157,6 +159,18 @@ impl Queue {
         let sources: BTreeSet<_> = sources.into_iter()
             .filter(|(title, _)| self.known.contains(title))
             .collect();
+        // Remember arrivals during the current preparation until its
+        // result is known. A vanished candidate must not trigger a retry.
+        if let Some((job, _, _)) = self.active.as_ref() {
+            self.active_usb_arrivals.retain(|path| {
+                sources.contains(&(job.title.clone(), path.clone()))
+            });
+            self.active_usb_arrivals.extend(
+                sources.difference(&self.usb_sources)
+                    .filter(|(title, _)| title == &job.title)
+                    .map(|(_, path)| path.clone()),
+            );
+        }
         let arrived: BTreeSet<_> = sources.difference(&self.usb_sources)
             .map(|(title, _)| title.clone())
             .filter(|title| self.deferred_usb.contains(title))
@@ -182,6 +196,8 @@ impl Queue {
 
         let job = self.pending.remove(position)?;
 
+        self.deferred_usb.remove(&job.title);
+        self.active_usb_arrivals.clear();
         self.active = Some((job.clone(), 0, 0));
 
         Some(job)
@@ -229,11 +245,17 @@ impl Queue {
         // Another scan must observe a newly available candidate, or the
         // normal manual/install/close path must request preparation.
         self.deferred_usb.remove(&job.title);
+        let arrived_while_active = !self.active_usb_arrivals.is_empty();
+        self.active_usb_arrivals.clear();
         if result["state"] == "deferred"
             && result["deferred_reason"] == "usb_unavailable"
             && self.known.contains(&job.title)
         {
-            self.deferred_usb.insert(job.title.clone());
+            if arrived_while_active && self.enqueue(&job.title, "usb-arrived", now) {
+                result["retry_queued"] = json!(true);
+            } else {
+                self.deferred_usb.insert(job.title.clone());
+            }
         }
 
         self.next_at = Some(now + COOLDOWN);
@@ -442,7 +464,8 @@ pub(crate) fn runtime_ready(
     const SHRINK: &[u8] = b"/app0/banana-ssd.shrink\0";
 
     bundled.len() >= 4096
-        && bundled.starts_with(b"\x7fELF")
+        && (bundled.starts_with(b"\x7fELF")
+            || bundled.starts_with(b"\x4f\x15\x3d\x1d"))
         && installed == bundled
         && bundled.windows(MARKER.len())
             .any(|window| window == MARKER)
@@ -577,6 +600,47 @@ mod tests {
     }
 
     #[test]
+    fn usb_arrival_during_active_preparation_is_retried_once() {
+        let now = Instant::now();
+        let title = "PPSA12345".to_owned();
+        let mut q = Queue::new();
+        q.registered(&[title.clone()], true, now);
+        q.usb_sources(BTreeSet::new(), now);
+        let job = q.take(now).unwrap();
+        let present = BTreeSet::from([(title.clone(), PathBuf::from("/mnt/usb0/test"))]);
+        q.usb_sources(present.clone(), now);
+        assert!(q.pending.is_empty());
+        q.complete(&job, json!({
+            "state":"deferred","deferred_reason":"usb_unavailable"
+        }), now, false);
+        assert_eq!(q.pending.len(), 1);
+        assert_eq!(q.last.as_ref().unwrap()["retry_queued"], true);
+        let job = q.take(now + COOLDOWN).unwrap();
+        assert_eq!(job.reason, "usb-arrived");
+        q.usb_sources(present, now + COOLDOWN);
+        q.complete(&job, json!({
+            "state":"deferred","deferred_reason":"usb_unavailable"
+        }), now + COOLDOWN, false);
+        assert!(q.take(now + COOLDOWN * 2).is_none());
+    }
+
+    #[test]
+    fn vanished_usb_arrival_during_preparation_does_not_retry() {
+        let now = Instant::now();
+        let title = "PPSA12345".to_owned();
+        let mut q = Queue::new();
+        q.registered(&[title.clone()], true, now);
+        let job = q.take(now).unwrap();
+        q.usb_sources(BTreeSet::from([(title.clone(), PathBuf::from("/mnt/usb0/test"))]), now);
+        q.usb_sources(BTreeSet::new(), now);
+        q.complete(&job, json!({
+            "state":"deferred","deferred_reason":"usb_unavailable"
+        }), now, false);
+        assert!(q.take(now + COOLDOWN).is_none());
+        assert!(q.deferred_usb.contains(&title));
+    }
+
+    #[test]
     fn partial_retry_needs_progress_missing_rows_and_remaining_room() {
         let partial = json!({"state":"partial","remaining_missing":5,"room_blocks":10});
         assert!(retry_after_success(&partial, 4, 0));
@@ -669,6 +733,11 @@ mod tests {
         current[200..200 + shrink.len()].copy_from_slice(shrink);
 
         assert!(runtime_ready(&current, &current));
+
+        let mut sprx = current.clone();
+        sprx[..4].copy_from_slice(b"\x4f\x15\x3d\x1d");
+        assert!(runtime_ready(&sprx, &sprx));
+        assert!(!runtime_ready(&sprx, &current));
         assert!(!runtime_ready(&current, &old));
 
         let mut foreign = current.clone();

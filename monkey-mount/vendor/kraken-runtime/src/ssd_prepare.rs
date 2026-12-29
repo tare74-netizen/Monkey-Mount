@@ -114,8 +114,15 @@ fn open_regular(path: &Path, write: bool) -> io::Result<File> {
     Ok(file)
 }
 
+fn ssd_step<T>(step: &str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|e| io::Error::new(e.kind(), format!("{step}: {e}")))
+}
+
 fn lock_cache(app0: &Path) -> io::Result<File> {
-    let owner = open_regular(&app0.join("banana-ssd.lock"), true)?;
+    let owner = ssd_step(
+        "open banana-ssd.lock",
+        open_regular(&app0.join("banana-ssd.lock"), true),
+    )?;
 
     let result = unsafe {
         libc::flock(
@@ -125,7 +132,7 @@ fn lock_cache(app0: &Path) -> io::Result<File> {
     };
 
     if result != 0 {
-        return Err(io::Error::last_os_error());
+        return ssd_step("flock banana-ssd.lock", Err(io::Error::last_os_error()));
     }
 
     Ok(owner)
@@ -732,15 +739,15 @@ pub(crate) fn initialize_empty(
     allowed: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
     check(allowed)?;
-    directory(app0)?;
+    ssd_step("validate cache directory", directory(app0))?;
     let owner = lock_cache(app0)?;
     check(allowed)?;
 
-    if read_shrink(app0)?.is_some() {
+    if ssd_step("read shrink journal", read_shrink(app0))?.is_some() {
         return Err(error("SSD shrink recovery required before initialization"));
     }
 
-    let dir = File::open(app0)?;
+    let dir = ssd_step("open cache directory", File::open(app0))?;
     let dev = owner.metadata()?.dev();
     if dir.metadata()?.dev() != dev {
         return Err(error("SSD lock is on another filesystem"));
@@ -754,8 +761,8 @@ pub(crate) fn initialize_empty(
             Err(e) => Err(e),
         }
     };
-    let meta = existing("banana-ssd.map")?;
-    let data = existing("banana-ssd.dat")?;
+    let meta = ssd_step("inspect SSD map", existing("banana-ssd.map"))?;
+    let data = ssd_step("inspect SSD data", existing("banana-ssd.dat"))?;
     let meta_len = meta.as_ref().map(|f| f.metadata().map(|m| m.len())).transpose()?;
     let data_len = data.as_ref().map(|f| f.metadata().map(|m| m.len())).transpose()?;
 
@@ -787,9 +794,9 @@ pub(crate) fn initialize_empty(
     drop(meta);
     drop(data);
     check(allowed)?;
-    dir.sync_all()?;
-    let data = open_regular(&app0.join("banana-ssd.dat"), true)?;
-    let meta = open_regular(&app0.join("banana-ssd.map"), true)?;
+    ssd_step("directory sync before creation", dir.sync_all())?;
+    let data = ssd_step("create SSD data", open_regular(&app0.join("banana-ssd.dat"), true))?;
+    let meta = ssd_step("create SSD map", open_regular(&app0.join("banana-ssd.map"), true))?;
     if data.metadata()?.dev() != dev || meta.metadata()?.dev() != dev
         || data.metadata()?.len() != 0 || meta.metadata()?.len() != 0
     {
@@ -798,12 +805,12 @@ pub(crate) fn initialize_empty(
 
     // Publish the empty data file before the archive header. The next
     // writer may append only after normal inventory and lease checks.
-    data.sync_all()?;
-    dir.sync_all()?;
+    ssd_step("sync SSD data", data.sync_all())?;
+    ssd_step("directory sync after data sync", dir.sync_all())?;
     check(allowed)?;
-    meta.write_all_at(&want, 0)?;
-    meta.sync_all()?;
-    dir.sync_all()?;
+    ssd_step("write SSD header", meta.write_all_at(&want, 0))?;
+    ssd_step("sync SSD map", meta.sync_all())?;
+    ssd_step("directory sync after map sync", dir.sync_all())?;
     Ok(true)
 }
 

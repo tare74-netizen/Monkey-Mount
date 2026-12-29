@@ -98,3 +98,5 @@ pub const RELEASE_VERSION: &str = "v4.4-dev-rc49free";
 pub mod management_settings;
 
 pub mod management_library;
+
+pub mod desktop_model;

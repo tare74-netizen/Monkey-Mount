@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[cfg(windows)]
+mod desktop_windows;
+
 use monkey_network_server::cache::RamCache;
 use monkey_network_server::config::Config;
 use monkey_network_server::control_dispatch::ControlDispatcher;
@@ -211,7 +214,8 @@ fn help() {
     println!();
     println!("Options:");
     println!("  --config PATH");
-    println!("  --no-ui");
+    println!("  --no-ui      Disable management listener and native window");
+    println!("  --headless   Keep management enabled without a native window");
     println!("  --version");
     println!("  --help");
 }
@@ -221,6 +225,7 @@ fn run() -> io::Result<()> {
 
     let mut config_path = PathBuf::from("monkey-server.json");
     let mut no_ui = false;
+    let mut headless = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -232,6 +237,9 @@ fn run() -> io::Result<()> {
 
             "--no-ui" => {
                 no_ui = true;
+            }
+            "--headless" => {
+                headless = true;
             }
 
             "--version" => {
@@ -253,6 +261,11 @@ fn run() -> io::Result<()> {
             }
         }
     }
+
+    #[cfg(windows)]
+    let _native_instance = desktop_windows::instance()?;
+    #[cfg(not(windows))]
+    let _ = headless;
 
     let config = Config::load(&config_path)?;
     let ssd_settings = Arc::new(monkey_network_server::ssd_settings::Store::new(
@@ -511,9 +524,39 @@ fn run() -> io::Result<()> {
 
     drop(catalogue);
 
+    // Management stays available for local clients. On interactive Windows
+    // the same process now also owns a real Win32 window. No child server.
+    #[cfg(windows)]
+    let desktop = if !headless && !no_ui {
+        if management.is_some() {
+            match desktop_windows::start(server.stop_flag(), config_path.clone()) {
+                Ok(thread) => {
+                    Some(thread)
+                }
+                Err(error) => {
+                    eprintln!("Native desktop unavailable: {error}; DATA continues");
+                    desktop_windows::error_dialog(&format!("Native window unavailable: {error}. Server continues in console mode."));
+                    None
+                }
+            }
+        } else {
+            desktop_windows::error_dialog(&"Management could not start. Server continues in console mode.");
+            None
+        }
+    } else { None };
+
     let result = server.run();
 
     server.stop();
+
+    #[cfg(windows)]
+    if let Some(thread) = desktop {
+        match thread.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("Native desktop: {error}"),
+            Err(_) => eprintln!("Native desktop thread panicked"),
+        }
+    }
 
     if let Some(mut service) = management.take() {
         if let Err(error) = service.stop() {
@@ -539,10 +582,30 @@ fn run() -> io::Result<()> {
 
 fn main() -> std::process::ExitCode {
     match run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => {
+            // All server services and the native instance mutex have been
+            // released by run() before starting the replacement process.
+            #[cfg(windows)]
+            if desktop_windows::take_restart_request() {
+                let restart = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .args(std::env::args_os().skip(1))
+                        .spawn()
+                });
+                if let Err(error) = restart {
+                    desktop_windows::error_dialog(&format!("Could not restart server: {error}"));
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+            std::process::ExitCode::SUCCESS
+        },
 
         Err(error) => {
             eprintln!("Monkey Network Server: {error}");
+            #[cfg(windows)]
+            if !std::env::args().skip(1).any(|a|matches!(a.as_str(),"--no-ui"|"--headless"|"--help"|"-h"|"--version")) {
+                desktop_windows::error_dialog(&error);
+            }
 
             std::process::ExitCode::FAILURE
         }

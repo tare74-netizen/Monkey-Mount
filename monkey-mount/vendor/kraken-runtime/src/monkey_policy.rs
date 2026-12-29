@@ -249,7 +249,7 @@ mod v33_folder_ampr_tests {
             assert!(!folder_ampr(Kind::Folder(packing), "off"));
         }
         for choice in ["auto", "on", "off", "0.5.0", "0.5.1", "0.5.2", "0.5.3", "0.5.4"] { assert!(folder_ampr(Kind::Pkg, choice)); }
-        for packing in [Packing::Loose, Packing::Zstd, Packing::Lz4] {
+        for packing in [Packing::Plain, Packing::Zstd, Packing::Lz4] {
             assert!(folder_ampr(Kind::Folder(packing), "0.5.2"));
             assert!(folder_ampr(Kind::Folder(packing), "0.5.3"));
             assert!(folder_ampr(Kind::Folder(packing), "0.5.4"));

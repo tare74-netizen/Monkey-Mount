@@ -51,7 +51,7 @@ pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u
     if request.op == crate::protocol::OP_CONTROL_SYNC {
         return if request.offset == 0
             && request.length == 0
-            && crate::control_wire::decode_request(&request.payload).is_some()
+            && crate::control_sync::decode_report(&request.payload).is_some()
         {
             Ok(Some(ControlOperation::Sync))
         } else {
@@ -537,7 +537,7 @@ impl ControlDispatcher {
 
                 let reported = result.as_ref().ok()
                     .and_then(|_| {
-                        crate::control_wire::decode_request(&request.payload)
+                        crate::control_sync::decode_report(&request.payload)
                     })
                     .filter(|r| {
                         state.plan_session(peer, &r.archive, r.root, now)

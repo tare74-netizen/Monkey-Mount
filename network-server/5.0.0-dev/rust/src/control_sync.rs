@@ -7,6 +7,11 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+/// Production registry accepts either explicitly validated wire version.
+pub fn decode_report(payload: &[u8]) -> Option<SyncRequest<'_>> {
+    decode_request(payload).or_else(|| decode_policy_request(payload).map(|(r, _)| r))
+}
+
 pub const MAX_SESSIONS: usize = 64;
 pub const ACTIVE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const RETENTION: Duration = Duration::from_secs(120);
@@ -77,7 +82,7 @@ impl SyncRegistry {
                 && key.session.archive == report.archive
                 && key.session.session == report.session
                 && now.saturating_duration_since(state.touched) < ACTIVE_TIMEOUT
-                && decode_request(&state.payload)
+                && decode_report(&state.payload)
                     .is_some_and(|r| r.active_mode != MODE_PREPARATION)
         });
         matches.next().is_some() && matches.next().is_none()
@@ -89,7 +94,7 @@ impl SyncRegistry {
         payload: &[u8],
         now: Instant,
     ) -> Result<SyncReply, SyncError> {
-        let r = decode_request(payload).ok_or(SyncError::Invalid)?;
+        let r = decode_report(payload).ok_or(SyncError::Invalid)?;
         let key = SyncKey::from_request(peer, &r);
 
         self.sessions
@@ -130,7 +135,7 @@ impl SyncRegistry {
             s.pending = None;
         }
 
-        let old = decode_request(&s.payload).ok_or(SyncError::Invalid)?;
+        let old = decode_report(&s.payload).ok_or(SyncError::Invalid)?;
 
         // A preparation session cannot turn into a game session,
         // or vice versa, merely by changing its reported mode.
@@ -219,7 +224,7 @@ impl SyncRegistry {
 
         let (key, selected) = matching.next()?;
 
-        let report = decode_request(&selected.payload)?;
+        let report = decode_report(&selected.payload)?;
 
         if report.active_mode == MODE_PREPARATION
             && self.sessions.iter().any(|(other, state)| {
@@ -269,7 +274,7 @@ impl SyncRegistry {
             return None;
         }
 
-        let report = decode_request(&state.payload)?;
+        let report = decode_report(&state.payload)?;
 
         if report.sequence != page.sequence
             || report.used_blocks != page.total
@@ -310,7 +315,7 @@ impl SyncRegistry {
             return None;
         }
 
-        let report = decode_request(&state.payload)?;
+        let report = decode_report(&state.payload)?;
 
         if report.sequence != request.sequence
             || self.plan_session(
@@ -362,7 +367,7 @@ impl SyncRegistry {
 
         let latest = retained.max_by_key(|s| s.touched)
             .and_then(|s| {
-                let r = decode_request(&s.payload)?;
+                let r = decode_report(&s.payload)?;
                 let age = now.saturating_duration_since(s.touched);
 
                 let known = |n: u32| {
@@ -373,6 +378,8 @@ impl SyncRegistry {
                     "active": age < ACTIVE_TIMEOUT,
                     "age_ms": age.as_millis() as u64,
                     "session": r.session.to_string(),
+                    "archive": r.archive.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(""),
+                    "root": std::str::from_utf8(r.root).ok(),
                     "active_mode": (r.active_mode != 0)
                         .then_some(r.active_mode),
                     "usb_state": (r.usb_state != 0)
@@ -389,7 +396,22 @@ impl SyncRegistry {
                     "build_total": known(r.build_total),
                     "ack_id": (r.ack_id != 0)
                         .then(|| r.ack_id.to_string()),
-                    "ack_state": r.ack_state
+                    "ack_state": r.ack_state,
+                    "wire_version": if decode_policy_request(&s.payload).is_some() { "MCS2" } else { "MCS1" },
+                    // Observed policy, never an acknowledgement of a stored revision.
+                    "policy": decode_policy_request(&s.payload).map(|(_, p)| serde_json::json!({
+                        "ssd_enabled": p.ssd_enabled,
+                        "update_during_game": p.update_during_game,
+                        "automatic_mode": p.automatic_mode,
+                        "cache_writable": p.cache_writable,
+                        "lan_source": p.lan_source,
+                        "usb_source": p.usb_source,
+                        "lan_lanes": p.lan_lanes,
+                        "usb_adaptive": p.usb_adaptive,
+                        "min_mib": known(p.min_mib),
+                        "initial_mib": known(p.initial_mib),
+                        "max_mib": known(p.max_mib)
+                    }))
                 }))
             });
 
@@ -409,7 +431,7 @@ impl SyncRegistry {
         requested: u32,
         now: Instant,
     ) -> Option<SyncReply> {
-        let r = decode_request(payload)?;
+        let r = decode_report(payload)?;
         let key = SyncKey::from_request(peer, &r);
 
         if self.plan_session(peer, &r.archive, r.root, now)?
@@ -461,7 +483,7 @@ impl SyncRegistry {
         command: u8,
         now: Instant,
     ) -> Option<SyncReply> {
-        let r = decode_request(payload)?;
+        let r = decode_report(payload)?;
         let key = SyncKey::from_request(peer, &r);
 
         if self.plan_session(peer, &r.archive, r.root, now)?
@@ -514,7 +536,7 @@ impl SyncRegistry {
             return None;
         }
 
-        let r = decode_request(&s.payload)?;
+        let r = decode_report(&s.payload)?;
 
         // Manager preparation is pull-based OP13 only.
         // Never send game mode or capacity commands to it.
@@ -600,6 +622,53 @@ mod tests {
         let mut b = [0; MAX_BODY];
         let n = r.encode(&mut b).unwrap();
         b[..n].to_vec()
+    }
+
+    #[test]
+    fn mcs2_observed_policy_and_legacy_session_fallback() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+        let mut policy = PolicySnapshot {
+            ssd_enabled: true,
+            update_during_game: true,
+            automatic_mode: false,
+            cache_writable: false,
+            lan_source: SOURCE_UNKNOWN,
+            usb_source: SOURCE_UNKNOWN,
+            lan_lanes: 4,
+            usb_adaptive: SETTING_UNKNOWN,
+            min_mib: 256,
+            initial_mib: 256,
+            max_mib: 32768,
+        };
+        let mut b = [0; MAX_BODY];
+        let n = r.encode_with_policy(&policy, &mut b).unwrap();
+        assert!(decode_request(&b[..n]).is_none());
+        assert!(decode_report(&b[..n]).is_some());
+        assert_eq!(engine.exchange(peer(), &b[..n], now).unwrap().command, CMD_NONE);
+        let snap = engine.snapshot(now);
+        assert_eq!(snap["latest"]["wire_version"], "MCS2");
+        assert_eq!(snap["latest"]["policy"]["ssd_enabled"], true);
+        assert_eq!(snap["latest"]["policy"]["cache_writable"], false);
+        assert!(snap["latest"]["policy"].get("applied_revision").is_none());
+
+        // Sequence identity covers the entire report, not only its MCS1 prefix.
+        policy.update_during_game = false;
+        let n = r.encode_with_policy(&policy, &mut b).unwrap();
+        assert_eq!(engine.exchange(peer(), &b[..n], now).err(), Some(SyncError::Invalid));
+        r.sequence += 1;
+        let n = r.encode_with_policy(&policy, &mut b).unwrap();
+        b[n - POLICY_LEN] |= 0x80;
+        assert!(decode_report(&b[..n]).is_none());
+        assert_eq!(engine.exchange(peer(), &b[..n], now).err(), Some(SyncError::Invalid));
+
+        // A subsequent valid legacy heartbeat keeps the same session.
+        assert_eq!(engine.exchange(peer(), &body(&r), now).unwrap().command, CMD_NONE);
+        let snap = engine.snapshot(now);
+        assert_eq!(snap["latest"]["wire_version"], "MCS1");
+        assert!(snap["latest"]["policy"].is_null());
+        assert_eq!(engine.len(), 1);
     }
 
     #[test]

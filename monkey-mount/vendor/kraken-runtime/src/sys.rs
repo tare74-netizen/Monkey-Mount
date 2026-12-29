@@ -251,3 +251,68 @@ pub fn kstuff_loaded() -> bool {
     }
     err == 0 && result == 0
 }
+
+// SystemService title operations (system service, not a process signal).
+// ABI: ps5-payload-dev/websrv src/ps5/sys.c, app_launch_ctx_t;
+// the same layout is used by upstream Kraken Mount's LaunchCtx.
+#[repr(C)]
+struct TitleLaunchContext {
+    size: u32,
+    user_id: u32,
+    app_opt: u32,
+    crash_report: u64,
+    check_flag: u32,
+}
+const _: () = assert!(std::mem::size_of::<TitleLaunchContext>() == 32);
+extern "C" {
+    fn sceUserServiceInitialize(params: *const libc::c_void) -> i32;
+    fn sceUserServiceGetForegroundUser(user_id: *mut u32) -> i32;
+    fn sceSystemServiceGetAppIdOfRunningBigApp() -> i32;
+    fn sceSystemServiceLaunchApp(title: *const libc::c_char,
+        argv: *const *const libc::c_char, ctx: *mut TitleLaunchContext) -> i32;
+    fn sceSystemServiceKillApp(app: i32, how: i32, reason: i32, core_dump: i32) -> i32;
+}
+
+pub(crate) fn foreground_app() -> Option<u32> {
+    let app = unsafe { sceSystemServiceGetAppIdOfRunningBigApp() };
+    (app > 0).then_some(app as u32)
+}
+
+pub(crate) fn launch_title(tid: &str) -> io::Result<()> {
+    let title = cstr(tid)?;
+    let mut user = u32::MAX;
+    let mut rc = unsafe { sceUserServiceGetForegroundUser(&mut user) };
+    // Registration normally initializes the service already. Only initialize
+    // if the foreground query fails; never substitute a guessed account.
+    if rc != 0 {
+        unsafe { sceUserServiceInitialize(std::ptr::null()); }
+        rc = unsafe { sceUserServiceGetForegroundUser(&mut user) };
+    }
+    if rc != 0 || user == u32::MAX {
+        return Err(io::Error::other("Foreground user unavailable"));
+    }
+    let mut ctx: TitleLaunchContext = unsafe { std::mem::zeroed() };
+    ctx.size = std::mem::size_of::<TitleLaunchContext>() as u32;
+    ctx.user_id = user;
+    let args: [*const libc::c_char; 1] = [std::ptr::null()];
+    let rc = unsafe { sceSystemServiceLaunchApp(title.as_ptr(), args.as_ptr(), &mut ctx) };
+    log_line(&format!("[title-control] {tid}: system LaunchApp: {:#x}", rc as u32));
+    if rc < 0 { Err(io::Error::other(format!("System launch refused ({:#x})", rc as u32))) }
+    else { Ok(()) }
+}
+
+pub(crate) fn stop_title(tid: &str, app: u32) -> io::Result<()> {
+    // Re-check the app identity immediately before requesting the normal
+    // system-service close. Never fall back to kill(2), unmount, or server stop.
+    if app == 0 || foreground_app() != Some(app) || !crate::launch::title_app_matches(tid, app)? {
+        return Err(io::Error::other("Foreground title changed; stop not submitted"));
+    }
+    if foreground_app() != Some(app) {
+        return Err(io::Error::other("Foreground application changed"));
+    }
+    // Same SystemService close convention as ps5-payload-dev/websrv.
+    let rc = unsafe { sceSystemServiceKillApp(app as i32, -1, 0, 0) };
+    log_line(&format!("[title-control] {tid}: system close: {:#x}", rc as u32));
+    if rc != 0 { Err(io::Error::other(format!("System close refused ({:#x})", rc as u32))) }
+    else { Ok(()) }
+}

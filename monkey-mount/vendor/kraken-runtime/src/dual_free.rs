@@ -157,6 +157,17 @@ pub(crate) fn saved_text_for_title(endpoint: std::net::SocketAddrV4, title: &str
         .unwrap_or_else(|_| saved_text())
 }
 
+/// For a refresh explicitly requested for a saved server policy, failure
+/// must not silently stage a different local fallback policy.
+pub(crate) fn strict_saved_text_for_title(endpoint: std::net::SocketAddrV4, title: &str) -> io::Result<String> {
+    let response = crate::ssd_control::settings_exchange(endpoint, &json!({"title_id":title,"action":"get"}))?;
+    if response["title_id"].as_str() != Some(title)
+        || (response["settings"].is_null() && response["defaults"].is_null()) {
+        return Err(io::Error::other("Saved server SSD policy unavailable; refresh not applied"));
+    }
+    render(&effective_settings(&response)?).map_err(io::Error::other)
+}
+
 /// Two-way editing via the configured private CONTROL endpoint. The server
 /// owns revisions and persistence; existing local preferences are fallback only.
 pub(crate) fn title_settings(body: &[u8]) -> io::Result<Value> {

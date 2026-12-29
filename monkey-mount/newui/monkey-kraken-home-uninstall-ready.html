@@ -162,12 +162,13 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
  <div id="rc3-network-summary" class="rc3-network-status" role="status" aria-live="polite">Network not checked.</div><div class="library-controls"><div><h2 class="section-title">Discovered games <span id="game-count" style="color:#96a7c4;font-size:12px"></span></h2><p class="section-sub" id="filter-count">Searching the banana stash…</p></div><div class="control-set"><label class="searchbox"><span class="sr-only">Search games</span><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search games or IDs…" autocomplete="off"></label><label><span class="sr-only">Filter format</span><select id="format-filter" class="native-select"><option value="all">All formats</option><option value="pkg">PKG / FPKG</option><option value="local">Local sources</option><option value="ssd">Internal SSD</option><option value="usb">USB storage</option><option value="network">Network sources</option><option value="installed">Installed Home titles</option><option value="folder">Folders</option><option value="other">Other</option></select></label></div></div>
  <div class="library-layout"><div id="game-grid" class="cards" aria-label="Discovered game sources"><div class="empty">Loading library…</div></div><aside id="source-details" class="detail-panel" aria-label="Selected game details"><div class="detail-icon"><svg><use href="#i-disc"/></svg></div><h3 class="detail-title">Pick your banana 🍌</h3><p class="detail-muted">Pick a game from the jungle. Monkey Mount handles the complicated stuff.</p></aside></div>
 </section>
-<section id="view-drive" class="view" aria-labelledby="drive-title"><div class="heading"><h1 id="drive-title">Network settings</h1><p>Set the server address once. Check connection saves settings and loads the advertised game library into Banana Drive. Configure physical game folders on the server application.</p></div>
+<section id="view-drive" class="view" aria-labelledby="drive-title"><div class="heading"><h1 id="drive-title">Banana Drive</h1><p>Connect to the server, manage installed titles and prepare SSD plans.</p></div>
 <div class="panel" id="bn-operation-feedback" role="status" aria-live="polite">Network maintenance ready.</div><div class="bn-summary"><div class="bn-metric"><small>Connection</small><b id="bn-connection">Not tested</b></div><div class="bn-metric"><small>Library games</small><b id="bn-count">—</b></div><div class="bn-metric"><small>Network Home entries</small><b id="bn-installed-count">—</b></div></div>
+<details class="panel" open><summary>Installed network games</summary><button class="btn secondary" type="button" id="bn-installed-refresh">Refresh installed</button><div id="bn-installed" class="bn-list">No installed list loaded.</div><details><summary>Cache &amp; mount maintenance</summary><button class="btn secondary" type="button" id="bn-repair">Repair mounts</button> <button class="btn secondary" type="button" id="bn-preview-cache">Check old cache size</button> <button class="btn secondary" type="button" id="bn-clear-old-cache">Delete / Clear old cache</button><p>Removes unused network cache generations and overlays only. Keeps the latest staged cache, registered games, source files and saves. Close all games first.</p></details></details>
 <details class="panel" id="bn-home-management"><summary>Home diagnostics (manual)</summary><p class="detail-muted">Select a network library or installed title to see its current Home owner, all known sources and guarded source switching. No server content is deleted.</p><label for="bn-home-title">Title</label><select id="bn-home-title" class="native-select" aria-label="SourceGuard title"><option value="">Browse or refresh installed titles</option></select><div id="bn-home-sourceguard" class="sg-network sg-panel"><p class="detail-muted">No network title selected.</p></div><p class="detail-muted">To remove a network Home registration, use Remove Home registration in Installed network games. For a local registration, use Game library. Native / unknown entries stay protected.</p></details><div class="panel" aria-live="polite"><h2 id="bn-progress-title">Ready</h2><progress id="bn-progress" max="100" value="0"></progress><p id="bn-progress-file">Waiting for an operation.</p></div>
-<details class="panel" open><summary>Server &amp; library settings</summary><form id="bn-form"><div class="form-grid">
+<details class="panel"><summary>Server &amp; library settings</summary><form id="bn-form"><div class="form-grid">
 <label>Enable Network <input id="bn-enabled" type="checkbox"></label><label>Server IPv4 / LAN hostname <input id="bn-host" type="text" placeholder="fileserver.local"></label><label>BNP2 port <input id="bn-port" type="number" min="1" max="65535"></label></div><details><summary>Sources &amp; optional network settings</summary><p class="detail-muted">Blank source filter includes all advertised folders. Folder paths are configured on the server, not on the PS5.</p><div class="form-grid"><label>Server source filter (blank = all) <input id="bn-root" type="text"></label><label>Scan depth <input id="bn-scan_depth" type="number" min="1" max="10"></label><label>Socket timeout (seconds) <input id="bn-timeout_sec" type="number" min="1" max="60"></label><label>Max staging per game (MiB) <input id="bn-cache_limit_mib" type="number" min="32" max="4096"></label><label>Debug details <input id="bn-debug" type="checkbox"></label><label>Persistent log <input id="bn-logging" type="checkbox"></label><label>PS5 notifications <input id="bn-notifications" type="checkbox"></label></div>
-<h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>RAM cache preference (fixed AMPR pool for now) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>Prefetch preference (not applied yet) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check connection</button></div></form></details>
+<h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>RAM cache preference (fixed AMPR pool for now) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>Prefetch preference (not applied yet) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check saved connection</button><button class="btn secondary" type="button" id="bn-settings-reload">Reload settings</button></div></form></details>
 <details class="panel"><summary>Storage, Learning &amp; Dual FREE settings</summary><form id="df-form"><div class="form-grid">
 <label>Learning mode
 <select name="telemetry" class="native-select">
@@ -201,10 +202,10 @@ min="64" max="40960" step="1" value="40960">
 <div hidden aria-hidden="true"><label>Legacy USB tuning <input name="adaptive" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
 <label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label></div>
-</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="df-status" class="detail-muted">Local fallback settings apply to the next Home mount. A saved server SSD policy overrides these SSD preferences.</p></form></details>
+</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button><button type="button" class="btn secondary" id="df-settings-reload">Reload settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="home-refresh-status" class="detail-muted" role="status">Home refresh status not yet reported.</p><p id="df-status" class="detail-muted">Local fallback settings apply to the next Home mount. A saved server SSD policy overrides these SSD preferences.</p></form></details>
 <details class="panel" id="ssd-title-panel"><summary>Server-synced SSD settings</summary>
 <form id="ssd-title-form"><div class="form-grid">
-<label>Title ID (or default) <input name="title_id" value="default" maxlength="9" required pattern="default|[A-Z]{4}[0-9]{5}"></label>
+<label>Title policy <select name="title_id" class="native-select" required><option value="default">Default policy</option></select></label>
 <label>SSD Assist <input name="ssd" type="checkbox"></label>
 <label>During-game USB filling <input name="ssd_update" type="checkbox"></label>
 <label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
@@ -213,9 +214,9 @@ min="64" max="40960" step="1" value="40960">
 </div><div class="form-actions">
 <button type="button" class="btn secondary" id="ssd-title-load">Load / refresh</button>
 <button type="submit" class="btn primary" id="ssd-title-save" disabled>Save title settings</button></div>
-<p id="ssd-title-message" role="status">Load current server settings. Applies after Refresh Home mount / Install to Home. Enable LEARN or DEEP LEARN for intelligent filling.</p>
+<p id="ssd-title-message" role="status">Load saved settings. A changed installed-title policy queues a Home refresh; the game must be closed first.</p>
 </form></details>
-<details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><details class="panel"><summary>Installed network games and cache maintenance</summary><button class="btn secondary" type="button" id="bn-installed-refresh">Refresh installed</button> <button class="btn secondary" type="button" id="bn-repair">Repair mounts</button> <button class="btn secondary" type="button" id="bn-preview-cache">Check old cache size</button> <button class="btn secondary" type="button" id="bn-clear-old-cache">Delete / Clear old cache</button><p>Removes unused network cache generations and overlays only. Keeps the latest staged cache, registered games, source files and saves. Close all games first.</p><div id="bn-installed" class="bn-list">No installed list loaded.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
+<details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
 <div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
 <section id="view-io" class="view"
 aria-labelledby="io-title">
@@ -417,6 +418,42 @@ async function krakenRequest(method,path,data){
  const text=await response.text();if(!text)return null;
  try{return JSON.parse(text);}catch(_){throw Error('Kraken returned invalid JSON from '+path);}
 }
+let titleControlState=null,titleControlBusy=false,titleControlPollBusy=false;
+function titleControlPaint(){
+ const running=Array.isArray(titleControlState?.running)?titleControlState.running:[];
+ for(const b of document.querySelectorAll('[data-title-control]')){
+  const start=b.dataset.titleControl==='launch';
+  b.disabled=titleControlBusy||ui.busy||bnBusy||rc3Saving||rc3Operation||
+   titleControlState?.monitor_ready!==true||b.dataset.titleReady!=='1'||
+   (start?(titleControlState.starting||running.length>0):!running.includes(b.dataset.titleId));
+ }
+}
+async function titleControlPoll(){
+ if(titleControlPollBusy)return;
+ titleControlPollBusy=true;
+ try{const r=await krakenRequest('GET','/api/game-control');titleControlState=r?.available===true?r:null;}
+ catch(_){titleControlState=null;}
+ finally{titleControlPollBusy=false;titleControlPaint();}
+}
+async function titleControlRequest(tid,operation){
+ if(!validKrakenTitle(tid)||!['launch','stop'].includes(operation))throw Error('Verified title required');
+ const r=await krakenRequest('POST','/api/game-control',{title_id:tid,operation,confirm:tid});
+ if(r?.accepted!==true||r.title_id!==tid||r.operation!==operation)throw Error('PS5 did not confirm the requested title operation');
+ return r;
+}
+async function titleControlAction(tid,operation){
+ if(titleControlBusy||ui.busy||bnBusy)return;
+ if(operation==='stop'&&!confirm('Close '+tid+' using the PS5 system service? Unsaved progress may be lost.'))return;
+ titleControlBusy=true;titleControlPaint();
+ try{const r=await titleControlRequest(tid,operation);report(r.message);if(ui.view==='drive')bnStatus(r.message);}
+ catch(e){report(e.message,true);if(ui.view==='drive')bnStatus(e.message);}
+ finally{titleControlBusy=false;await titleControlPoll();}
+}
+function titleControlButton(tid,operation,ready){
+ const b=button(operation==='launch'?'Launch game':'Stop game','secondary',()=>void titleControlAction(tid,operation));
+ b.dataset.titleControl=operation;b.dataset.titleId=tid;b.dataset.titleReady=ready?'1':'0';b.disabled=true;return b;
+}
+setInterval(()=>{if(!document.hidden&&(ui.view==='library'||ui.view==='drive'))void titleControlPoll();},2000);
 function gameForSource(path){return krakenState?.games?.find(g=>g.path===path);}
 function validKrakenTitle(id){return /^(PPSA|CUSA)[0-9]{5}$/.test(String(id||''));}
 async function api(command){
@@ -486,8 +523,11 @@ async function api(command){
    return {saved:true};
   }
   case 'set_source_advanced': {const g=gameForSource(command.source);if(!g||!validKrakenTitle(g.title_id))throw Error('Kraken title ID missing.');return await krakenRequest('POST','/api/monkey/source-profile',{action:'save',title_id:g.title_id,path:g.path,settings:command.settings});}
-  case 'launch_existing': case 'launch_active':
-   throw Error('Start the registered game from PS5 Home. This Kraken runtime does not provide a direct launch API.');
+  case 'launch_existing': case 'launch_active': {
+   const tid=command.title_id||gameForSource(command.source)?.title_id||activeSlot()?.title_id;
+   const r=await titleControlRequest(tid,'launch');
+   return {...r,request_accepted:r.accepted};
+  }
   case 'deactivate': case 'recover_slot':
    throw Error('Kraken owns per-title mounts. A virtual drive-slot action is not available.');
   default: throw Error('Unsupported Kraken operation: '+String(command.operation));
@@ -499,7 +539,7 @@ function report(message,error=false){ui.last=message;ui.lastError=error;const bo
 function updateStatus(){const native=isNative(),meta=ui.metadata||{};const state=native?'PS5 runtime connected':meta.mode==='host'?'Host browser only':'Runtime not verified';$('engine-state').textContent=state;$('engine-dot').className='dot'+(native?' good':'');$('engine-note').textContent=native?'Kraken handles PKG/FPKG automatically; folder games are detected only until manually requested. No FF/LVD.':'Kraken runtime connection required.';$('platform-badge').replaceChildren(icon('shield'),node('span',null,native?'PS5 connected':'Host / native unavailable'));$('system-env').textContent=meta.mode==='host'?'Linux host':native?'PS5 native':'Not verified';$('system-explain').textContent=meta.detail||'Capability confirmation required';}
 function setView(view){
 if(!names.io)names.io='I/O MONITOR';
-if(!names[view]||rc3Saving||rc3Operation)return;if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;
+if(!names[view]||rc3Saving||rc3Operation)return;if(ui.view==='drive'&&view!=='drive'){if(bnBusy||dfSaving)return;if(bnSettingsDirty()||dfSettingsDirty()){if(!confirm('Discard unsaved Banana Drive settings?'))return;if(rc3Config)bnApply(rc3Config);if(dfSaved)dfApply(dfSaved);}}if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;
 if(view==='io')void ioLoad();
 else ioStop();
 for(const el of document.querySelectorAll('.view'))el.classList.toggle('active',el.id==='view-'+view);for(const el of document.querySelectorAll('[data-view]')){if(el.closest('.nav'))el.setAttribute('aria-current',el.getAttribute('data-view')===view?'page':'false');}$('breadcrumb').textContent=names[view];if(view==='drive'){void bnLoad();if(bnLoaded)bnHomeOptions();}if(view==='library')renderLibrary();if(view==='advanced')void loadKrakenEngineSettings();if(view==='system')void loadMonkeyRuntimeTools();if(view==='modules')void loadModules();window.scrollTo(0,0);}
@@ -705,6 +745,9 @@ function rc3PaintHome(group){
  const e=group.sources.find(x=>x.key===radio.dataset.sourceKey);radio.checked=!!e&&rc3IsActive(e,v);
  radio.disabled=!!(ui.busy||bnBusy||rc3Saving||rc3Dirty||rc3Operation||!e||!rc3CanSelect(e,v));
  }
+ const selected=group.sources.find(e=>e.key===rc3Key);
+ for(const b of box.querySelectorAll('[data-title-control]'))b.dataset.titleReady=selected&&!rc3Dirty&&!rc3Operation&&!rc3Saving&&rc3IsActive(selected,v)?'1':'0';
+ titleControlPaint();
  const status=box.querySelector('.rc3-home-status');if(status)status.textContent=rc3HomeErrors.has(group.tid)?'Home check failed: '+rc3HomeErrors.get(group.tid):rc3OwnerText(v);
 }
 
@@ -829,7 +872,8 @@ async function rc3RenderProfile(root,e,controls){
  if(!net&&out?.saved!==true)throw Error('Profile save not confirmed');
  const saved=net?out:out.profile;if(net)rc3Profiles.delete(e.key);if(!saved||Object.keys(changes).some(k=>saved[k]!==changes[k]))throw Error('Saved profile differs from requested values; review settings');if(net)rc3Profiles.set(e.key,saved);
  for(const [k,f] of Object.entries(fields)){if(f.disabled)continue;const val=saved[k];if(val!==undefined){if(f.type==='checkbox')f.checked=val===true;else f.value=val;}initial[k]=f.type==='checkbox'?f.checked:f.value;}
- report('Source profile saved.');
+ if(net&&rc3IsActive(e,rc3Home.get(e.tid))){try{await queueHomeRefresh(e.tid,false,e);report('Source profile saved; Home refresh queued for idle console.');}catch(err){report('Profile saved. Home refresh not queued: '+err.message,true);}}
+ else report('Source profile saved.');
  }catch(err){report(err.message,true);}finally{rc3Saving=false;setDirty();}
  });
  }catch(err){if(root.isConnected&&token===rc3ProfileToken){root.replaceChildren(node('p','message-box error','Profile unavailable: '+err.message));}}
@@ -848,10 +892,11 @@ function renderDetails(){
  const profile=node('div'),profileSelect=node('select','native-select'),profileLabel=node('label','detail-muted','Settings for source');profileSelect.id=profileLabel.htmlFor='rc3-settings-source';
  for(const item of group.sources){const o=node('option',null,rc3SourceLabel(item)+' · '+rc3Format(item)+' · '+item.path);o.value=item.key;profileSelect.append(o);}profileSelect.value=e.key;profileSelect.disabled=group.sources.length<2||ui.busy||bnBusy||rc3Operation;profileSelect.onchange=()=>{rc3Choose(group.key,profileSelect.value);if(profileSelect.isConnected)profileSelect.value=rc3Key;};box.append(node('h3',null,'Game settings'),profileLabel,profileSelect,profile);
  const actions=node('div','action-stack'),mount=button(e.kind==='network'?'Mount from Network':'Mount to Home','primary',()=>void rc3Mount(e)),cache=button('Rebuild cache','secondary',()=>void rc3Rebuild(e)),remove=button('Uninstall from Home','secondary',()=>void rc3Remove(e));
+ const start=titleControlButton(e.tid,'launch',false),stop=titleControlButton(e.tid,'stop',false);
  const mountNote=node('p','detail-muted','Checking action availability…');mountNote.setAttribute('role','status');
  const modeSelect=splitPicker(e,actions,true);
- const controls=blocked=>{const busy=blocked||ui.busy||bnBusy||rc3Operation||!isNative()||!validKrakenTitle(e.tid);mount.disabled=busy||!rc3CanSelect(e,rc3Home.get(e.tid));if(modeSelect)modeSelect.disabled=mount.disabled;cache.disabled=busy||e.kind==='home'||(e.kind==='local'&&e.game.status==='duplicate')||(e.kind==='network'&&!rc3NetworkCurrent(e));remove.disabled=busy||!rc3IsActive(e,rc3Home.get(e.tid));rc3PaintHome(group);const v=rc3Home.get(e.tid);const reasons=[];if(rc3Dirty)reasons.push('Unsaved profile changes');if(rc3Saving)reasons.push('Profile save in progress');if(blocked&&!rc3Dirty&&!rc3Saving)reasons.push('Profile not ready — see Game settings');if(ui.busy||bnBusy||rc3Operation)reasons.push('Another operation is in progress');if(!isNative())reasons.push('Runtime connection not verified');if(!validKrakenTitle(e.tid))reasons.push('Title ID not verified');if(rc3HomeErrors.has(e.tid))reasons.push('Home check failed: '+rc3HomeErrors.get(e.tid));else if(!v)reasons.push('Home status not checked');else{if(v.running)reasons.push('Title reported running');if(!['local','network','not_visible'].includes(v.owner))reasons.push('Home ownership: '+sgOwnerLabel(v.owner));}if(e.kind==='home')reasons.push('Home-only entry');if(mount.disabled&&!reasons.length)reasons.push('Source eligibility not confirmed');mountNote.textContent=mount.disabled?'Mount unavailable: '+reasons.join(' · '):'Mount available according to current UI checks; runtime verification still required.';};
- controls(true);actions.append(mount,cache,remove,mountNote);
+ const controls=blocked=>{const busy=blocked||ui.busy||bnBusy||rc3Operation||!isNative()||!validKrakenTitle(e.tid);mount.disabled=busy||!rc3CanSelect(e,rc3Home.get(e.tid));if(modeSelect)modeSelect.disabled=mount.disabled;cache.disabled=busy||e.kind==='home'||(e.kind==='local'&&e.game.status==='duplicate')||(e.kind==='network'&&!rc3NetworkCurrent(e));remove.disabled=busy||!rc3IsActive(e,rc3Home.get(e.tid));start.dataset.titleReady=!busy&&rc3IsActive(e,rc3Home.get(e.tid))?'1':'0';stop.dataset.titleReady=!busy&&rc3IsActive(e,rc3Home.get(e.tid))?'1':'0';titleControlPaint();rc3PaintHome(group);const v=rc3Home.get(e.tid);const reasons=[];if(rc3Dirty)reasons.push('Unsaved profile changes');if(rc3Saving)reasons.push('Profile save in progress');if(blocked&&!rc3Dirty&&!rc3Saving)reasons.push('Profile not ready — see Game settings');if(ui.busy||bnBusy||rc3Operation)reasons.push('Another operation is in progress');if(!isNative())reasons.push('Runtime connection not verified');if(!validKrakenTitle(e.tid))reasons.push('Title ID not verified');if(rc3HomeErrors.has(e.tid))reasons.push('Home check failed: '+rc3HomeErrors.get(e.tid));else if(!v)reasons.push('Home status not checked');else{if(v.running)reasons.push('Title reported running');if(!['local','network','not_visible'].includes(v.owner))reasons.push('Home ownership: '+sgOwnerLabel(v.owner));}if(e.kind==='home')reasons.push('Home-only entry');if(mount.disabled&&!reasons.length)reasons.push('Source eligibility not confirmed');mountNote.textContent=mount.disabled?'Mount unavailable: '+reasons.join(' · '):'Mount available according to current UI checks; runtime verification still required.';};
+ controls(true);actions.append(start,stop,mount,cache,remove,mountNote);void titleControlPoll();
  const check=button('Check Home status','secondary',()=>{if(!rc3Dirty&&!rc3Saving)void rc3CheckSelected(group,true);else report('Save game settings first.',true);});
  check.disabled=!validKrakenTitle(e.tid);
  const diagnostics=node('details'),diag=node('div','sg-panel');diagnostics.append(node('summary',null,'Advanced Home diagnostics'),button('Inspect sources / storage','secondary',()=>{if(!rc3Dirty&&!rc3Saving)void sgRender(diag,e.tid,e.kind==='local'?e.path:null,true);}),diag);
@@ -975,7 +1020,7 @@ async function loadMenu(){const menu=await api({operation:'menu'});monkeyLastSig
 async function action(label,fn){if(ui.busy)return;ui.busy=true;document.body.setAttribute('aria-busy','true');report(label+'…');renderDetails();renderSlot();try{const message=await fn();report(message||'Operation completed.');}catch(e){report((e&&e.message)||'Unknown operation failure.',true);}finally{ui.busy=false;document.body.removeAttribute('aria-busy');try{await loadMenu();}catch(e){report('Could not refresh after operation: '+e.message,true);}renderDetails();renderSlot();}}
 async function activate(game){if(!isNative())return report('Native PS5 runtime is not connected. Mount disabled.',true);if(activeSlot()?.running)return report('Cannot switch while game is running.',true);if(activeSlot()?.stage==='needs_recovery')return report('Recover the uncertain virtual slot before switching.',true);if(activeSlot()&&!ownedBy(game.source)){openDialog('Switch virtual game?','CONFIRM GAME CHANGE');const p=node('p',null,'The existing Monkey-managed virtual game will be safely released before selecting '+game.name+'. Original files, installed games and saves are not deleted.');const bar=node('div','form-actions');append(bar,button('Switch game','primary',async()=>{closeDialog();await doActivate(game);}),button('Cancel','secondary',closeDialog));$('dialog-content').append(p,bar);return;}await doActivate(game);}
 async function doActivate(game){await action('Kraken scan for '+game.name,async()=>{const next=await api({operation:'activate',source:game.source});return next.queued?'Kraken rescan queued for '+next.title_id+'; check status until ready.':'Kraken reports '+next.title_id+' ready; launch from PS5 Home.';});}
-async function launchExisting(game){if(!isNative()||!game.title_hint||activeSlot())return report('An existing registered Title ID and an empty Monkey slot are required.',true);openDialog('Launch registered game?','NO MOUNT · SYSTEM LAUNCH');const root=$('dialog-content');root.append(node('p',null,'PS5 will attempt to launch its EXISTING registered title '+game.title_hint+'. This does not mount '+game.name+' from the selected source and does not register a new game.'));const bar=node('div','form-actions');bar.append(button('Request launch','primary',async()=>{closeDialog();await action('Requesting PS5 launch',async()=>{const r=await api({operation:'launch_existing',source:game.source});if(!r.request_accepted)throw Error('PS5 did not accept launch request.');return 'PS5 accepted launch request for '+r.title_id+' (code '+r.system_code+'). Game process not yet verified.';});}),button('Cancel','secondary',closeDialog));root.append(bar);}
+async function launchExisting(game){if(!isNative()||!game.title_hint||activeSlot())return report('An existing registered Title ID and an empty Monkey slot are required.',true);openDialog('Launch registered game?','NO MOUNT · SYSTEM LAUNCH');const root=$('dialog-content');root.append(node('p',null,'PS5 will attempt to launch its EXISTING registered title '+game.title_hint+'. This does not mount '+game.name+' from the selected source and does not register a new game.'));const bar=node('div','form-actions');bar.append(button('Request launch','primary',async()=>{closeDialog();await action('Requesting PS5 launch',async()=>{const r=await api({operation:'launch_existing',source:game.source});if(!r.request_accepted)throw Error('PS5 did not accept launch request.');return r.message||'PS5 accepted launch request for '+r.title_id+'. Game process not yet verified.';});}),button('Cancel','secondary',closeDialog));root.append(bar);}
 async function rebuild(game){if(!isNative()||!game.title_hint||activeSlot())return report('Native runtime, verified Title ID and an empty slot are required.',true);await action('Rebuilding '+game.name+' cache',async()=>{const result=await api({operation:'rebuild_cache',source:game.source,title_id:game.title_hint});return 'Cache: '+JSON.stringify(result.events||[]);});}
 async function rescan(){if(rc3Dirty||rc3Saving)return report('Save game settings first.',true);await action('Rescanning library',async()=>{await api({operation:'refresh',roots:[]});return 'Kraken rescan queued. Use Refresh library to check results.';});await rc3RefreshNetwork();rc3Home.clear();rc3HomeErrors.clear();await rc3InitialHome();}
 $('rescan').onclick=rescan;const refreshLibrary=button('Refresh library','secondary',async()=>{if(rc3Dirty||rc3Saving||ui.busy||bnBusy)return report('Finish the current operation or save game settings first.',true);try{rc3Home.clear();rc3HomeErrors.clear();await loadMenu();await rc3RefreshNetwork();await rc3InitialHome();}catch(e){report(e.message,true);}});$('rescan').before(refreshLibrary);
@@ -1064,7 +1109,10 @@ function labeledInput(title,id,kind,desc,value){
  else if(kind==='num'){input.type='number';input.min='0';input.step='1';input.value=String(value??0);}
  else {input.rows=kind==='textarea'?4:2;input.value=String(value||'');}
  input.style.background='#0c1626';input.style.color='#f2f5ff';input.style.border='1px solid #364868';input.style.borderRadius='10px';input.style.padding='10px';input.style.width=kind==='bool'?'20px':'100%';
- append(field,lab,input,node('small',null,desc));return field;
+ append(field,lab,input,node('small',null,desc));
+ const ranges={'k-monkey-depth':[1,5],'k-scan_interval_seconds':[1,3600],'k-stability_wait_seconds':[0,3600]};
+ if(kind==='num'&&ranges[id])numericSelect(input,...ranges[id]);
+ return field;
 }
 function monkeyFolderRootEditor(rootsField){
  const input=rootsField.querySelector('textarea');
@@ -1249,11 +1297,48 @@ if(window.location.pathname==='/kraken-settings'||window.location.pathname==='/m
 
 
 
+// Numeric selections preserve the exact saved value and permit +/- one
+// within the existing range. No freehand input is needed for bounded fields.
+function numericSet(el,value){
+ const text=String(value??'');
+ if(el.dataset.numeric==='1'&&!Array.from(el.options).some(o=>o.value===text)){
+  const n=Number(text),lo=Number(el.dataset.min),hi=Number(el.dataset.max);
+  if(text!==''&&Number.isInteger(n)&&n>=lo&&n<=hi){const o=node('option',null,text);o.value=text;el.append(o);}
+ }
+ el.value=text;
+}
+function numericSelect(input,lo,hi){
+ const select=node('select','native-select');select.id=input.id;select.name=input.name;
+ select.required=input.required;select.dataset.numeric='1';select.dataset.min=String(lo);select.dataset.max=String(hi);
+ const values=new Set([lo,hi]);
+ if(hi-lo<=100){for(let n=lo;n<=hi;n++)values.add(n);}
+ else for(const n of [32,64,96,128,192,256,384,512,768,1024,1536,2048,3072,4096,6144,8192,10240,12288,16384,20480,24576,30720,32768,40960])if(n>=lo&&n<=hi)values.add(n);
+ for(const n of [...values].sort((a,b)=>a-b)){const o=node('option',null,String(n));o.value=String(n);select.append(o);}
+ numericSet(select,input.value||lo);
+ const row=node('span','numeric-picker');row.style.display='flex';row.style.gap='6px';row.style.alignItems='center';row.append(select);
+ if(hi-lo>100){for(const [delta,label] of [[-1,'−'],[1,'+']]){
+  const b=button(label,'secondary',()=>{if(select.disabled)return;numericSet(select,Math.min(hi,Math.max(lo,Number(select.value)+delta)));select.dispatchEvent(new Event('input',{bubbles:true}));select.dispatchEvent(new Event('change',{bubbles:true}));});b.type='button';b.setAttribute('aria-label',delta<0?'Decrease value':'Increase value');row.append(b);
+ }}
+ input.replaceWith(row);return select;
+}
+for(const input of document.querySelectorAll('#bn-form input[type="number"],#df-form input[type="number"],#ssd-title-form input[type="number"]')){
+ if(input.id==='bn-port'||input.closest('[hidden]'))continue;
+ const lo=Number(input.min),hi=Number(input.max);if(Number.isInteger(lo)&&Number.isInteger(hi)&&lo<=hi)numericSelect(input,lo,hi);
+}
+
 // Banana Network RC2 UI — all displayed states come from the manager.
+let bnDriveEpoch=0;
 const bnKeys=['enabled','host','port','root','scan_depth','timeout_sec','cache_limit_mib','debug','logging','notifications','playgo','workers','ram_mib','prefetch','reconnect'];
 const bnProfileKeys=['playgo','debug','logging','reconnect','emulators_only','force_playgo'];let bnLoaded=false,bnBusy=false,bnSelected=null,bnGames=[],bnInstalledGames=[],bnCatalogKnown=false;
 function bnHomeOptions(){
  const select=$('bn-home-title'),panel=$('bn-home-sourceguard'),choices=new Map();
+ const policy=document.querySelector('#ssd-title-form [name="title_id"]');
+ if(policy&&!policy.disabled){
+  const current=policy.value||'default';const titles=new Map([['default','Default policy']]);
+  for(const g of [...bnInstalledGames,...bnGames])if(/^PPSA[0-9]{5}$/.test(g.title_id||''))titles.set(g.title_id,(g.title_name||g.name||g.title_id)+' · '+g.title_id);
+  if(current!=='default'&&!titles.has(current))titles.set(current,current+' (last selected)');
+  const signature=JSON.stringify([...titles]);if(policy.dataset.options!==signature){policy.replaceChildren();for(const [id,title] of titles){const o=node('option',null,title);o.value=id;policy.append(o);}policy.value=current;policy.dataset.options=signature;}
+ }
  for(const g of [...bnInstalledGames,...bnGames])if(validKrakenTitle(g.title_id)&&!choices.has(g.title_id))choices.set(g.title_id,(g.title_name||g.name||g.title_id)+' · '+g.title_id);
  if(validKrakenTitle(bnSelected)&&!choices.has(bnSelected))choices.set(bnSelected,'Last selected · '+bnSelected+' (not in current lists)');
  const signature=JSON.stringify([...choices]);
@@ -1268,9 +1353,26 @@ function bnFeedback(message,error=false){
  const el=$('bn-operation-feedback');if(el){el.textContent=message;el.className='panel'+(error?' message-box error':'');}
 }
 function bnStatus(v){$('bn-result').textContent=typeof v==='string'?v:JSON.stringify(v,null,2);}
-function bnApply(v){if(rc3Scope(v)!==rc3Scope(rc3Config)){bnCatalogKnown=false;bnGames=[];rc3CatalogScope=null;rc3Profiles.clear();}rc3Config=v;for(const k of bnKeys){const e=$('bn-'+k);if(e.type==='checkbox')e.checked=v[k]===true;else e.value=v[k]??'';}}
-function bnRead(){const v={};for(const k of bnKeys){const e=$('bn-'+k);v[k]=e.type==='checkbox'?e.checked:e.type==='number'?Number(e.value):e.value.trim();}return v;}
+function bnApply(v){bnDriveEpoch++;if(rc3Scope(v)!==rc3Scope(rc3Config)){bnCatalogKnown=false;bnGames=[];rc3CatalogScope=null;rc3Profiles.clear();$('bn-count').textContent='—';$('bn-folders').replaceChildren(node('p',null,'Source settings changed. Refresh the catalog.'));bnRenderGames();rc3NetworkStatus(v.enabled?'Source settings changed. Refresh library.':'Network disabled. Local library available.');}rc3Config=v;for(const k of bnKeys){const e=$('bn-'+k);if(e.type==='checkbox')e.checked=v[k]===true;else if(e.dataset.numeric==='1')numericSet(e,v[k]);else e.value=v[k]??'';}}
+function bnRead(){const v={};for(const k of bnKeys){const e=$('bn-'+k);v[k]=e.type==='checkbox'?e.checked:(e.type==='number'||e.dataset.numeric==='1')?Number(e.value):e.value.trim();}return v;}
 async function bnReq(op,data){return krakenRequest(data===undefined?'GET':'POST','/api/banana-network/'+op,data);}
+async function queueHomeRefresh(title,strict=false,source=null){
+ if(!/^PPSA[0-9]{5}$/.test(title))throw Error('Select an installed network title');
+ const payload={title_id:title,require_server_policy:strict};if(source)payload.expected_source={path:source.path,host:source.host,port:Number(source.port)};
+ const result=await bnReq('home-refresh',payload);
+ if(result.ok!==true||result.queued!==true||result.title_id!==title)throw Error('No matching Home refresh acknowledgement');
+ return result;
+}
+async function homeRefreshFeedback(){
+ const el=$('home-refresh-status');if(!el)return;
+ try{const p=await bnReq('home-refresh');if(!Array.isArray(p.pending))throw Error('Status unavailable');
+  const last=p.last?(' · Last: '+p.last.title_id+' '+p.last.state+(p.last.error?' — '+p.last.error:'')):'';
+  el.textContent=(p.active?'Refreshing '+p.active:p.pending.length?(p.held?'Waiting for idle console':'Queued')+' · '+p.pending.join(', '):'No pending Home refresh')+last;
+ }catch(e){el.textContent='Home refresh status unavailable: '+e.message;}
+}
+let homeRefreshPolling=false;
+setInterval(async()=>{if(ui.view!=='drive'||document.hidden||homeRefreshPolling)return;homeRefreshPolling=true;try{await homeRefreshFeedback();}finally{homeRefreshPolling=false;}},2500);
+
 function bnProgress(v){const labels={idle:'Ready',starting:'Starting',ownership_check:'Checking Title ID and Home ownership',catalog:'Reading server catalog',verify_cache:'Checking local SSD cache',cache_reused:'Existing cache verified',copy:'Copying startup files to SSD',validate_archives:'Verifying remote archive headers and index',publish_cache:'Saving verified cache',runtime_overlay:'Preparing isolated network AMPR',home_registration:'Mounting and registering in Home',verify_home:'Checking Home entry',clear_old_cache:'Clearing unused cache generations',complete:'Operation completed',failed:'Operation failed'};const bar=$('bn-progress');$('bn-progress-title').textContent=labels[v.phase]||v.phase||'Working';const total=Number(v.total)||0,done=Number(v.done)||0;if(v.active&&!total){bar.removeAttribute('value');}else{bar.value=v.phase==='complete'?100:total?Math.min(100,done/total*100):0;}const mib=n=>(n/1048576).toFixed(1)+' MiB';$('bn-progress-file').textContent=[v.file,total?mib(done)+' / '+mib(total):'',v.phase==='copy'&&done&&v.started_ms?((done/1048576)/Math.max(0.001,(Date.now()-v.started_ms)/1000)).toFixed(1)+' MiB/s (operation average)':'',v.message].filter(Boolean).join(' · ')||' ';}
 async function bnReadProgress(){
  let timer;try{
@@ -1303,8 +1405,33 @@ async function bnRun(fn,track=false){
  finally{finished=true;if(timer!==null)clearInterval(timer);bnBusy=false;if(ui.view==='library'&&!rc3Dirty&&!rc3Saving)renderLibrary();}
 }
 async function bnLoad(){if(bnLoaded)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;await bnInstalled();bnStatus('Settings loaded.');});}
-async function rc3RefreshNetwork(automatic=false){if(rc3Dirty||rc3Saving||ui.busy||bnBusy)return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');return;}if(automatic&&(krakenState?.running||[]).length){rc3NetworkStatus('Network refresh deferred while a title is running. Use Rescan when ready.');return;}await bnInstalled();await bnScan(false);});}
-async function bnSave(){const v=await bnReq('settings',bnRead());bnApply(v);rc3Profiles.clear();return v;}
+async function rc3RefreshNetwork(automatic=false){if(rc3Dirty||rc3Saving||ui.busy||bnBusy||(ui.view==='drive'&&bnSettingsDirty()))return;await bnRun(async()=>{bnApply(await bnReq('settings'));bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');return;}if(automatic&&(krakenState?.running||[]).length){rc3NetworkStatus('Network refresh deferred while a title is running. Use Rescan when ready.');return;}await bnInstalled();await bnScan(false);});}
+function drivePatch(keys,base,draft,latest){
+ if(!base)throw Error('Load current settings first.');
+ const patch={};
+ for(const k of keys){
+  if(!(k in base)||!(k in latest))throw Error('Settings field unavailable: '+k);
+  if(draft[k]!==base[k]){
+   if(latest[k]!==base[k]&&latest[k]!==draft[k])throw Error(k+' changed in another panel; reload settings first.');
+   if(latest[k]!==draft[k])patch[k]=draft[k];
+  }
+ }
+ return patch;
+}
+function bnSettingsDirty(){if(!rc3Config)return false;const draft=bnRead();return bnKeys.some(k=>draft[k]!==rc3Config[k]);}
+async function bnSave(){
+ if(!rc3Config)throw Error('Load current Banana Drive settings first.');
+ const draft=bnRead(),base=rc3Config;
+ bnDriveEpoch++;
+ const controls=Array.from($('bn-form').querySelectorAll('input,select,button')).map(e=>[e,e.disabled]);
+ controls.forEach(([e])=>e.disabled=true);
+ try{
+  const latest=await bnReq('settings');
+  const patch=drivePatch(bnKeys,base,draft,latest);
+  const v=Object.keys(patch).length?await bnReq('settings',patch):latest;
+  bnApply(v);rc3Profiles.clear();return v;
+ }finally{bnDriveEpoch++;controls.forEach(([e,was])=>e.disabled=was);}
+}
 function rc3NetworkStatus(message,error=false){$('bn-connection').textContent=message;const el=$('rc3-network-summary');el.textContent=message;el.className='rc3-network-status'+(error?' error':message.startsWith('Network connected')?' connected':'');}
 async function rc3Connect(){await bnSave();bnLoaded=true;if(!rc3Config?.enabled){rc3NetworkStatus('Network disabled. Local library available.');bnStatus('Settings saved.');return;}await bnInstalled();await bnScan(true);}
 const bnLabels={available:'Available',network:'Network Home owner',native:'Console install protected',local_or_foreign:'Local / other Home entry',other_network:'Other network source',pending:'Pending network operation',unknown:'Ownership not verified'};
@@ -1313,24 +1440,62 @@ function bnText(tag,text){const e=document.createElement(tag);e.textContent=text
 function bnButton(text,fn,primary=false){const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'secondary');b.textContent=text;b.onclick=fn;return b;}
 const dfSizes=['initial','min','max'],dfFlags=['free','adaptive','meter'];
 for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8]){const o=document.createElement('option');o.value=String(m*1048576);o.textContent=m+' MiB';s.append(o);}
-function dfApply(v){const f=$('df-form').elements;
+let dfSaved=null,dfSaving=false,dfDriveEpoch=0;
+const dfVisibleKeys=['telemetry','ssd','ssd_update','ssd_mib','ssd_min_mib','ssd_max_mib','free','lanes','meter'];
+function dfRead(){
+ const f=$('df-form').elements,v={};
+ for(const k of dfVisibleKeys){const e=f.namedItem(k);v[k]=e.type==='checkbox'?(e.checked?1:0):Number(e.value);}
+ return v;
+}
+function dfSettingsDirty(){if(!dfSaved)return false;const draft=dfRead();return dfVisibleKeys.some(k=>draft[k]!==dfSaved[k]);}
+function dfApply(v){dfSaved=v;const f=$('df-form').elements;
 f.namedItem('telemetry').value=String(v.telemetry??0);
 f.namedItem('ssd').checked=Number(v.ssd??0)===1;
 f.namedItem('ssd_update').value=String(Number(v.ssd_update??0)===1?1:0);
-f.namedItem('ssd_mib').value=String(v.ssd_mib??32768);
-f.namedItem('ssd_min_mib').value=String(v.ssd_min_mib??v.ssd_mib??20480);
-f.namedItem('ssd_max_mib').value=String(v.ssd_max_mib??v.ssd_mib??40960);
+numericSet(f.namedItem('ssd_mib'),v.ssd_mib??32768);
+numericSet(f.namedItem('ssd_min_mib'),v.ssd_min_mib??v.ssd_mib??20480);
+numericSet(f.namedItem('ssd_max_mib'),v.ssd_max_mib??v.ssd_mib??40960);
 for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
-async function dfLoad(){try{dfApply(await bnReq('dual-free'));}catch(e){$('df-status').textContent='Settings unavailable: '+String(e.message||e);}}
-$('df-form').onsubmit=async e=>{e.preventDefault();const f=$('df-form').elements,v={
-telemetry:Number(f.namedItem('telemetry').value),
-ssd:f.namedItem('ssd').checked?1:0,
-ssd_update:Number(f.namedItem('ssd_update').value),
-ssd_mib:Number(f.namedItem('ssd_mib').value),
-ssd_min_mib:Number(f.namedItem('ssd_min_mib').value),
-ssd_max_mib:Number(f.namedItem('ssd_max_mib').value)
-};for(const k of dfFlags)v[k]=f.namedItem(k).checked?1:0;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])v[k]=Number(f.namedItem(k).value);try{dfApply(await bnReq('dual-free',v));$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';}catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}};
+async function dfLoad(){
+ if(dfSaving)return;dfSaving=true;const epoch=++dfDriveEpoch;
+ const controls=Array.from($('df-form').querySelectorAll('input,select,button')).map(e=>[e,e.disabled]);controls.forEach(([e])=>e.disabled=true);
+ try{const latest=await bnReq('dual-free');if(epoch===dfDriveEpoch)dfApply(latest);}
+ catch(e){$('df-status').textContent='Settings unavailable: '+String(e.message||e);}
+ finally{dfSaving=false;dfDriveEpoch++;controls.forEach(([e,was])=>e.disabled=was);}
+}
+$('df-form').onsubmit=async e=>{
+ e.preventDefault();if(dfSaving)return;dfSaving=true;dfDriveEpoch++;
+ const controls=Array.from($('df-form').querySelectorAll('input,select,button')).map(e=>[e,e.disabled]);
+ const draft=dfRead(),base=dfSaved;controls.forEach(([e])=>e.disabled=true);
+ try{
+  const latest=await bnReq('dual-free');
+  const patch=drivePatch(dfVisibleKeys,base,draft,latest);
+  const saved=Object.keys(patch).length?await bnReq('dual-free',patch):latest;
+  dfApply(saved);$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';
+ }catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}
+ finally{dfSaving=false;dfDriveEpoch++;controls.forEach(([e,was])=>e.disabled=was);}
+};
 void dfLoad();
+let driveSettingsPolling=false;
+setInterval(async()=>{
+ if(document.hidden||ui.view!=='drive'||driveSettingsPolling||bnBusy||dfSaving||ui.busy)return;
+ driveSettingsPolling=true;
+ try{
+  if(!bnSettingsDirty()){
+   const epoch=bnDriveEpoch;
+   const latest=await bnReq('settings');
+   if(epoch===bnDriveEpoch&&!bnBusy&&!bnSettingsDirty()){
+    if(!rc3Config||bnKeys.some(k=>latest[k]!==rc3Config[k]))bnApply(latest);
+    bnLoaded=true;
+   }
+  }
+  if(!dfSettingsDirty()&&!dfSaving){
+   const epoch=dfDriveEpoch;
+   const latest=await bnReq('dual-free');
+   if(epoch===dfDriveEpoch&&!dfSaving&&!dfSettingsDirty()&&(!dfSaved||dfVisibleKeys.some(k=>latest[k]!==dfSaved[k])))dfApply(latest);
+  }
+ }catch(_){}finally{driveSettingsPolling=false;}
+},2000);
 
 let dfPrepBusy=false;
 
@@ -1485,11 +1650,11 @@ $('io-toggle').onclick=()=>{
  void ioPoll(++ioEpoch);
 };
 
-async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log / USB diagnostics',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));a.append(bnButton('Prepare SSD',()=>bnRun(async()=>{
-    bnStatus(await bnReq('ssd-preparation',{title_id:game.title_id}));
-    await dfPrepRefresh();
-})));
-a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();}
+async function bnInstalled(){const data=await bnReq('installed');bnInstalledGames=data.games||[];const d=$('bn-installed');d.replaceChildren();$('bn-installed-count').textContent=(data.games||[]).length;for(const game of data.games||[]){const row=document.createElement('article');row.className='bn-card';const o=game.ownership||{};row.append(bnText('h3',game.title_name||game.title_id),bnOwnership(game),bnText('p',game.title_id+' · '+game.remote_root+' · Home: '+(o.home===true?'visible':o.home===false?'not visible':'unverified')),bnText('p',(o.detail||game.status)+' · AMPR '+(game.ampr||'not reported')+' Network'));const a=document.createElement('div');a.className='bn-actions';a.append(bnButton('Runtime log / USB diagnostics',()=>bnRun(async()=>{bnStatus(await bnReq('runtime-log',{title_id:game.title_id}));})),bnButton('Remove Home registration',()=>bnRun(async()=>{if(!confirm('Remove network Home tile '+game.title_id+'? Server data and saves are kept.'))return;bnStatus(await bnReq('uninstall',{title_id:game.title_id,confirm:game.title_id}));await bnInstalled();},true)));const refresh=bnButton('Refresh Home',()=>bnRun(async()=>{bnStatus(await queueHomeRefresh(game.title_id));await homeRefreshFeedback();}));
+const plan=bnButton('Apply SSD plan',()=>bnRun(async()=>{bnStatus(await bnReq('ssd-preparation',{title_id:game.title_id}));await dfPrepRefresh();}));
+refresh.disabled=plan.disabled=o.state!=='network'||o.home!==true||o.mount!=='mounted'||game.status!=='installed';
+a.append(titleControlButton(game.title_id,'launch',!refresh.disabled),titleControlButton(game.title_id,'stop',game.status==='installed'),refresh,plan);
+a.append(bnButton('SourceGuard / Manage Home',()=>bnFocusHome(game.title_id)));row.append(a);d.append(row);}if(!(data.games||[]).length)d.textContent='No installed network games.';bnHomeOptions();void titleControlPoll();}
 $('bn-preview-cache').onclick=()=>bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache',preview:true});bnStatus({...v,eligible_mib:(Number(v.eligible_bytes||0)/1048576).toFixed(2)});},true);
 $('bn-clear-old-cache').onclick=()=>{if(!confirm('Delete unused Banana Network cache generations and old runtime overlays? Current and registered caches, original games and saves are kept.'))return;bnRun(async()=>{const v=await bnReq('clear-old-cache',{confirm:'clear-old-cache'});bnStatus({...v,freed_mib:(Number(v.freed_bytes||0)/1048576).toFixed(2)});},true);};
 $('bn-installed-refresh').onclick=()=>bnRun(bnInstalled);$('bn-repair').onclick=()=>bnRun(async()=>{bnStatus(await bnReq('repair',{}));await bnInstalled();},true);
@@ -1498,7 +1663,9 @@ $('bn-search').oninput=bnRenderGames;
 async function bnScan(show=true){let data;rc3NetworkStatus('Reading server catalog…');try{data=await bnReq('browse',{});bnCatalogKnown=true;rc3CatalogScope=rc3Scope(rc3Config);rc3Profiles.clear();}catch(e){bnCatalogKnown=false;rc3CatalogScope=null;bnGames=[];rc3Profiles.clear();$('bn-count').textContent='—';$('bn-folders').replaceChildren(node('p',null,'No current server catalog.'));bnRenderGames();rc3NetworkStatus('Network unavailable — '+e.message+'. Local games remain available.',true);throw e;}const f=$('bn-folders');f.replaceChildren();f.append(bnButton('All advertised sources',()=>bnRun(async()=>{$('bn-root').value='';await bnBrowse();})));for(const path of data.folders||[]){f.append(bnButton(path,()=>bnRun(async()=>{$('bn-root').value=path;await bnBrowse();})));}bnGames=data.games||[];$('bn-count').textContent=bnGames.length;rc3NetworkStatus('Network connected · '+bnGames.length+' source(s)'+(bnGames.length?'':' · No compatible games found'));bnRenderGames();bnHomeOptions();if(ui.view==='library'&&!bnBusy)renderLibrary();if(show)bnStatus({root:data.root,games:bnGames.length,folders:data.folders?.length||0,debug:data.debug});}
 async function bnBrowse(){await rc3Connect();}
 $('bn-logs').onclick=()=>bnRun(async()=>bnStatus(await bnReq('logs')));
-$('bn-form').onsubmit=e=>{e.preventDefault();void bnRun(rc3Connect);};$('bn-test').onclick=()=>void bnRun(rc3Connect);$('bn-browse').onclick=()=>bnRun(bnBrowse);$('bn-up').onclick=()=>bnRun(async()=>{$('bn-root').value=$('bn-root').value.split('/').slice(0,-1).join('/');await bnBrowse();});
+$('bn-form').onsubmit=e=>{e.preventDefault();void bnRun(rc3Connect);};$('bn-test').onclick=()=>void bnRun(async()=>{const v=await bnReq('test',{});bnStatus(v);rc3NetworkStatus(v.connected?'Saved connection verified · '+v.ms+' ms':'Saved connection not verified',!v.connected);});
+$('bn-settings-reload').onclick=()=>void bnRun(async()=>{if(bnSettingsDirty()&&!confirm('Discard unsaved Banana Drive edits?'))return;bnDriveEpoch++;bnApply(await bnReq('settings'));bnLoaded=true;bnDriveEpoch++;bnStatus('Saved settings reloaded.');});
+$('df-settings-reload').onclick=()=>{if(dfSaving)return;if(!dfSettingsDirty()||confirm('Discard unsaved storage edits?'))void dfLoad();};$('bn-browse').onclick=()=>bnRun(bnBrowse);$('bn-up').onclick=()=>bnRun(async()=>{$('bn-root').value=$('bn-root').value.split('/').slice(0,-1).join('/');await bnBrowse();});
 async function bnGameSettings(game){
  const p=await bnReq('profile',{path:game.path,action:'get'});openDialog(game.title_name||game.name,'BANANA NETWORK / GAME PROFILE');
  const root=$('dialog-content'),form=node('form'),grid=node('div','setting-grid');
@@ -1606,20 +1773,25 @@ async function bnGameSettings(game){
  const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
  const load=document.getElementById('ssd-title-load'),f=form.elements;
  const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
- let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0;
+ let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0,seenPolicy=null;
  const exchange=payload=>bnReq('ssd-settings',payload);
+ function signature(v){
+  const policy=v.settings||v.defaults||v.effective||null;
+  const source=v.settings?'title':v.defaults?'default':v.effective?'fallback':'draft';
+  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null)]);
+ }
  function sync(v){
   const policy=v.settings||v.defaults;
   const p=policy||v.effective||{ssd:0,ssd_update:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
-  for(const k of fields)f.namedItem(k).value=p[k];
+  for(const k of fields)numericSet(f.namedItem(k),p[k]);
   for(const k of flags)f.namedItem(k).checked=p[k]===1;
-  loadedTitle=v.title_id;revision=v.revision;dirty=false;
+  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;
   const source=v.settings?'Saved server policy loaded.':
     v.defaults?'Inherited server default policy.':
     v.effective?'No server policy. Showing the PS5 local fallback preferences.':
     'No server policy. These are draft values; the PS5 local fallback is unknown. Save to establish a server policy.';
   message.textContent=(v.conflict?'Changed elsewhere. Review before saving. ':'')+
-    source+' Running settings are not confirmed here. Saved policy applies after Refresh Home mount.';
+    source+' Running settings are not confirmed here. A saved policy needs a verified Home refresh.';
  }
  async function request(action){
   const title=f.namedItem('title_id').value.trim();
@@ -1635,7 +1807,15 @@ async function bnGameSettings(game){
   }
   ++epoch;busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
   for(const k of [...fields,...flags])f.namedItem(k).disabled=true;
-  try{sync(await exchange(req));if(action==='set'&&!dirty)message.textContent+=' Refresh the Home mount to apply.';}
+  try{
+   const before=seenPolicy===null?null:JSON.stringify(JSON.parse(seenPolicy).slice(2));
+   const result=await exchange(req);sync(result);
+   const after=JSON.stringify(JSON.parse(seenPolicy).slice(2));
+   if(action==='set'&&result.conflict===false&&result.title_id===title&&before!==after){
+    if(title==='default')message.textContent+=' Default saved; refresh only the titles you want to update.';
+    else if(result.settings){try{await queueHomeRefresh(title,true);message.textContent+=' Home refresh queued; waits for the console to be idle.';}catch(err){message.textContent+=' Policy saved; Home refresh not queued: '+err.message;}}
+   }
+  }
   catch(e){revision=null;message.textContent='SSD settings unavailable: '+String(e.message||e);}
   finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
  }
@@ -1651,14 +1831,18 @@ async function bnGameSettings(game){
    const v=await exchange({title_id:title,action:'get'});
    if(panel.open&&!document.hidden&&!busy&&!dirty&&token===epoch
      &&v.title_id===title&&f.namedItem('title_id').value.trim()===title
-     &&v.revision!==revision)sync(v);
+     &&signature(v)!==seenPolicy)sync(v);
   }catch(e){/* Existing manual status remains; no false runtime acknowledgement. */}
   finally{quietBusy=false;}
  }
  setInterval(()=>void refreshSaved(),1000);
  load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved SSD settings?'))void request('get');});
  form.addEventListener('submit',e=>{e.preventDefault();void request('set');});
- form.addEventListener('input',e=>{++epoch;dirty=true;if(e.target===f.namedItem('title_id'))save.disabled=true;});
+ form.addEventListener('input',e=>{++epoch;if(e.target===f.namedItem('title_id')){save.disabled=true;return;}dirty=true;});
+ form.addEventListener('change',e=>{if(e.target!==f.namedItem('title_id')||busy)return;
+  if(dirty&&!confirm('Discard unsaved SSD settings?')){f.namedItem('title_id').value=loadedTitle;save.disabled=revision===null;return;}
+  dirty=false;void request('get');
+ });
  panel.addEventListener('toggle',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
  window.addEventListener('focus',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
 })();
