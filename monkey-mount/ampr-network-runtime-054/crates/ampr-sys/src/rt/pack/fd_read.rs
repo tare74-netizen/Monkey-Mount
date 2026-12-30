@@ -1206,11 +1206,17 @@ unsafe fn dual_claim_snapshot(state: *mut PackState, observed: bool) -> (u64, u1
 /// Claims one available Dual pipeline for LAN under PACK_M,
 /// releases PACK_M before the network read, and completes it exactly once.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
+pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState, lane: Option<u32>) -> bool {
     use super::super::banana_network as net;
     let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
     let (pipeline_index, owner, pack_id, offset, length, scratch, dispatch) = {
         let _lock = PACK_M.lock();
+        if let Some(lane) = lane {
+            if !super::worker::dual_readers::lan_reader_enabled(lane) {
+                return false;
+            }
+        }
+
         unsafe {
             let Some(index) = claim_dual_lan_locked(state) else {
                 return false;
@@ -1233,35 +1239,27 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
 
     let meter = super::super::banana_network::dual_config().metering();
     let started = if meter || observed { super::super::sys::monotonic_ns() } else { 0 };
-    let mut source = super::super::banana_network::telemetry::SOURCE_LAN;
-    let mut io_started = started;
+    // FREE LAN lanes never switch to SSD. A dedicated SSD lane
+    // independently claims fully resident windows from the same queue.
     let result = if scratch.is_null() || length == 0 {
         SCE_KERNEL_ERROR_EIO as i64
     } else {
         let dst = unsafe { core::slice::from_raw_parts_mut(scratch, length) };
-        if super::super::banana_network::ssd::read(pack_id, offset, dst) {
-            source = super::super::banana_network::telemetry::SOURCE_SSD;
-            length as i64
-        } else {
-            if observed {
-                io_started = super::super::sys::monotonic_ns();
-            }
-            match super::super::banana_network::read_zstd(pack_id, offset, dst) {
-                Ok(()) => length as i64,
-                Err(_) => SCE_KERNEL_ERROR_EIO as i64,
-            }
+        match net::read_zstd(pack_id, offset, dst) {
+            Ok(()) => length as i64,
+            Err(_) => SCE_KERNEL_ERROR_EIO as i64,
         }
     };
 
     let finished = if observed { super::super::sys::monotonic_ns() } else { 0 };
-    // The meter counts LAN and USB only.
-    if meter && source == super::super::banana_network::telemetry::SOURCE_LAN {
+    // All reads completed by this lane are LAN reads.
+    if meter {
         super::super::banana_network::sample(started, false, length, result >= 0);
     }
     if observed {
         net::telemetry_record_at(
-            pack_id, offset, length, io_started, finished,
-            source, result >= 0, 0, dispatch,
+            pack_id, offset, length, started, finished,
+            net::telemetry::SOURCE_LAN, result >= 0, 0, dispatch,
         );
     }
     unsafe { complete_dual_window(state, pipeline_index, owner, 2, result) };
@@ -1272,11 +1270,15 @@ pub(crate) unsafe fn dual_drain_one_lan(state: *mut PackState) -> bool {
 /// Physical SSD reads run outside PACK_M, like LAN. On a read failure, the
 /// original LAN reader gets the entire window back, never partial data.
 #[cfg(all(not(test), target_os = "freebsd"))]
-pub(crate) unsafe fn dual_drain_one_ssd(state: *mut PackState) -> bool {
+pub(crate) unsafe fn dual_drain_one_ssd(state: *mut PackState, lane: u32) -> bool {
     use super::super::banana_network as net;
     let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
     let (index, owner, pack_id, offset, length, scratch, dispatch) = {
         let _lock = PACK_M.lock();
+        if !super::worker::dual_readers::ssd_reader_enabled(lane) {
+            return false;
+        }
+
         unsafe {
             let Some(index) = super::schedule::claim_dual_ssd_locked(state) else {
                 return false;

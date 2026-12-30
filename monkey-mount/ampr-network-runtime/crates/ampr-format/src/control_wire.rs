@@ -42,6 +42,28 @@ pub const CMD_DUAL: u8 = 5;
 pub const CMD_LEARNING: u8 = 6;
 pub const CMD_SSD_CAPACITY: u8 = 7;
 
+pub const CMD_READER_LIMITS: u8 = 8;
+
+pub fn encode_reader_limits(lan: u32, ssd: u32) -> Option<u64> {
+    if !(1..=4).contains(&lan) || !(1..=4).contains(&ssd) {
+        return None;
+    }
+    Some((u64::from(lan) << 8) | u64::from(ssd))
+}
+
+pub fn decode_reader_limits(argument: u64) -> Option<(u32, u32)> {
+    if argument > 0xffff {
+        return None;
+    }
+
+    let lan = (argument >> 8) as u32;
+    let ssd = (argument & 0xff) as u32;
+
+    encode_reader_limits(lan, ssd)?;
+    Some((lan, ssd))
+}
+
+
 pub const ACK_NONE: u8 = 0;
 pub const ACK_ACCEPTED: u8 = 1;
 pub const ACK_RUNNING: u8 = 2;
@@ -454,6 +476,9 @@ impl SyncReply {
             CMD_CANCEL_BUILD | CMD_RETURN_USB
                 | CMD_SINGLE | CMD_DUAL => self.argument == 0,
             CMD_LEARNING => self.argument <= 2,
+            CMD_READER_LIMITS => {
+                decode_reader_limits(self.argument).is_some()
+            }
             CMD_SSD_CAPACITY => {
                 self.argument < u64::from(UNKNOWN_U32)
             }
@@ -2192,5 +2217,189 @@ mod io_counter_tests {
         assert_eq!(c.snapshot(), None);
         c.reset();
         assert_eq!(c.snapshot(), Some(IoCounters::default()));
+    }
+}
+
+
+#[cfg(test)]
+mod reader_limits_wire_tests {
+    use super::*;
+
+    #[test]
+    fn all_reader_limit_combinations() {
+        for lan in 1..=4 {
+            for ssd in 1..=4 {
+                let argument = encode_reader_limits(lan, ssd).unwrap();
+
+                assert_eq!(
+                    decode_reader_limits(argument),
+                    Some((lan, ssd))
+                );
+
+                let reply = SyncReply {
+                    session: 11,
+                    sequence: 1,
+                    command_id: 1,
+                    lease_ms: 3000,
+                    command: CMD_READER_LIMITS,
+                    argument,
+                };
+
+                let bytes = reply.encode().unwrap();
+                assert_eq!(bytes.len(), REPLY_LEN);
+                assert_eq!(decode_reply(&bytes), Some(reply));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_reader_limits_are_rejected() {
+        for argument in [
+            0, 0x0004, 0x0400, 0x0504,
+            0x0405, 0x010404, u64::MAX
+        ] {
+            assert!(decode_reader_limits(argument).is_none());
+        }
+
+        assert!(encode_reader_limits(0, 4).is_none());
+        assert!(encode_reader_limits(4, 0).is_none());
+        assert!(encode_reader_limits(5, 4).is_none());
+        assert!(encode_reader_limits(4, 5).is_none());
+    }
+
+    #[test]
+    fn reader_command_executes_only_once() {
+        let mut cursor = ClientCursor::default();
+        assert_eq!(cursor.advance(), Some(1));
+
+        let reply = SyncReply {
+            session: 11,
+            sequence: 1,
+            command_id: 1,
+            lease_ms: 3000,
+            command: CMD_READER_LIMITS,
+            argument: 0x0203,
+        };
+
+        let mut calls = 0;
+
+        for _ in 0..2 {
+            assert!(cursor.observe_with(
+                11, &reply, |command, argument| {
+                    calls += 1;
+                    assert_eq!(command, CMD_READER_LIMITS);
+                    assert_eq!(
+                        decode_reader_limits(argument),
+                        Some((2, 3))
+                    );
+                    ACK_DONE
+                }
+            ));
+        }
+
+        assert_eq!(calls, 1);
+        assert_eq!(cursor.ack(), (1, ACK_DONE));
+    }
+}
+
+
+/// Reader scheduling limits, not instantaneous I/O activity.
+/// Reserved for a future negotiated CONTROL extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReaderStatus {
+    pub lan_requested: u8,
+    pub ssd_requested: u8,
+    pub lan_available: u8,
+    pub ssd_available: u8,
+    pub lan_effective: u8,
+    pub ssd_effective: u8,
+}
+
+impl ReaderStatus {
+    pub fn valid(&self) -> bool {
+        (1..=4).contains(&self.lan_requested)
+            && (1..=4).contains(&self.ssd_requested)
+            && self.lan_available <= 4
+            && self.ssd_available <= 4
+            && self.lan_effective
+                == self.lan_requested.min(self.lan_available)
+            && self.ssd_effective
+                == self.ssd_requested.min(self.ssd_available)
+    }
+
+    pub fn encode(&self) -> Option<[u8; 6]> {
+        self.valid().then_some([
+            self.lan_requested,
+            self.ssd_requested,
+            self.lan_available,
+            self.ssd_available,
+            self.lan_effective,
+            self.ssd_effective,
+        ])
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != 6 {
+            return None;
+        }
+
+        let status = Self {
+            lan_requested: b[0],
+            ssd_requested: b[1],
+            lan_available: b[2],
+            ssd_available: b[3],
+            lan_effective: b[4],
+            ssd_effective: b[5],
+        };
+
+        status.valid().then_some(status)
+    }
+}
+
+#[cfg(test)]
+mod reader_status_tests {
+    use super::*;
+
+    #[test]
+    fn all_reader_capacity_combinations() {
+        for lan in 1u8..=4 {
+            for ssd in 1u8..=4 {
+                for la in 0u8..=4 {
+                    for sa in 0u8..=4 {
+                        let status = ReaderStatus {
+                            lan_requested: lan,
+                            ssd_requested: ssd,
+                            lan_available: la,
+                            ssd_available: sa,
+                            lan_effective: lan.min(la),
+                            ssd_effective: ssd.min(sa),
+                        };
+
+                        let bytes = status.encode().unwrap();
+
+                        assert_eq!(
+                            ReaderStatus::decode(&bytes),
+                            Some(status)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_reader_status() {
+        for bytes in [
+            [0, 4, 4, 4, 0, 4],
+            [4, 5, 4, 4, 4, 4],
+            [4, 4, 5, 4, 4, 4],
+            [2, 4, 4, 4, 4, 4],
+            [4, 4, 4, 0, 4, 1],
+        ] {
+            assert!(ReaderStatus::decode(&bytes).is_none());
+        }
+
+        assert!(ReaderStatus::decode(&[4; 5]).is_none());
+        assert!(ReaderStatus::decode(&[4; 7]).is_none());
     }
 }

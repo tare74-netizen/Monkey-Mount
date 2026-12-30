@@ -13,9 +13,10 @@ pub(crate) fn generation() -> u64 {
 }
 const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 17] = [
+const KEYS: [(&str, u64, u64, u64); 18] = [
     ("free", 1, 0, 1),
     ("lanes", 4, 1, 4),
+    ("ssd_lanes", 4, 1, 4),
     ("adaptive", 1, 0, 1),
     ("initial", 2 << 20, 1 << 20, 8 << 20),
     ("min", 1 << 20, 1 << 20, 8 << 20),
@@ -80,6 +81,7 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         .filter(|(k, ..)| persistent || match *k {
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
+            "ssd_lanes" => get("ssd") != 0 && get(k) != 4,
             // Persistent settings retain the preference when SSD is off.
             // Legacy/default staged configurations omit the new key.
             "ssd_update" => {
@@ -240,6 +242,51 @@ pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn reader_limits_default_and_validation() {
+        let defaults = values(
+            &render_mode(&json!({}), true).unwrap()
+        );
+
+        assert_eq!(defaults["lanes"], json!(4));
+        assert_eq!(defaults["ssd_lanes"], json!(4));
+
+        for lan in 1..=4 {
+            for ssd in 1..=4 {
+                let v = json!({
+                    "ssd": 1,
+                    "lanes": lan,
+                    "ssd_lanes": ssd
+                });
+
+                let stored = render_mode(&v, true).unwrap();
+                let parsed = values(&stored);
+
+                assert_eq!(parsed["lanes"], json!(lan));
+                assert_eq!(parsed["ssd_lanes"], json!(ssd));
+
+                let staged = render(&v).unwrap();
+                assert!(staged.len() < 256);
+
+                if ssd != 4 {
+                    assert!(staged.contains(
+                        &format!("ssd_lanes={ssd}\n")
+                    ));
+                }
+            }
+        }
+
+        for key in ["lanes", "ssd_lanes"] {
+            for bad in [json!(0), json!(5), json!(-1),
+                        json!(1.5), json!("2")] {
+                let mut v = json!({});
+                v[key] = bad;
+                assert!(render_mode(&v, true).is_err());
+            }
+        }
+    }
+
 
     #[test]
     fn new_capacity_defaults_and_legacy_fixed_capacity() {
@@ -461,6 +508,7 @@ mod persistence_tests {
             "initial": 8388608,
             "min": 8388608,
             "max": 8388608,
+            "ssd_lanes": 3,
             "grow_ms": 9999,
             "shrink_ms": 10000,
             "fill": 100,

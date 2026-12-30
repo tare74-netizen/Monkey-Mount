@@ -198,7 +198,7 @@ min="64" max="40960" step="1" value="32768">
 min="64" max="40960" step="1" value="40960">
 <small>64 MiB - 40 GiB. Equal limits keep the target fixed. Physical eviction and shrinking take place outside the game.</small>
 </label>
-<label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>I/O meter <input name="meter" type="checkbox"></label>
+<label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>SSD readers <select name="ssd_lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>I/O meter <input name="meter" type="checkbox"></label>
 <div hidden aria-hidden="true"><label>Legacy USB tuning <input name="adaptive" type="checkbox"></label>
 <label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
 <label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label></div>
@@ -1441,7 +1441,7 @@ function bnButton(text,fn,primary=false){const b=document.createElement('button'
 const dfSizes=['initial','min','max'],dfFlags=['free','adaptive','meter'];
 for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8]){const o=document.createElement('option');o.value=String(m*1048576);o.textContent=m+' MiB';s.append(o);}
 let dfSaved=null,dfSaving=false,dfDriveEpoch=0;
-const dfVisibleKeys=['telemetry','ssd','ssd_update','ssd_mib','ssd_min_mib','ssd_max_mib','free','lanes','meter'];
+const dfVisibleKeys=['telemetry','ssd','ssd_update','ssd_mib','ssd_min_mib','ssd_max_mib','free','lanes','ssd_lanes','meter'];
 function dfRead(){
  const f=$('df-form').elements,v={};
  for(const k of dfVisibleKeys){const e=f.namedItem(k);v[k]=e.type==='checkbox'?(e.checked?1:0):Number(e.value);}
@@ -1455,6 +1455,7 @@ f.namedItem('ssd_update').value=String(Number(v.ssd_update??0)===1?1:0);
 numericSet(f.namedItem('ssd_mib'),v.ssd_mib??32768);
 numericSet(f.namedItem('ssd_min_mib'),v.ssd_min_mib??v.ssd_mib??20480);
 numericSet(f.namedItem('ssd_max_mib'),v.ssd_max_mib??v.ssd_mib??40960);
+f.namedItem('ssd_lanes').value=String(v.ssd_lanes??4);
 for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
 async function dfLoad(){
  if(dfSaving)return;dfSaving=true;const epoch=++dfDriveEpoch;

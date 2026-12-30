@@ -995,8 +995,8 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
             // Readers take it. Drain here when FREE is off, they could not
             // start, or shutdown has begun.
             if !unsafe { dual_readers::ensure(sp) } || WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-                // The inline fallback is LAN/SSD only. USB is never a game reader.
-                unsafe { super::fd_read::dual_drain_one_lan(sp) };
+                // The inline fallback reads from LAN only. USB is never a game reader.
+                unsafe { super::fd_read::dual_drain_one_lan(sp, None) };
             }
         }
         if notify_workers {
@@ -1348,9 +1348,40 @@ pub(crate) mod dual_readers {
     use crate::rt::banana_network::{dual_config, dual_report_active, telemetry_run};
     use core::sync::atomic::AtomicPtr;
 
-    const COUNT: usize = 7;
-    const TELEMETRY_SLOT: usize = 5;
-    const SSD_COPY_SLOT: usize = 6;
+
+    static READER_LIMITS:
+        crate::rt::banana_network::reader_limits::ReaderLimits =
+        crate::rt::banana_network::reader_limits::ReaderLimits::new();
+
+    pub(crate) fn set_reader_limits(lan: u32, ssd: u32) -> bool {
+        let _g = PACK_M.lock();
+
+        if !READER_LIMITS.set(lan, ssd) {
+            return false;
+        }
+
+        DUAL_CV.notify_all();
+        true
+    }
+
+    pub(crate) fn lan_reader_enabled(lane: u32) -> bool {
+        READER_LIMITS.lan_enabled(lane)
+    }
+
+    pub(crate) fn ssd_reader_enabled(lane: u32) -> bool {
+        READER_LIMITS.ssd_enabled(lane)
+    }
+
+    pub(crate) fn requested_reader_limits() -> (u32, u32) {
+        READER_LIMITS.get()
+    }
+
+    const LAN_READER_SLOTS: usize = 4;
+    const SSD_READERS: usize = 4;
+    const SSD_FIRST_SLOT: usize = LAN_READER_SLOTS;
+    const TELEMETRY_SLOT: usize = SSD_FIRST_SLOT + SSD_READERS;
+    const SSD_COPY_SLOT: usize = TELEMETRY_SLOT + 1;
+    const COUNT: usize = SSD_COPY_SLOT + 1;
     static USB_GATE: UsbGate = UsbGate::new();
     static CONTROL_STARTED: AtomicU32 = AtomicU32::new(0);
     const NONE: u32 = 0;
@@ -1361,12 +1392,36 @@ pub(crate) mod dual_readers {
     static THREADS: [AtomicPtr<c_void>; COUNT] =
         [const { AtomicPtr::new(core::ptr::null_mut()) }; COUNT];
 
+    pub(crate) fn available_reader_counts() -> (u32, u32) {
+        let lan = THREADS[..LAN_READER_SLOTS]
+            .iter()
+            .filter(|t| !t.load(Ordering::Acquire).is_null())
+            .count() as u32;
+
+        let ssd = THREADS[SSD_FIRST_SLOT..TELEMETRY_SLOT]
+            .iter()
+            .filter(|t| !t.load(Ordering::Acquire).is_null())
+            .count() as u32;
+
+        (lan, ssd)
+    }
+
+    pub(crate) fn effective_reader_limits() -> (u32, u32) {
+        let (lan, ssd) = requested_reader_limits();
+        let (available_lan, available_ssd) =
+            available_reader_counts();
+
+        (lan.min(available_lan), ssd.min(available_ssd))
+    }
+
     /// Sleeps until a window is claimable; false at shutdown once none is.
     /// PACK_M covers the check and the wait, so no wakeup or window is lost.
-    unsafe fn wait_for_work(sp: *mut PackState) -> bool {
+    unsafe fn wait_for_work(sp: *mut PackState, lane: u32) -> bool {
         let mut g = PACK_M.lock();
         loop {
-            if unsafe { super::super::schedule::dual_head_locked(sp) }.is_some() {
+            if READER_LIMITS.lan_enabled(lane)
+                && unsafe { super::super::schedule::dual_head_locked(sp) }.is_some()
+            {
                 return true;
             }
             if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
@@ -1419,21 +1474,24 @@ pub(crate) mod dual_readers {
             unsafe { crate::rt::sys::sceKernelUsleep(ms * 1000) };
         };
 
-        let take = || {
-            if stop() {
-                return false;
+        let published = || {
+            // The mapping is already visible. Never hold PACK_M while
+            // copying, verifying, syncing or waiting for the server.
+            // A short wake under the mutex avoids a lost condvar wake.
+            while !stop() {
+                if let Some(_g) = PACK_M.try_lock() {
+                    DUAL_CV.notify_all();
+                    break;
+                }
+                sleep(1);
             }
-
-            pause_usb()
         };
 
         crate::rt::banana_network::ssd::run_copy_worker(
             index,
             &stop,
             &sleep,
-            &take,
-            &usb_parked,
-            &resume_usb,
+            &published,
         );
 
         core::ptr::null_mut()
@@ -1538,29 +1596,60 @@ pub(crate) mod dual_readers {
         }
     }
 
-    unsafe extern "C" fn ssd(arg: *mut c_void) -> *mut c_void {
+    unsafe extern "C" fn ssd<const LANE: u32>(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
+        // A launch need not wait for an offline writer to release ownership.
+        // Until background recovery succeeds, LAN continues to claim work.
+        if let Some(index) = crate::rt::pack::zstd::zstd_index() {
+            while crate::rt::banana_network::ssd::init_pending()
+                && !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+            {
+                crate::rt::banana_network::ssd::init(index);
+                if crate::rt::banana_network::ssd::init_pending() {
+                    unsafe { crate::rt::sys::sceKernelUsleep(250_000) };
+                }
+            }
+        }
         loop {
             {
                 let mut g = PACK_M.lock();
-                while unsafe { super::super::schedule::dual_ssd_head_locked(sp) }.is_none() {
+                while !READER_LIMITS.ssd_enabled(LANE)
+                    || unsafe { super::super::schedule::dual_ssd_head_locked(sp) }.is_none()
+                {
                     if WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
                         return core::ptr::null_mut();
                     }
                     DUAL_CV.wait(&mut g);
                 }
             }
-            unsafe { super::super::fd_read::dual_drain_one_ssd(sp) };
+            unsafe { super::super::fd_read::dual_drain_one_ssd(sp, LANE) };
         }
     }
 
-    unsafe extern "C" fn lan(arg: *mut c_void) -> *mut c_void {
+    unsafe extern "C" fn lan<const LANE: u32>(arg: *mut c_void) -> *mut c_void {
         let sp = arg as *mut PackState;
-        while unsafe { wait_for_work(sp) } {
-            unsafe { super::super::fd_read::dual_drain_one_lan(sp) };
+        while unsafe { wait_for_work(sp, LANE) } {
+            unsafe { super::super::fd_read::dual_drain_one_lan(sp, Some(LANE)) };
         }
         core::ptr::null_mut()
     }
+
+    type ReaderEntry =
+        unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+
+    const LAN_ENTRIES: [ReaderEntry; LAN_READER_SLOTS] = [
+        lan::<0>,
+        lan::<1>,
+        lan::<2>,
+        lan::<3>,
+    ];
+
+    const SSD_ENTRIES: [ReaderEntry; SSD_READERS] = [
+        ssd::<0>,
+        ssd::<1>,
+        ssd::<2>,
+        ssd::<3>,
+    ];
 
     /// LAN is primary; SSD is optional. USB only has its copy worker.
     pub(crate) unsafe fn ensure(sp: *mut PackState) -> bool {
@@ -1570,16 +1659,17 @@ pub(crate) mod dual_readers {
             return state == READY;
         }
         let config = dual_config();
+        set_reader_limits(config.lan_lanes, config.ssd_lanes);
         let mut lan_count = 0;
         if config.free && !WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-            for i in 0..config.lan_lanes as usize {
+            for i in 0..LAN_READER_SLOTS {
                 if !crate::rt::thread_hooks::reserve(i <= 1) {
                     break;
                 }
                 let mut thread: *mut c_void = core::ptr::null_mut();
                 let rc = unsafe {
                     crate::rt::thread_hooks::create_counted(
-                        &mut thread, lan, sp.cast(),
+                        &mut thread, LAN_ENTRIES[i], sp.cast(),
                         c"ampr_dual_read".as_ptr(), worker_stack(),
                     )
                 };
@@ -1591,19 +1681,46 @@ pub(crate) mod dual_readers {
         let ready = lan_count != 0;
         STATE.store(if ready { READY } else { INLINE }, Ordering::Release);
         ensure_control();
-        if ready && config.ssd && !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
-            && crate::rt::thread_hooks::reserve(false)
-        {
-            let mut thread: *mut c_void = core::ptr::null_mut();
-            let rc = unsafe {
-                crate::rt::thread_hooks::create_counted(
-                    &mut thread, ssd, sp.cast(),
-                    c"ampr_ssd_read".as_ptr(), worker_stack(),
-                )
-            };
-            if rc == 0 { THREADS[4].store(thread, Ordering::Release); }
+        let mut ssd_count = 0usize;
+
+        if ready && config.ssd {
+            for lane in 0..SSD_READERS {
+                if lane == 1 {
+                    ensure_ssd_copy_worker();
+                }
+
+                if WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+                    || !crate::rt::thread_hooks::reserve(false)
+                {
+                    break;
+                }
+
+                let mut thread: *mut c_void = core::ptr::null_mut();
+
+                let rc = unsafe {
+                    crate::rt::thread_hooks::create_counted(
+                        &mut thread,
+                        SSD_ENTRIES[lane],
+                        sp.cast(),
+                        c"ampr_ssd_read".as_ptr(),
+                        worker_stack(),
+                    )
+                };
+
+                if rc != 0 {
+                    break;
+                }
+
+                THREADS[SSD_FIRST_SLOT + lane]
+                    .store(thread, Ordering::Release);
+
+                ssd_count += 1;
+            }
         }
-        if ready { ensure_ssd_copy_worker(); }
+
+        if ready && ssd_count < 2 {
+            ensure_ssd_copy_worker();
+        }
         dual_report_active(&config, 0, lan_count);
         ready
     }

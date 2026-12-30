@@ -388,6 +388,9 @@ pub(crate) fn dual_report_active(c:&DualConfig,usb_readers:u32,lan_readers:u32) 
     if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}
 }
 
+
+
+
 mod dual_route;
 static ROUTES:dual_route::Routes=dual_route::Routes::new();
 use core::sync::atomic::AtomicU64;
@@ -729,6 +732,7 @@ pub(crate) fn telemetry_run(
         // Publish locally even if CONTROL is absent or reconnecting.
         if now >= next_io {
             next_io = now.saturating_add(SYNC_NS);
+
             for i in 0..telemetry::USB_STAGE_COUNT {
                 let bit=1u32<<i;
                 if usb_diag_logged&bit==0 {
@@ -766,10 +770,10 @@ pub(crate) fn telemetry_run(
                     cw::SSD_GATE_NEEDS_DUAL
                 } else if ssd::control_used_blocks().is_none() {
                     cw::SSD_GATE_CACHE_UNAVAILABLE
-                } else if usb_state != cw::USB_FILLER_READY {
-                    cw::SSD_GATE_USB_NOT_READY
                 } else if !ssd::control_worker_ready() {
                     cw::SSD_GATE_WORKER_NOT_READY
+                } else if usb_state != cw::USB_FILLER_READY {
+                    cw::SSD_GATE_USB_NOT_READY
                 } else if !ssd::control_worker_idle() {
                     cw::SSD_GATE_WORKER_BUSY
                 } else if conn.is_none() {
@@ -854,7 +858,8 @@ pub(crate) fn telemetry_run(
                 cache_writable: configured.ssd && ssd::control_worker_ready(),
                 lan_source: cw::SOURCE_UNKNOWN,
                 usb_source: if usb_state == 1 { cw::SOURCE_UNAVAILABLE } else { cw::SOURCE_UNKNOWN },
-                lan_lanes: configured.lan_lanes as u8,
+                lan_lanes: super::pack::dual_readers::
+                    requested_reader_limits().0 as u8,
                 usb_adaptive: cw::SETTING_UNKNOWN, // not a game reader in this model
                 min_mib: policy_min,
                 initial_mib: policy_initial,
@@ -908,6 +913,47 @@ pub(crate) fn telemetry_run(
                     ).ok_or(Error::Invalid)?;
 
                     if !cursor.observe_with(session, &reply, |command, argument| {
+
+                        // Reader limits are independent of Learning
+                        // and SSD preparation commands.
+                        if command == cw::CMD_READER_LIMITS {
+                            if sent_at == 0 || stop() {
+                                return cw::ACK_REJECTED;
+                            }
+
+                            let deadline = sent_at.saturating_add(
+                                u64::from(reply.lease_ms) * 1_000_000
+                            );
+
+                            let now = sys::monotonic_ns();
+
+                            if now == 0 || now >= deadline {
+                                return cw::ACK_REJECTED;
+                            }
+
+                            let Some((lan, ssd)) =
+                                cw::decode_reader_limits(argument)
+                            else {
+                                return cw::ACK_REJECTED;
+                            };
+
+                            use super::pack::dual_readers;
+
+                            if dual_readers::requested_reader_limits()
+                                == (lan, ssd)
+                            {
+                                return cw::ACK_DONE;
+                            }
+
+                            return if dual_readers::set_reader_limits(
+                                lan, ssd
+                            ) {
+                                cw::ACK_DONE
+                            } else {
+                                cw::ACK_REJECTED
+                            };
+                        }
+
                         if sent_at == 0
                             || stop()
                             || build.is_some()
@@ -984,7 +1030,8 @@ pub(crate) fn telemetry_run(
                         let now = sys::monotonic_ns();
                         let (mode, usb) = status();
 
-                        if reply.command != cw::CMD_NONE
+                        if (reply.command != cw::CMD_NONE
+                            && reply.command != cw::CMD_READER_LIMITS)
                             || !b.live(now)
                             || mode != 2
                             || !matches!(usb, cw::USB_FILLER_READY | 4)
@@ -1606,3 +1653,5 @@ pub(crate) fn telemetry_run(
     TELEMETRY.enabled.store(false, Ordering::Release);
     IO_DETAIL.store(false, Ordering::Release);
 }
+
+pub(crate) mod reader_limits;

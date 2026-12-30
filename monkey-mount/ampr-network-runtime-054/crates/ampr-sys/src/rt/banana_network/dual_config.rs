@@ -6,6 +6,7 @@ use super::free_adaptive::FreeSettings;
 pub struct DualConfig {
     pub free: bool,
     pub lan_lanes: u32,
+    pub ssd_lanes: u32,
     pub meter: bool,
     /// Read metadata to the Network Server: 0 off, 1 LEARN, 2 DEEP LEARN.
     pub telemetry: u8,
@@ -26,7 +27,7 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, ssd_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -54,6 +55,7 @@ impl DualConfig {
             match key.trim() {
                 "free" => c.free = flag()?,
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
+                "ssd_lanes" => c.ssd_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
@@ -94,6 +96,28 @@ impl DualConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_lane_settings() {
+        let d = DualConfig::defaults();
+        assert_eq!(d.lan_lanes, 4);
+        assert_eq!(d.ssd_lanes, 4);
+
+        for lan in 1..=4 {
+            for ssd in 1..=4 {
+                let text = std::format!(
+                    "lanes={}\nssd_lanes={}\n",
+                    lan, ssd
+                );
+                let c = DualConfig::parse(text.as_bytes()).unwrap();
+                assert_eq!(c.lan_lanes, lan);
+                assert_eq!(c.ssd_lanes, ssd);
+            }
+        }
+
+        assert!(DualConfig::parse(b"ssd_lanes=0").is_none());
+        assert!(DualConfig::parse(b"ssd_lanes=5").is_none());
+    }
 
     #[test]
     fn defaults_and_overrides() {
