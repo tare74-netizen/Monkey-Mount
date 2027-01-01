@@ -50,6 +50,7 @@ pub struct LiveTelemetry {
     mode_policy: crate::mode_policy::ModePolicy,
     last_session: Option<SessionKey>,
     last_update: Option<SessionUpdate>,
+    io_multi: bool,
     io_snapshot: Option<(crate::control_wire::IoSnapshot, std::time::Instant)>,
 }
 
@@ -65,6 +66,7 @@ impl LiveTelemetry {
             mode_policy: Default::default(),
             last_session: None,
             last_update: None,
+            io_multi:false,
             io_snapshot: None,
         }
     }
@@ -297,15 +299,21 @@ impl LiveTelemetry {
                 "interval_errors": r.interval.errors, "interval_latency_us": r.interval.latency_us
             })
         };
-        serde_json::json!({
+        let mut result=serde_json::json!({
             "available": true,
             "age_ms": received.elapsed().as_millis() as u64,
             "session": s.session.to_string(), "sample_us": s.sample_us,
             "span_us": s.span_us, "active_mode": s.active_mode,
             "usb_state": s.usb_state,
             "ssd_gate": crate::control_wire::ssd_gate_reason(s.ssd_gate),
-            "lan": row(0), "usb": row(1), "ssd": row(2)
-        })
+            "lan": row(0), "usb": row(1)
+        });
+        if self.io_multi {
+            result["usb2"]=row(2);
+            result["source_layout"]=serde_json::json!("lan_usb1_usb2");
+            result.as_object_mut().unwrap().remove("ssd_gate");
+        }else{result["ssd"]=row(2);}
+        result
     }
 
     pub fn process(&mut self, payload: &[u8]) -> io::Result<()> {
@@ -337,6 +345,7 @@ impl LiveTelemetry {
             }) {
                 return Ok(());
             }
+            self.io_multi=payload.starts_with(b"MIO3");
             self.io_snapshot = Some((sample, std::time::Instant::now()));
             return Ok(());
         }

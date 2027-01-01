@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #[cfg(windows)]
@@ -56,12 +58,13 @@ impl ControlService {
             CONTROL_PORT,
             Some((parent.join("learning"), data)),
             Some(ssd_settings),
+            true,
         )
     }
 
     #[cfg(test)]
     fn start_on(config: &Config, port: u16) -> io::Result<Option<Self>> {
-        Self::start_impl(config, port, None, None)
+        Self::start_impl(config, port, None, None, false)
     }
 
     fn start_impl(
@@ -69,6 +72,7 @@ impl ControlService {
         port: u16,
         persistence: Option<(PathBuf, Arc<ServerDispatcher>)>,
         ssd_settings: Option<Arc<monkey_network_server::ssd_settings::Store>>,
+        readers_only: bool,
     ) -> io::Result<Option<Self>> {
         if !config.control_enabled {
             return Ok(None);
@@ -80,16 +84,18 @@ impl ControlService {
             ControlServer::bind((config.bind.as_str(), port), config.control_connections)?;
 
         let (sender, receiver) = channel(config.telemetry_queue_capacity);
+        // Keep old persisted profiles on disk, but never start learning or cache planning
+        // in the production multi-source engine. Legacy settings remain readable for migration.
+        let mode=if readers_only{monkey_network_server::config::TelemetryMode::Off}else{config.telemetry_mode};
+        let persistence=if readers_only{None}else{persistence};
 
         // Analyze telemetry on the isolated CONTROL worker.
         // DATA handlers do not access this analysis state.
         let telemetry = std::sync::Arc::new(std::sync::Mutex::new(LiveTelemetry::new(
-            config.telemetry_mode,
+            mode,
         )));
 
         let engine = std::sync::Arc::clone(&telemetry);
-
-        let mode = config.telemetry_mode;
 
         let inventory = persistence.as_ref().map(|(path, _)| {
             Arc::new(std::sync::Mutex::new(
@@ -165,6 +171,7 @@ impl ControlService {
         }
 
         if let Some(store) = ssd_settings { dispatcher = dispatcher.with_ssd_settings(store); }
+        if readers_only{dispatcher=dispatcher.readers_only();}
         let sync = dispatcher.sync_registry();
 
         let runtime =

@@ -13,8 +13,22 @@ pub(crate) fn generation() -> u64 {
 }
 const SIZES: [u64; 10] = [1 << 20, 2 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 20 << 20, 24 << 20, 28 << 20, 32 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 23] = [
+const KEYS: [(&str, u64, u64, u64); 36] = [
     ("free", 1, 0, 1),
+    ("lan_batch_mib", 1, 1, 4),
+    ("lan_batch_windows", 1, 1, 32),
+    ("usb2_reader", 1, 0, 1),
+    ("usb2_lanes", 2, 1, 4),
+    ("usb2_batch_windows", 8, 4, 32),
+    ("usb2_adaptive", 1, 0, 1),
+    ("usb2_min", 1048576, 1048576, 33554432),
+    ("usb2_initial", 2097152, 1048576, 33554432),
+    ("usb2_max", 8388608, 1048576, 33554432),
+    ("usb2_grow_ms", 18, 1, 10000),
+    ("usb2_shrink_ms", 30, 2, 10000),
+    ("usb2_fill", 75, 1, 100),
+    ("usb2_gap_mib", 32, 0, 4096),
+
     ("lanes", 4, 1, 4),
     ("ssd_lanes", 4, 1, 4),
     ("usb_reader", 0, 0, 1),
@@ -70,6 +84,14 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         return Err("USB sizes: 1, 2, and 4–32 MiB in steps of 4".into());
     }
     if get("usb_batch_windows") % 4 != 0 { return Err("USB batch windows: 4–32 in steps of 4".into()); }
+    if !matches!(get("lan_batch_mib"),1|2|4) || !matches!(get("lan_batch_windows"),1|2|4|8|16|32) {
+        return Err("Invalid LAN batch".into());
+    }
+    if !["usb2_min","usb2_initial","usb2_max"].iter().all(|k| SIZES.contains(&get(k)))
+        || get("usb2_min")>get("usb2_initial") || get("usb2_initial")>get("usb2_max")
+        || get("usb2_grow_ms")>=get("usb2_shrink_ms") || get("usb2_batch_windows")%4!=0 {
+        return Err("Invalid USB 2 batch settings".into());
+    }
     if get("min") > get("initial") || get("initial") > get("max") {
         return Err("USB sizes must satisfy min <= initial <= max".into());
     }
@@ -143,9 +165,10 @@ const SSD_FIELDS: [&str; 7] = [
     "ssd_batch_mib", "ssd_sorted"
 ];
 
-const READER_FIELDS: [&str; 13] = [
+const READER_FIELDS: [&str; 26] = [
     "lanes","ssd_lanes","usb_reader","usb_lanes","usb_batch_windows","adaptive","min","initial","max",
-    "grow_ms","shrink_ms","fill","gap_mib"
+    "grow_ms","shrink_ms","fill","gap_mib",
+    "lan_batch_mib","lan_batch_windows","usb2_reader","usb2_lanes","usb2_batch_windows","usb2_adaptive","usb2_min","usb2_initial","usb2_max","usb2_grow_ms","usb2_shrink_ms","usb2_fill","usb2_gap_mib"
 ];
 
 fn effective_settings(response: &Value) -> io::Result<Value> {
@@ -175,6 +198,9 @@ fn merge_server_policy(mut local: Value, response: &Value) -> io::Result<Value> 
     if !reader.is_null() {
         for key in READER_FIELDS {
             if key=="usb_batch_windows" && reader[key].is_null() { local[key]=json!(8); continue; }
+            if reader[key].is_null() && matches!(key,"lan_batch_mib"|"lan_batch_windows"|"usb2_reader"|"usb2_lanes"|"usb2_batch_windows"|"usb2_adaptive"|"usb2_min"|"usb2_initial"|"usb2_max"|"usb2_grow_ms"|"usb2_shrink_ms"|"usb2_fill"|"usb2_gap_mib") {
+                let default=KEYS.iter().find(|(k, ..)|*k==key).unwrap().1; local[key]=json!(default); continue;
+            }
             if !reader[key].is_u64() {
                 return Err(io::Error::other("Incomplete server reader policy"));
             }
@@ -222,7 +248,7 @@ pub(crate) fn strict_saved_text_for_title(endpoint: std::net::SocketAddrV4, titl
 /// Two-way editing via the configured private CONTROL endpoint. The server
 /// owns revisions and persistence; existing local preferences are fallback only.
 pub(crate) fn title_settings(body: &[u8]) -> io::Result<Value> {
-    if body.len() > 1024 { return Err(io::Error::other("SSD settings too large")); }
+    if body.len() > 2048 { return Err(io::Error::other("SSD settings too large")); }
     let request: Value = serde_json::from_slice(body).map_err(io::Error::other)?;
     let cfg = crate::network::load()?;
     if cfg["enabled"] != true { return Err(io::Error::other("Network is disabled")); }
@@ -367,7 +393,7 @@ mod persistence_tests {
                 assert_eq!(parsed["ssd_lanes"], json!(ssd));
 
                 let staged = render(&v).unwrap();
-                assert!(staged.len() < 512);
+                assert!(staged.len() < 2048);
 
                 if ssd != 4 {
                     assert!(staged.contains(
@@ -448,8 +474,8 @@ mod persistence_tests {
         assert!(staged.contains("ssd_mib=2048\n"));
         assert!(staged.contains("ssd_max_mib=8192\n"));
 
-        // The runtime reads the staged settings into a 512 byte buffer.
-        assert!(staged.len() < 512);
+        // The runtime reads the staged settings into a 2048 byte buffer.
+        assert!(staged.len() < 2048);
 
         let mut disabled = v.clone();
         disabled["ssd"] = json!(0);
@@ -643,7 +669,7 @@ mod persistence_tests {
 
         let staged = render(&v).unwrap();
 
-        assert!(staged.len() < 512, "length={}", staged.len());
+        assert!(staged.len() < 2048, "length={}", staged.len());
         assert!(!staged.contains("ssd_update="));
     }
 

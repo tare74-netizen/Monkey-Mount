@@ -75,8 +75,8 @@ def main():
                 )
 
                 for marker in (
-                    "/app0/banana-ssd.lock",
-                    "/app0/banana-ssd.shrink",
+                    "/app0/banana-replicas-2.bin",
+                    "/app0/banana-dual.stats",
                 ):
                     require(
                         c_string(marker) in blob,

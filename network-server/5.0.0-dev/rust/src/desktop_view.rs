@@ -95,7 +95,7 @@ impl Graph{
         Self::ServerLatency=>[s.server_latency,None,None,None],
     }}
     fn names(self)->&'static [&'static str]{match self{
-        Self::Source=>&["LAN","USB","SSD","Total"],Self::SourceLatency=>&["LAN","USB","SSD"],
+        Self::Source=>&["LAN","USB 1","USB 2","Total"],Self::SourceLatency=>&["LAN","USB 1","USB 2"],
         Self::Server=>&["Network","Disk","Prefetch"],Self::ServerLatency=>&["Read latency"],
     }}
     fn latency(self)->bool{matches!(self,Self::SourceLatency|Self::ServerLatency)}
@@ -172,10 +172,10 @@ pub fn blocks(page:usize,state:Option<&Value>,history:&model::History,graph_late
     let sample_count=format!("{} / 120",history.samples.len());
     let rate=|x|fmt(x,1.0," MB/s",1);
     let hits=n(&stats["hits"]).zip(n(&stats["misses"])).and_then(|(h,m)|ratio(Some(h),Some(h+m))).map(|x|x*100.0);
-    let source_cards=||["lan","usb","ssd"].iter().enumerate().map(|(i,k)|{
+    let source_cards=||["lan","usb","usb2"].iter().enumerate().map(|(i,k)|{
         let a=when(fresh,&io[*k]);let positive=source[i].is_some_and(|x|x>0.0);
         let hint=if !fresh{"Measurement stale or unavailable"}else if positive{"Receiving data"}else if source[i].is_some(){"No bytes reported in interval"}else{"No interval sample"};
-        (card(&k.to_uppercase(),rate(source[i]),SOURCE[i],hint),vec![
+        (card(["LAN","USB 1","USB 2"][i],rate(source[i]),SOURCE[i],hint),vec![
             row("Interval latency",fmt(latency[i],1.0," ms",3)),
             row("Average latency",milliseconds(&a["average_latency_us"])),row("Peak latency",milliseconds(when(n(&a["reads"]).is_some_and(|x|x>0.0),&a["latency_peak_us"]))),row("Total received",bytes(&a["bytes"])),row("Read requests",cnt(&a["reads"])),row("Reported errors",cnt(&a["errors"]))])
     }).collect();
@@ -184,9 +184,9 @@ pub fn blocks(page:usize,state:Option<&Value>,history:&model::History,graph_late
             table("RAM Cache",vec![row("Used / budget",format!("{} / {}",bytes(&stats["cache_bytes"]),bytes(&stats["budget_bytes"]))),row("Available system memory",bytes(when(stats["memory_known"]==true,&stats["memory_available"]))),row("Prefetch budget",bytes(&stats["prefetch_bytes"])),row("Cache entries",cnt(&stats["rust_cache_entries"])),row("Cache hits",cnt(&stats["hits"])),row("Cache misses",cnt(&stats["misses"])),row("Cache evictions",cnt(&stats["evictions"])),row("Shared read joins",cnt(&stats["shared_read_joins"])),row("Prefetch disk bytes",bytes(&stats["prefetch_disk_bytes"]))]),
             table("DATA Service",vec![row("Listener",format!("{}:{}",val(&run["bind"]),val(&run["port"]))),row("Total sent",bytes(&stats["network_bytes"])),row("Read requests",cnt(&stats["requests"])),row("Read failures",cnt(&stats["failures"])),row("Active reads",cnt(&stats["rust_active_reads"])),row("Disk bytes read",bytes(&stats["disk_bytes"])),row("Peak request latency",fmt(n(&stats["max_read_ns"]),1e6," ms",3)),row("Successful reads",cnt(&stats["successful_reads"])),row("Uptime",fmt(n(&stats["uptime_seconds"]),1.0," s",0)),row("Library files",cnt(&stats["files"])),row("Library titles",cnt(&stats["games"])),row("Last PAK",val(&stats["last_pak"]))]),
             table("CONTROL Service",vec![row("Availability",if v["control_available"]==true{"Available"}else{"Disabled or unavailable"}.into()),row("Telemetry batches",cnt(&t["batches"])),row("Reported dropped events",cnt(&t["dropped_events"])),row("Invalid batches",cnt(&t["invalid_batches"]))]),Block::Sources(source_cards())],
-        1=>vec![Block::Cards((0..4).map(|i|card(["LAN","USB","SSD","Total"][i],rate(if i==3{sum(source)}else{source[i]}),SOURCE[i],"")).collect()),
+        1=>vec![Block::Cards((0..4).map(|i|card(["LAN","USB 1","USB 2","Total"][i],rate(if i==3{sum(source)}else{source[i]}),SOURCE[i],"")).collect()),
             graph(if graph_latency{"Source latency · Last 60 seconds"}else{"Source throughput · Last 60 seconds"},if graph_latency{Graph::SourceLatency}else{Graph::Source}),
-            table("Measurement status",vec![row("PS5 telemetry",if fresh{"Measured on PS5"}else{"Stale or unavailable"}.into()),row("Runtime assignment",if fresh{format!("{} · USB {}",io_mode(&io["active_mode"]),usb(&io["usb_state"]))}else{"—".into()}),row("LAN interval latency",fmt(latency[0],1.0," ms",3)),row("USB interval latency",fmt(latency[1],1.0," ms",3)),row("SSD interval latency",fmt(latency[2],1.0," ms",3)),row("Dropped events",cnt(&t["dropped_events"])),row("Invalid batches",cnt(&t["invalid_batches"])),row("Decoder telemetry","Not available in current telemetry".into()),row("History samples",sample_count)])],
+            table("Measurement status",vec![row("PS5 telemetry",if fresh{"Measured on PS5"}else{"Stale or unavailable"}.into()),row("Runtime assignment",if fresh&&io["source_layout"]=="lan_usb1_usb2"{"FREE · LAN / USB 1 / USB 2".into()}else{"—".into()}),row("LAN interval latency",fmt(latency[0],1.0," ms",3)),row("USB 1 interval latency",fmt(latency[1],1.0," ms",3)),row("USB 2 interval latency",fmt(latency[2],1.0," ms",3)),row("Dropped events",cnt(&t["dropped_events"])),row("Invalid batches",cnt(&t["invalid_batches"])),row("Decoder telemetry","Not available in current telemetry".into()),row("History samples",sample_count)])],
         2=>vec![Block::Cards(vec![card("DATA network throughput",rate(server[0]),SOURCE[0],"Server payload bytes sent"),card("Disk read throughput",rate(server[1]),SOURCE[1],"Reported server disk reads"),card("Prefetch disk throughput",rate(server[2]),SOURCE[2],"Reported prefetch disk bytes"),card("Average interval read latency",fmt(last.and_then(|s|s.server_latency),1.0," ms",3),ACCENT,"Server request latency")]),
             graph("Throughput · Last 60 seconds",Graph::Server),graph("Read latency · Last 60 seconds",Graph::ServerLatency),
             Block::Cards(vec![card("Active connections",cnt(&stats["connections"]),TEXT,""),card("Active reads",cnt(&stats["rust_active_reads"]),TEXT,""),card("Read failures",cnt(&stats["failures"]),TEXT,""),card("Cache hit ratio",fmt(hits,1.0," %",1),TEXT,"")]),
@@ -198,14 +198,18 @@ pub fn blocks(page:usize,state:Option<&Value>,history:&model::History,graph_late
             table("Measurement information",vec![row("History samples",sample_count),row("Physical drive capacity","Not reported".into()),row("Physical drive model","Not reported".into()),row("Physical drive utilization","Not reported".into())])],
         4=>vec![table("Catalogue",vec![row("Scan status",match v["native_scan"]["running"].as_bool(){Some(true)=>"Scanning",Some(false)=>"Idle",None=>"Unavailable"}.into()),row("Completed scans",cnt(&v["native_scan"]["completed"])),row("Failed scans",cnt(&v["native_scan"]["failed"]))]),table("Active library folders",run["roots"].as_array().into_iter().flatten().map(|r|row(r["alias"].as_str().unwrap_or(""),val(&r["path"]))).collect())],
         5=>vec![table("Current running configuration",model::SERVER_FIELDS.iter().map(|(k,label,_)|row(label,format!("Running: {}   |   Saved: {}",val(&run[*k]),val(&v["settings"][*k])))).collect())],
-        6=>vec![table("Latest observed CONTROL report",value_rows(&v["control_sync"]["latest"],&[("Active session","active"),("Wire version","wire_version"),("Archive","archive"),("Session","session"),("SSD used blocks","used_blocks"),("SSD target (MiB)","target_mib"),("SSD max (MiB)","max_mib")])),table("PS5 preparation queue",value_rows(manager,&[("Pending titles","pending_titles"),("Active","active"),("Last result","last"),("Deferred count","deferred_count")])),table("Home refresh queue",value_rows(&manager["home_refresh"],&[("Waiting for idle console","held"),("Pending titles","pending"),("Active title","active"),("Last result","last"),("Status error","error")]))],
-        7=>{let mut b=intelligence(v);if !manager.is_null(){b.push(table("Manual SSD preparation",value_rows(manager,&[("Pending titles","pending_titles"),("Active","active"),("Last result","last"),("Deferred count","deferred_count")])));b.push(table("Home refresh queue",value_rows(&manager["home_refresh"],&[("Waiting for idle console","held"),("Pending titles","pending"),("Active title","active"),("Last result","last"),("Status error","error")])));}b}
+        6=>vec![table("Active FREE reader assignment",value_rows(&v["control_sync"]["latest"]["engine"],&[
+            ("LAN readers","lan_assigned"),("USB 1 readers","usb_assigned"),("USB 2 readers","usb2_assigned"),
+            ("Reader capacity","capacity"),("Verified USB mask","usb_healthy"),("LAN batch (MiB)","lan_batch_mib"),
+            ("LAN batch windows","lan_batch_windows")])),
+            table("Home refresh queue",value_rows(&manager["home_refresh"],&[("Pending titles","pending"),("Last result","last"),("Status error","error")]))],
+        7=>vec![Block::Text("Gaming mode".into(),"Learning is inactive. Save reader policies in PS5 Settings; monitor actual assignments in I/O Monitor.".into())],
         8=>vec![Block::Text("Server Event Log".into(),events.to_owned())],
         9=>vec![table("Settings activation",vec![
             row("Connection & library","Saved on PS5; check connection after changing host or port.".into()),
             row("Runtime defaults","Next applicable install or Home refresh.".into()),
-            row("Local fallback & readers","Next Home mount; saved server SSD policy overrides local SSD preferences.".into()),
-            row("Title-specific SSD policy","PS5 Settings; the server remains the authority.".into()),
+            row("Local fallback & readers","Next mount; saved server reader policy overrides local fallback.".into()),
+            row("Title-specific reader policy","PS5 Settings; the server remains the authority.".into()),
         ])],
         _=>vec![],
     }

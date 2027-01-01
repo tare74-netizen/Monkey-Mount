@@ -16,12 +16,17 @@ pub const SERVER_FIELDS: &[(&str, &str, &str)] = &[
     ("depth", "Library scan depth", "scan"), ("control_enabled", "CONTROL enabled", "restart"),
     ("control_connections", "CONTROL connections", "live when available"),
     ("telemetry_queue_capacity", "Telemetry queue capacity", "restart"),
-    ("telemetry_mode", "Learning mode", "restart"),
+    ("telemetry_mode", "Legacy learning preference (inactive)", "restart"),
 ];
 pub const SSD_FIELDS: &[(&str, &str)] = &[
-    ("ssd", "SSD Assist"), ("ssd_update", "Fill during game"),
-    ("ssd_min_mib", "Minimum (MiB)"), ("ssd_mib", "Initial target (MiB)"),
-    ("ssd_max_mib", "Maximum (MiB)"),
+    ("usb_reader","USB 1 enabled"),("usb2_reader","USB 2 enabled"),
+    ("adaptive","USB 1 adaptive"),("usb2_adaptive","USB 2 adaptive"),
+    ("lanes","LAN readers"),("lan_batch_mib","LAN batch (MiB)"),
+    ("lan_batch_windows","LAN batch windows"),
+    ("usb_lanes","USB 1 readers"),("usb2_lanes","USB 2 readers"),
+    ("usb_batch_windows","USB 1 batch windows"),("usb2_batch_windows","USB 2 batch windows"),
+    ("usb1_min_mib","USB 1 min (MiB)"),("usb1_initial_mib","USB 1 fixed / initial"),("usb1_max_mib","USB 1 max (MiB)"),
+    ("usb2_min_mib","USB 2 min (MiB)"),("usb2_initial_mib","USB 2 fixed / initial"),("usb2_max_mib","USB 2 max (MiB)"),
 ];
 
 pub const BANANA_SECTIONS:[&str;3]=["Connection & library","Runtime defaults","Local fallback & readers"];
@@ -37,9 +42,10 @@ pub const BANANA_FIELDS:[&[(&str,&str,bool)];3]=[
         ("prefetch","Prefetch preference (not applied yet)",true),("reconnect","Reconnect",true),
     ],
     &[
-        ("telemetry","Learning: 0 OFF / 1 LEARN / 2 DEEP",false),("free","FREE readers",true),("lanes","LAN readers",false),
-        ("meter","I/O meter",true),("ssd","Local fallback SSD Assist",true),("ssd_update","During-game USB filling",true),
-        ("ssd_min_mib","SSD minimum (MiB)",false),("ssd_mib","SSD target (MiB)",false),("ssd_max_mib","SSD maximum (MiB)",false),
+        ("meter","I/O meter",true),("lanes","LAN readers",false),
+        ("lan_batch_mib","LAN batch (MiB)",false),("lan_batch_windows","LAN batch windows",false),
+        ("usb_reader","USB 1 enabled",true),("usb_lanes","USB 1 readers",false),
+        ("usb2_reader","USB 2 enabled",true),("usb2_lanes","USB 2 readers",false),
     ],
 ];
 
@@ -83,7 +89,7 @@ fn invalid(s: impl Into<String>) -> io::Error { io::Error::other(s.into()) }
 pub fn api(path: &str, post: bool, value: Option<&Value>) -> io::Result<Value> {
     // All callers select from this fixed set. No proxy, redirects or remote URLs.
     if !matches!(path, "/api/state" | "/api/settings" | "/api/ssd-settings" |
-        "/api/scan" | "/api/clear-cache" | "/api/folders" | "/api/browse-folders") {
+        "/api/runtime-settings" | "/api/scan" | "/api/clear-cache" | "/api/folders" | "/api/browse-folders") {
         return Err(invalid("Invalid management endpoint"));
     }
     let addr = SocketAddr::from(([127,0,0,1], crate::management_state::MANAGEMENT_PORT));
@@ -245,13 +251,66 @@ pub fn policy_signature(v:&Value)->Value {
     let (source,policy)=if v["settings"].is_object(){("title",&v["settings"])}
         else if v["defaults"].is_object(){("default",&v["defaults"])}
         else {("draft",&Value::Null)};
-    json!([v["title_id"],v["revision"],source,SSD_FIELDS.iter()
-        .map(|(key,_)|policy[*key].clone()).collect::<Vec<_>>()])
+    json!([v["title_id"],v["revision"],source,policy,saved_reader_values(v)])
 }
 pub fn policy_values(v:&Value)->Value {
     if v["settings"].is_object(){v["settings"].clone()}
     else if v["defaults"].is_object(){v["defaults"].clone()}
     else {json!({"ssd":0,"ssd_update":0,"ssd_min_mib":20480,"ssd_mib":32768,"ssd_max_mib":40960})}
+}
+
+pub fn saved_reader_values(v:&Value)->Value{
+    let mut defaults=json!({"lanes":4,"ssd_lanes":4,"usb_reader":0,"usb_lanes":1,"adaptive":1,"usb_batch_windows":8,"min":1048576,"initial":2097152,"max":8388608,"grow_ms":18,"shrink_ms":30,"fill":75,"gap_mib":32,"lan_batch_mib":1,"lan_batch_windows":1,"usb2_reader":1,"usb2_lanes":2,"usb2_batch_windows":8,"usb2_adaptive":1,"usb2_min":1048576,"usb2_initial":2097152,"usb2_max":8388608,"usb2_grow_ms":18,"usb2_shrink_ms":30,"usb2_fill":75,"usb2_gap_mib":32});
+    if let Some(reader)=v["settings"]["reader"].as_object().or_else(||v["defaults"]["reader"].as_object()){
+        for (k,val) in reader { defaults[k]=val.clone(); }
+    }
+    for (field,key) in BATCH_FIELDS { defaults[field]=json!(defaults[key].as_u64().unwrap_or(0)>>20); }
+    defaults
+}
+const BATCH_FIELDS:[(&str,&str);6]=[
+    ("usb1_min_mib","min"),("usb1_initial_mib","initial"),("usb1_max_mib","max"),
+    ("usb2_min_mib","usb2_min"),("usb2_initial_mib","usb2_initial"),("usb2_max_mib","usb2_max")
+];
+pub fn with_saved_readers(v:&Value,mut reader:Value)->Value{
+    for (field,key) in BATCH_FIELDS {
+        let n=reader[field].as_u64().unwrap_or(0);
+        reader[key]=json!(n.checked_mul(1048576).unwrap_or(0));
+        if let Some(obj)=reader.as_object_mut(){obj.remove(field);}
+    }
+    let mut policy=policy_values(v);
+    policy["reader"]=reader;
+    policy["ssd_update"]=json!(0);
+    policy["ssd"]=json!(0);
+    policy
+}
+
+pub fn live_report(state:&Value)->Option<&Value>{
+    let s=&state["control_sync"]["latest"];
+    (s["active"]==true && s["wire_version"]=="MCS6" && s["session"].is_string() &&
+        s["archive"].is_string() && s["root"].is_string() && s["engine"].is_object()).then_some(s)
+}
+pub fn same_live(a:&Value,b:&Value)->bool{
+    ["session","archive","root"].iter().all(|k|a[*k]==b[*k])
+}
+pub fn live_reader_values(report:&Value)->Value{
+    let e=&report["engine"];
+    json!({"lanes":e["lan_readers"],"lan_batch_mib":e["lan_batch_mib"],"lan_batch_windows":e["lan_batch_windows"],
+        "usb_reader":u8::from(e["usb_reader"]==true),"usb2_reader":u8::from(e["usb2_reader"]==true),
+        "adaptive":u8::from(e["adaptive"]==true),"usb2_adaptive":u8::from(e["usb2_adaptive"]==true),
+        "usb_lanes":e["usb_readers"],"usb2_lanes":e["usb2_readers"],
+        "usb_batch_windows":e["batch_windows"],"usb2_batch_windows":e["usb2_batch_windows"],
+        "usb1_min_mib":e["min_mib"],"usb1_initial_mib":e["initial_mib"],"usb1_max_mib":e["max_mib"],
+        "usb2_min_mib":e["usb2_min_mib"],"usb2_initial_mib":e["usb2_initial_mib"],"usb2_max_mib":e["usb2_max_mib"]})
+}
+pub fn live_request(target:&Value,draft:&Value)->Value{
+    json!({"session":target["session"],"archive":target["archive"],"root":target["root"],"kind":"multi_tuning",
+        "lan_readers":draft["lanes"],"lan_batch_mib":draft["lan_batch_mib"],"lan_batch_windows":draft["lan_batch_windows"],
+        "usb_reader":draft["usb_reader"]==1,"usb2_reader":draft["usb2_reader"]==1,
+        "adaptive":draft["adaptive"]==1,"usb2_adaptive":draft["usb2_adaptive"]==1,
+        "usb_readers":draft["usb_lanes"],"usb2_readers":draft["usb2_lanes"],
+        "batch_windows":draft["usb_batch_windows"],"usb2_batch_windows":draft["usb2_batch_windows"],
+        "min_mib":draft["usb1_min_mib"],"initial_mib":draft["usb1_initial_mib"],"max_mib":draft["usb1_max_mib"],
+        "usb2_min_mib":draft["usb2_min_mib"],"usb2_initial_mib":draft["usb2_initial_mib"],"usb2_max_mib":draft["usb2_max_mib"]})
 }
 
 #[derive(Clone,Debug)]
@@ -274,7 +333,7 @@ impl History {
             let m=&s["client_io"];
             if m["available"]==true && m["age_ms"].as_u64().is_some_and(|age|age<=3000) {
                 if let Some(span)=m["span_us"].as_u64().filter(|n|*n>0) {
-                    for (i,key) in ["lan","usb","ssd"].iter().enumerate() {
+                    for (i,key) in ["lan","usb","usb2"].iter().enumerate() {
                         sample.source[i]=m[*key]["interval_bytes"].as_u64().map(|n|n as f64 / span as f64);
                         sample.latency[i]=m[*key]["interval_reads"].as_u64().filter(|n|*n>0)
                             .and_then(|n|m[*key]["interval_latency_us"].as_u64().map(|t|t as f64/n as f64/1000.0));
@@ -318,6 +377,23 @@ pub fn rows(label:&str,v:&Value,out:&mut String) {
 
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn native_reader_policy_and_live_payload_keep_sources_separate(){
+        let base=json!({"settings":null,"defaults":null});
+        let mut v=saved_reader_values(&base);
+        v["usb1_initial_mib"]=json!(24);v["usb1_max_mib"]=json!(32);
+        v["usb2_initial_mib"]=json!(12);v["usb2_max_mib"]=json!(16);
+        let saved=with_saved_readers(&base,v.clone());
+        assert_eq!(saved["reader"]["initial"],24*1048576);
+        assert_eq!(saved["reader"]["usb2_initial"],12*1048576);
+        assert!(saved["reader"].get("usb1_initial_mib").is_none());
+        let target=json!({"session":"42","archive":"07".repeat(16),"root":"fixture"});
+        let req=live_request(&target,&v);
+        assert_eq!(req["kind"],"multi_tuning");
+        assert_eq!(req["initial_mib"],24);
+        assert_eq!(req["usb2_initial_mib"],12);
+        assert_eq!(req["session"],"42");
+    }
     #[test]
     fn banana_edits_only_visible_fields_and_rejects_conflict(){
         let mut baseline=json!({});

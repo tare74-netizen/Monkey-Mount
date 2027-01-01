@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::File, io::{self, Read}, path::PathBuf, sync::Mutex};
 
 const MAX_TITLES: usize = 4096;
-const MAX_FILE: u64 = 2 * 1024 * 1024;
-pub const MAX_REQUEST: usize = 1024;
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+pub const MAX_REQUEST: usize = 2048;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +31,33 @@ struct Policy {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReaderPolicy {
+    #[serde(default="default_lan_batch_mib", skip_serializing_if="is_default_lan_batch_mib")]
+    lan_batch_mib: u32,
+    #[serde(default="default_lan_batch_windows", skip_serializing_if="is_default_lan_batch_windows")]
+    lan_batch_windows: u32,
+    #[serde(default="default_usb2_reader", skip_serializing_if="is_default_usb2_reader")]
+    usb2_reader: u32,
+    #[serde(default="default_usb2_lanes", skip_serializing_if="is_default_usb2_lanes")]
+    usb2_lanes: u32,
+    #[serde(default="default_usb2_batch_windows", skip_serializing_if="is_default_usb2_batch_windows")]
+    usb2_batch_windows: u32,
+    #[serde(default="default_usb2_adaptive", skip_serializing_if="is_default_usb2_adaptive")]
+    usb2_adaptive: u32,
+    #[serde(default="default_usb2_min", skip_serializing_if="is_default_usb2_min")]
+    usb2_min: u32,
+    #[serde(default="default_usb2_initial", skip_serializing_if="is_default_usb2_initial")]
+    usb2_initial: u32,
+    #[serde(default="default_usb2_max", skip_serializing_if="is_default_usb2_max")]
+    usb2_max: u32,
+    #[serde(default="default_usb2_grow_ms", skip_serializing_if="is_default_usb2_grow_ms")]
+    usb2_grow_ms: u32,
+    #[serde(default="default_usb2_shrink_ms", skip_serializing_if="is_default_usb2_shrink_ms")]
+    usb2_shrink_ms: u32,
+    #[serde(default="default_usb2_fill", skip_serializing_if="is_default_usb2_fill")]
+    usb2_fill: u32,
+    #[serde(default="default_usb2_gap_mib", skip_serializing_if="is_default_usb2_gap_mib")]
+    usb2_gap_mib: u32,
+
     lanes: u8,
     ssd_lanes: u8,
     usb_reader: u8,
@@ -46,10 +73,44 @@ struct ReaderPolicy {
     fill: u8,
     gap_mib: u32,
 }
+fn default_lan_batch_mib()->u32 { 1 }
+fn is_default_lan_batch_mib(n:&u32)->bool { *n==1 }
+fn default_lan_batch_windows()->u32 { 1 }
+fn is_default_lan_batch_windows(n:&u32)->bool { *n==1 }
+fn default_usb2_reader()->u32 { 1 }
+fn is_default_usb2_reader(n:&u32)->bool { *n==1 }
+fn default_usb2_lanes()->u32 { 2 }
+fn is_default_usb2_lanes(n:&u32)->bool { *n==2 }
+fn default_usb2_batch_windows()->u32 { 8 }
+fn is_default_usb2_batch_windows(n:&u32)->bool { *n==8 }
+fn default_usb2_adaptive()->u32 { 1 }
+fn is_default_usb2_adaptive(n:&u32)->bool { *n==1 }
+fn default_usb2_min()->u32 { 1048576 }
+fn is_default_usb2_min(n:&u32)->bool { *n==1048576 }
+fn default_usb2_initial()->u32 { 2097152 }
+fn is_default_usb2_initial(n:&u32)->bool { *n==2097152 }
+fn default_usb2_max()->u32 { 8388608 }
+fn is_default_usb2_max(n:&u32)->bool { *n==8388608 }
+fn default_usb2_grow_ms()->u32 { 18 }
+fn is_default_usb2_grow_ms(n:&u32)->bool { *n==18 }
+fn default_usb2_shrink_ms()->u32 { 30 }
+fn is_default_usb2_shrink_ms(n:&u32)->bool { *n==30 }
+fn default_usb2_fill()->u32 { 75 }
+fn is_default_usb2_fill(n:&u32)->bool { *n==75 }
+fn default_usb2_gap_mib()->u32 { 32 }
+fn is_default_usb2_gap_mib(n:&u32)->bool { *n==32 }
 impl ReaderPolicy {
     fn valid(&self) -> bool {
         [self.lanes,self.ssd_lanes,self.usb_lanes].iter().all(|n|(1..=4).contains(n))
             && self.usb_reader<=1 && self.adaptive<=1
+            && matches!(self.lan_batch_mib,1|2|4) && matches!(self.lan_batch_windows,1|2|4|8|16|32)
+            && self.usb2_reader<=1 && self.usb2_adaptive<=1 && (1..=4).contains(&self.usb2_lanes)
+            && (4..=32).contains(&self.usb2_batch_windows) && self.usb2_batch_windows%4==0
+            && [self.usb2_min,self.usb2_initial,self.usb2_max].iter().all(|n|
+                matches!(*n,1048576|2097152|4194304|8388608|12582912|16777216|20971520|25165824|29360128|33554432))
+            && self.usb2_min<=self.usb2_initial && self.usb2_initial<=self.usb2_max
+            && self.usb2_grow_ms>=1 && self.usb2_grow_ms<self.usb2_shrink_ms && self.usb2_shrink_ms<=10000
+            && (1..=100).contains(&self.usb2_fill) && self.usb2_gap_mib<=4096
             && [self.min,self.initial,self.max].iter().all(|n|
                 matches!(*n,1048576|2097152|4194304|8388608|12582912|16777216|20971520|25165824|29360128|33554432))
             && (4..=32).contains(&self.usb_batch_windows) && self.usb_batch_windows%4==0

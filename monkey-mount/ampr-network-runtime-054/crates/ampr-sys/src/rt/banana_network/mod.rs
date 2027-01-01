@@ -3,7 +3,7 @@
 //! binaries are not modified. Runs in AMPR's existing pack worker, outside PACK_M.
 mod conn;
 mod dual_config;
-mod free_adaptive;
+pub(crate) mod free_adaptive;
 mod vectored;
 pub(crate) use super::telemetry;
 pub(crate) mod usb_gate;
@@ -90,9 +90,10 @@ fn logf(cfg:&Config, args:core::fmt::Arguments<'_>){
     let mut line=LogLine{buf:[0;192],len:0};let _=line.write_fmt(args);log(cfg,&line.buf[..line.len]);
 }
 #[inline(never)]
-fn read_slot(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,out:&mut[u8],index:&super::pack::zstd::ZstdIndex)->Result<()> {
+fn read_slot_with(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,len:usize,index:&super::pack::zstd::ZstdIndex,
+    mut receive:impl FnMut(&mut Conn)->Result<()>)->Result<()> {
     let expected=index.volume_size(volume)?;
-    if offset.checked_add(out.len() as u64).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
+    if offset.checked_add(len as u64).is_none_or(|end|end>expected){return Err(Error::OutOfRange)}
     let attempts=if cfg.flags&4!=0{2}else{1};
     for attempt in 0..attempts {
         let r=(||{
@@ -106,24 +107,50 @@ fn read_slot(s:&mut SlotState,cfg:&Config,path:&[u8],volume:u32,offset:u64,out:&
                 ampr_format::zstd::volume_header(&header,index,volume)?;*seen|=bit;
             }
             c.reset()?;s.id=s.id.wrapping_add(1);
-            if request(c,s.id,3,path,offset,out)?!=expected{return Err(Error::Invalid)}
-            if cfg.flags&1!=0{logf(cfg,format_args!("BNET OK volume={} offset={} bytes={}\n",volume,offset,out.len()));}Ok(())
+            banana_wire::request_into(c,s.id,3,path,offset,len,Some(expected),|c|receive(c))?;
+            if cfg.flags&1!=0{logf(cfg,format_args!("BNET OK volume={} offset={} bytes={}\n",volume,offset,len));}Ok(())
         })();
         if r.is_ok(){return r}
-        logf(cfg,format_args!("BNET FAIL volume={} offset={} bytes={} attempt={} error={:?} errno={}\n",volume,offset,out.len(),attempt+1,r,sys::errno()));
+        logf(cfg,format_args!("BNET FAIL volume={} offset={} bytes={} attempt={} error={:?} errno={}\n",volume,offset,len,attempt+1,r,sys::errno()));
         s.conn=None;s.verified.fill(0);
     }
     Err(Error::Io)
 }
 #[inline(never)]
-pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+fn read_zstd_with(volume:u16,offset:u64,len:usize,receive:impl FnMut(&mut Conn)->Result<()>)->Result<()> {
     let cfg=config()?;let index=super::pack::zstd::zstd_index().ok_or(Error::Invalid)?;
     let mut name=[0u8;32];let name=ampr_format::zstd::volume_name(u32::from(volume),&mut name)?.as_bytes();
-    let mut path=[0u8;4096];let mut len=cfg.root_len;
-    path[..len].copy_from_slice(&cfg.root[..len]);if len!=0{path[len]=b'/';len+=1;}
-    path[len..len+name.len()].copy_from_slice(name);len+=name.len();
-    let mut spins=0;loop{for slot in &SLOTS[..cfg.workers]{if let Some(_g)=slot.lock.try_lock(){return read_slot(unsafe{&mut *slot.state.get()},cfg,&path[..len],u32::from(volume),offset,out,index)}}spin_pause_or_yield(&mut spins);}
+    let mut path=[0u8;4096];let mut path_len=cfg.root_len;
+    path[..path_len].copy_from_slice(&cfg.root[..path_len]);if path_len!=0{path[path_len]=b'/';path_len+=1;}
+    path[path_len..path_len+name.len()].copy_from_slice(name);path_len+=name.len();
+    let mut spins=0;loop{for slot in &SLOTS[..cfg.workers]{if let Some(_g)=slot.lock.try_lock(){
+        return read_slot_with(unsafe{&mut *slot.state.get()},cfg,&path[..path_len],u32::from(volume),offset,len,index,receive)
+    }}spin_pause_or_yield(&mut spins);}
 }
+#[inline(never)]
+pub(crate) fn read_zstd(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
+    let len=out.len();
+    read_zstd_with(volume,offset,len,|c|banana_wire::Transport::read_exact(c,out))
+}
+/// Disjoint, exclusive pipeline buffers supplied by the owning FREE reader.
+/// One ordinary BNP2 READ; scatter the response without an extra allocation.
+/// No completion is published until all windows have been filled.
+#[cfg(all(not(test),target_os="freebsd"))]
+pub(crate) unsafe fn read_lan_vectored(volume:u16,offset:u64,iov:&[SceKernelIovec])->Result<()>{
+    let len=iov.iter().try_fold(0usize,|sum,v|{
+        if v.iov_base.is_null() || v.iov_len==0{return None;}
+        sum.checked_add(v.iov_len)
+    }).ok_or(Error::Invalid)?;
+    if len==0 || len>banana_wire::MAX_READ{return Err(Error::Invalid);}
+    read_zstd_with(volume,offset,len,|c|{
+        for v in iov {
+            let bytes=unsafe{core::slice::from_raw_parts_mut(v.iov_base.cast::<u8>(),v.iov_len)};
+            banana_wire::Transport::read_exact(c,bytes)?;
+        }
+        Ok(())
+    })
+}
+
 
 
 pub(crate) fn split_enabled() -> bool {
@@ -157,8 +184,8 @@ fn usb_read_exact_at(fd:c_int, mut out:&mut[u8], mut offset:u64,
 const REPLICA_ROOT_BYTES:usize=1024;
 const USB_LOCATOR_BYTES:u64=32+2+REPLICA_ROOT_BYTES as u64;
 struct ReplicaPlan { root:[u8;REPLICA_ROOT_BYTES], root_len:usize, volumes:u32 }
-static PLAN_INIT:Once=Once::new();
-static PLAN:SyncCell<Option<ReplicaPlan>>=SyncCell::new(None);
+static PLAN_INIT:[Once;2]=[const{Once::new()};2];
+static PLAN:[SyncCell<Option<ReplicaPlan>>;2]=[const{SyncCell::new(None)};2];
 static LOCAL_FAILED:AtomicU32=AtomicU32::new(0);
 struct LocalState {fd:c_int,volume:u16}
 impl LocalState {
@@ -209,9 +236,12 @@ fn decode_usb_locator(h:&[u8;32],rec:&[u8;2+REPLICA_ROOT_BYTES],size:u64,
     root[..n].copy_from_slice(r);
     Ok(ReplicaPlan{root,root_len:n,volumes})
 }
-fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
-    PLAN_INIT.call_once(||{
-        let fd=unsafe{sys::real_posix_open(c"/app0/banana-replicas.bin".as_ptr(),0,0)};
+fn local_plan_for(source:usize,index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
+    let init=PLAN_INIT.get(source)?;
+    let plan=&PLAN[source];
+    let path=if source==0 {c"/app0/banana-replicas.bin"} else {c"/app0/banana-replicas-2.bin"};
+    init.call_once(||{
+        let fd=unsafe{sys::real_posix_open(path.as_ptr(),0,0)};
         if fd<0{usb_diag(telemetry::USB_PLAN_OPEN,None,None,Some(sys::errno()));return}
         let parsed=(||->Result<ReplicaPlan>{
             let size=regular_file_size(fd,telemetry::USB_PLAN_SIZE,None,None)?;
@@ -222,9 +252,16 @@ fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>
         })();
         // Keep only the validated source root in memory, not a plan fd.
         unsafe{sys::real_physical_close(fd);}
-        if let Ok(p)=parsed{unsafe{*PLAN.get()=Some(p)}}
+        if let Ok(p)=parsed {
+            // Alias is validated by decode_usb_locator before indexing.
+            if source==1 && local_plan_for(0,index).is_some_and(|first| first.root[8]==p.root[8]) {return;}
+            unsafe{*plan.get()=Some(p)}
+        }
     });
-    unsafe{(&*PLAN.get()).as_ref()}
+    unsafe{(&*plan.get()).as_ref()}
+}
+fn local_plan(index:&super::pack::zstd::ZstdIndex)->Option<&'static ReplicaPlan>{
+    local_plan_for(0,index)
 }
 fn local_read(s:&mut LocalState,plan:&ReplicaPlan,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>,index:&super::pack::zstd::ZstdIndex)->Result<()> {
     let v=u32::from(volume);
@@ -292,15 +329,16 @@ mod usb_locator_tests {
 // Reuse existing pack workers and one descriptor per active USB read.
 // No PACK_M lock or shared pread queue. A failed partial read is overwritten
 // in full by the original reader before the window can become valid.
-fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>)->Result<()> {
+fn usb_read_source(source:usize,volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>)->Result<()> {
+    let slots=match source {0=>&LOCAL_SLOTS[..4],1=>&LOCAL_SLOTS[4..],_=>return Err(Error::Invalid)};
     let index=super::pack::zstd::zstd_index().ok_or_else(||{usb_diag(telemetry::USB_INDEX,Some(volume),Some(offset),None);Error::Invalid})?;
-    let plan=local_plan(index).ok_or(Error::Invalid)?;
+    let plan=local_plan_for(source,index).ok_or(Error::Invalid)?;
     let key=1+u32::from(volume);
     let mut spins=0;
     loop {
         if LOCAL_FAILED.load(Ordering::Acquire)!=0 {usb_diag(telemetry::USB_DISABLED,Some(volume),Some(offset),None);return Err(Error::Io)}
         for pass in 0..2 {
-            for slot in &LOCAL_SLOTS {
+            for slot in slots {
                 if pass==0 && slot.key.load(Ordering::Relaxed)!=key {continue}
                 if let Some(_guard)=slot.lock.try_lock() {
                     let state=unsafe{&mut *slot.state.get()};
@@ -321,18 +359,23 @@ fn usb_read(volume:u16,offset:u64,len:u64,read:&mut dyn FnMut(c_int)->Result<()>
 
 fn usb_read_one(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
     let len=out.len()as u64;
-    usb_read(volume,offset,len,&mut |fd|usb_read_exact_at(fd,out,offset,telemetry::USB_PREAD,Some(volume),Some(offset)))
+    usb_read_source(0,volume,offset,len,&mut |fd|usb_read_exact_at(fd,out,offset,telemetry::USB_PREAD,Some(volume),Some(offset)))
 }
 
 /// Contiguous windows as one physical request, scattered straight into their
 /// own pipeline buffers: no staging buffer, no copy.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn read_usb_vectored_for_dual(volume:u16,offset:u64,iov:&mut[SceKernelIovec])->Result<()> {
+    read_usb_vectored_source(0,volume,offset,iov)
+}
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn read_usb_vectored_source(source:usize,volume:u16,offset:u64,iov:&mut[SceKernelIovec])->Result<()> {
+    if !usb_direct_healthy_for(source) {return Err(Error::Io);}
     type F=unsafe extern "C" fn(c_int,*const SceKernelIovec,c_int,i64)->isize;
     // Each LOCAL_SLOTS descriptor has its own lock. Foreground reads must
     // not serialize behind the filler or each other on a global I/O mutex.
     let len=iov.iter().map(|v|v.iov_len as u64).sum();
-    usb_read(volume,offset,len,&mut |fd|{
+    usb_read_source(source,volume,offset,len,&mut |fd|{
         let preadv=unsafe{sys::kernel_slot::<F>(sys::hook::preadv).or_else(||sys::resolve_kernel::<F>(c"preadv"))};
         match preadv {
             Some(f)=>{
@@ -366,11 +409,12 @@ pub(crate) fn dual_config()->DualConfig {
         let mut c=DualConfig::defaults();
         let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.conf".as_ptr(),0,0)};
         if fd>=0 {
-            let mut b=[0u8;512];
+            let mut b=[0u8;2048];
             let n=unsafe{sys::real_physical_pread(fd,b.as_mut_ptr().cast(),b.len(),0)};
             unsafe{sys::real_physical_close(fd);}
             if n>0 && (n as usize)<b.len() { if let Some(p)=DualConfig::parse(&b[..n as usize]){c=p;} }
         }
+        c.ssd=false; c.telemetry=0;
         unsafe{*DUAL_CONFIG.get()=Some(c)}
     });
     unsafe{(*DUAL_CONFIG.get()).unwrap_or_else(DualConfig::defaults)}
@@ -443,10 +487,7 @@ pub(crate) fn read_usb_locked_for_dual(volume: u16, offset: u64, out: &mut [u8])
 }
 
 pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
-    // Inline mode remains LAN/SSD. The dedicated FREE USB worker claims its
-    // own windows, never as an implicit fallback inside a LAN reader.
-    #[cfg(all(not(test), target_os = "freebsd"))]
-    if ssd_assist_requested() && ssd::read(volume,offset,out) { return Ok(()); }
+    // Inline recovery remains LAN-only; USBs claim the shared queue independently.
     read_zstd(volume,offset,out)
 }
 
@@ -454,7 +495,10 @@ pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
 pub(crate) fn shutdown(){
     for slot in &SLOTS{let _g=slot.lock.lock();let s=unsafe{&mut*slot.state.get()};s.conn=None;s.verified.fill(0);}
     for slot in &LOCAL_SLOTS{let _g=slot.lock.lock();unsafe{(&mut*slot.state.get()).close();}slot.key.store(0,Ordering::Relaxed);}
-    unsafe{let _=(&mut*PLAN.get()).take();}
+    // Both verified USB plans are released after all readers have stopped.
+    for plan in &PLAN {
+        unsafe { let _ = (&mut *plan.get()).take(); }
+    }
 }
 
 #[allow(dead_code)]
@@ -646,1098 +690,99 @@ pub(crate) fn telemetry_run(
     stop: &dyn Fn() -> bool,
     pause_ms: &dyn Fn(u32),
     status: &dyn Fn() -> (u8, u8),
-    apply_mode: &dyn Fn(u8, u64) -> bool,
-    restore_mode: &dyn Fn(),
+    _apply_mode: &dyn Fn(u8, u64) -> bool,
+    _restore_mode: &dyn Fn(),
 ) {
     use ampr_format::control_wire as cw;
-    use crate::rt::ssd_copy::PreparedBuild;
-
-    const SYNC_NS: u64 = 1_000_000_000;
-
-    let (Ok(cfg), Some(index)) =
-        (config(), super::pack::zstd::zstd_index())
-    else {
-        return;
-    };
-
-    let root = &cfg.root[..cfg.root_len];
-    // Monitoring is not a Learning setting. Legacy OP9 is retained only
-    // for a server that does not support the stream extension.
-    let limit = telemetry::batch_limit(root.len());
-    let archive = *index.archive_id();
-    let session = sys::monotonic_ns();
-
-    if session == 0 {
-        return;
-    }
-
-    // Hold the private owner for the entire sender lifetime. An
-    // unexpected duplicate sender exits rather than aliasing the buffers.
-    let Some(_scratch_owner) = TELEMETRY_SCRATCH_OWNER.try_lock() else {
-        return;
-    };
-    let TelemetryScratch { events, body, build_reply, inventory_rows } =
-        unsafe { &mut *TELEMETRY_SCRATCH.get() };
-    // Reset the byte buffers in place once per sender session.
-    // Event slots are overwritten before being included in a batch.
-    body.fill(0);
-    build_reply.fill(0);
-    inventory_rows.fill(0);
-    let mut reply_body = [0u8; cw::REPLY_LEN];
-
-    let mut cursor = cw::ClientCursor::default();
-
-    let mut build: Option<PreparedBuild> = None;
-    let mut next_build = 0u64;
-
-    let mut inventory = cw::InventoryCursor::default();
-
-    let mut next_inventory = 0u64;
-
-    let mut conn: Option<Conn> = None;
-    let mut stream_mode: Option<bool> = None;
-    let mut stream_sequence = 0u64;
-    let mut stream_usb_diagnostics = false;
-    let mut usb_diag_sent = 0u32;
-    let mut usb_diag_logged = 0u32;
-    let mut next_usb_diag_retry = 0u64;
-    let mut id = 0u32;
-
-    let mut next_sync = 0u64;
-    let mut previous_space_diagnostic = None;
-    let mut policy_wire = true;
-    let mut engine_wire = true;
-    let mut reconnect_at = 0u64;
-    let mut telemetry_retry_at = 0u64;
-    let mut next_wait_sample = 0u64;
-
-    super::pack::reset_data_wait();
-    // Independent monitoring also runs with Learning OFF. Start with a
-    // coherent baseline; a failed sample never becomes a synthetic zero.
-    for counter in &IO_COUNTERS {
-        counter.reset();
-    }
-    let mut io_previous = (session / 1000, io_totals());
-    let mut next_io = session.saturating_add(SYNC_NS);
-    let mut pending_io: Option<[u8; IO_SNAPSHOT_LEN]> = None;
-    IO_DETAIL.store(true, Ordering::Release);
-    TELEMETRY.enabled.store(true, Ordering::Release);
-
-    while !stop() {
-        let now = sys::monotonic_ns();
-
-        // Consume results even during reconnect backoff.
-        if let Some(success) = ssd::control_take_copy_result() {
-            if let Some(b) = build.as_mut() {
-                if !b.completed(success, ssd::control_used_blocks()) {
-                    ssd::control_cancel_copy();
-                }
-            } else {
-                ssd::control_cancel_copy();
-                inventory.reset();
-            }
-        }
-
-        if let Some(b) = build.as_mut() {
-            let (mode, usb) = status();
-
-            if !b.live(now)
-                || mode != 2
-                || !matches!(usb, cw::USB_FILLER_READY | 4)
-                || !usb_filler_requested()
-                || !ssd::control_worker_ready()
-            {
-                b.cancel();
-                ssd::control_cancel_copy();
-            }
-
-            // On prolonged connection loss, discard local ownership
-            // only after the worker returns and the lease expires.
-            if b.cancelled
-                && now >= b.deadline
-                && ssd::control_worker_idle()
-            {
-                build = None;
-                inventory.reset();
-                next_build = now.saturating_add(5 * SYNC_NS);
-            }
-        }
-
-        // Publish locally even if CONTROL is absent or reconnecting.
-        if now >= next_io {
-            next_io = now.saturating_add(SYNC_NS);
-
-            for i in 0..telemetry::USB_STAGE_COUNT {
-                let bit=1u32<<i;
-                if usb_diag_logged&bit==0 {
-                    if let Some(d)=telemetry::usb_diagnostic_at(i) {
-                        usb_diagnostic_log(cfg,&d);
-                        usb_diag_logged|=bit;
+    const SYNC_NS:u64=1_000_000_000;
+    let (Ok(cfg),Some(index))=(config(),super::pack::zstd::zstd_index())else{return;};
+    let archive=*index.archive_id();
+    let session=sys::monotonic_ns();
+    if session==0{return;}
+    let Some(_owner)=TELEMETRY_SCRATCH_OWNER.try_lock()else{return;};
+    let body=unsafe{&mut (*TELEMETRY_SCRATCH.get()).body};
+    let mut reply_body=[0u8;cw::REPLY_LEN];
+    let mut cursor=cw::ClientCursor::default();
+    let mut conn:Option<Conn>=None;
+    let mut id=0u32;
+    let meter=dual_config().meter;
+    for counter in &IO_COUNTERS{counter.reset();}
+    IO_DETAIL.store(false,Ordering::Release);
+    TELEMETRY.enabled.store(meter,Ordering::Release);
+    let mut next=0u64;
+    let mut previous=(session/1000,io_totals());
+    while !stop(){
+        let now=sys::monotonic_ns();
+        if now<next{pause_ms(100);continue;}
+        next=now.saturating_add(SYNC_NS);
+        let Some(sequence)=cursor.advance()else{break;};
+        let (ack_id,ack_state)=cursor.ack();
+        let (active_mode,usb_state)=status();
+        let engine=super::pack::dual_readers::engine_status();
+        let root=&cfg.root[..cfg.root_len];
+        let report=cw::SyncRequest{
+            archive,session,sequence,ack_id,ack_state,active_mode,usb_state,learning_mode:0,
+            used_blocks:cw::UNKNOWN_U32,min_mib:cw::UNKNOWN_U32,target_mib:cw::UNKNOWN_U32,
+            max_mib:cw::UNKNOWN_U32,free_bytes:cw::UNKNOWN_U64,build_done:0,build_total:0,root
+        };
+        let policy=cw::PolicySnapshot{
+            ssd_enabled:false,update_during_game:false,automatic_mode:false,cache_writable:false,
+            lan_source:cw::SOURCE_UNKNOWN,
+            usb_source:if engine.present==0{cw::SOURCE_UNAVAILABLE}else{cw::SOURCE_UNKNOWN},
+            lan_lanes:engine.requested.lan() as u8,usb_adaptive:cw::SETTING_UNKNOWN,
+            min_mib:cw::UNKNOWN_U32,initial_mib:cw::UNKNOWN_U32,max_mib:cw::UNKNOWN_U32
+        };
+        let Some(n)=report.encode_with_multi(&policy,&engine,body)else{break;};
+        // MIO3 identifies LAN / USB1 / USB2 explicitly. Never send USB2 bytes
+        // in a legacy SSD telemetry frame, even to an incompatible server.
+        let mut sample=None;
+        if meter{
+            let stamp=sys::monotonic_ns()/1000;
+            let rows=io_totals();
+            let (last,old)=previous;
+            if let Some(span_us)=stamp.checked_sub(last){
+                let mut measured=0u8;
+                let mut samples=[IoRow::default();3];
+                for i in 0..3{
+                    if let (Some(a),Some(b))=(old[i],rows[i]){
+                        if let Some(row)=IoRow::from_totals(a,b){measured|=1<<i;samples[i]=row;}
                     }
                 }
-            }
-            let rows = io_totals();
-            let stamp = sys::monotonic_ns() / 1000;
-            let (previous_stamp, previous_rows) = io_previous;
-            if let Some(span_us) = stamp.checked_sub(previous_stamp) {
-                let mut measured = 0u8;
-                let mut samples = [IoRow::default(); 3];
-                for i in 0..3 {
-                    if let (Some(previous), Some(total)) = (previous_rows[i], rows[i]) {
-                        if let Some(row) = IoRow::from_totals(previous, total) {
-                            measured |= 1 << i;
-                            samples[i] = row;
-                        }
-                    }
-                }
-                let (active_mode, usb_state) = status();
-                // Report actual local prerequisites, without authorizing
-                // any new SSD work. Rust remains the sole decision maker.
-                let ssd_gate = if !ssd_assist_requested() {
-                    cw::SSD_GATE_DISABLED
-                } else if !usb_filler_requested() {
-                    cw::SSD_GATE_OUTSIDE_GAME
-                } else if build.is_some() {
-                    cw::SSD_GATE_RESERVED
-                } else if active_mode != 2 {
-                    cw::SSD_GATE_NEEDS_DUAL
-                } else if ssd::control_used_blocks().is_none() {
-                    cw::SSD_GATE_CACHE_UNAVAILABLE
-                } else if !ssd::control_worker_ready() {
-                    cw::SSD_GATE_WORKER_NOT_READY
-                } else if usb_state != cw::USB_FILLER_READY {
-                    cw::SSD_GATE_USB_NOT_READY
-                } else if !ssd::control_worker_idle() {
-                    cw::SSD_GATE_WORKER_BUSY
-                } else if conn.is_none() {
-                    cw::SSD_GATE_NO_CONTROL_SOCKET
-                } else if inventory.pending().is_some() {
-                    cw::SSD_GATE_INVENTORY_PENDING
-                } else {
-                    cw::SSD_GATE_WAITING_FOR_SERVER
-                };
-                let snapshot = IoSnapshot {
-                    archive, session, sample_us: stamp, span_us,
-                    active_mode, usb_state, measured, ssd_gate, rows: samples,
-                };
-                if let Some(bytes) = snapshot.encode() {
+                let snapshot=IoSnapshot{archive,session,sample_us:stamp,span_us,active_mode,usb_state,
+                    measured,ssd_gate:0,rows:samples};
+                if let Some(mut bytes)=snapshot.encode(){
+                    bytes[..4].copy_from_slice(b"MIO3");
                     publish_io_sample(&bytes);
-                    pending_io = Some(bytes);
+                    sample=Some(bytes);
                 }
             }
-            io_previous = (stamp, rows);
+            previous=(stamp,rows);
         }
-
-        if now < reconnect_at {
-            pause_ms(100);
-            continue;
-        }
-
-        // Schedule heartbeat before draining metadata, even if the ring
-        // is empty or continuously full.
-        if now >= next_sync {
-            next_sync = now.saturating_add(SYNC_NS);
-
-            let Some(sequence) = cursor.advance() else {
-                break;
-            };
-
-            let (ack_id, ack_state) = cursor.ack();
-            let (active_mode, usb_state) = status();
-
-            let (used_blocks, min_mib, target_mib, max_mib, free_bytes, space_diagnostic) =
-                ssd::control_status();
-
-            // Log only a measurement-state transition on CONTROL.
-            // No extra filesystem probe and no logging in the DATA readers.
-            if previous_space_diagnostic != Some(space_diagnostic) {
-                previous_space_diagnostic = Some(space_diagnostic);
-                use core::fmt::Write;
-                let mut line = LogLine { buf: [0; 192], len: 0 };
-                let _ = writeln!(
-                    line,
-                    "SSD SPACE DIAG {:?} free_bytes={:?}",
-                    space_diagnostic,
-                    (free_bytes != cw::UNKNOWN_U64).then_some(free_bytes),
-                );
-                log_inner(cfg, &line.buf[..line.len], true);
-            }
-
-            // Report the same captured publication count in both
-            // used_blocks and build_done. No speculative progress.
-            let (build_done, build_total) = match build.as_ref() {
-                Some(b) => (
-                    b.progress(used_blocks).unwrap_or(cw::UNKNOWN_U32),
-                    b.total,
-                ),
-                None => (0, 0),
-            };
-
-            let request = cw::SyncRequest {
-                archive,
-                session,
-                sequence,
-                ack_id,
-                ack_state,
-                active_mode,
-                usb_state,
-                learning_mode: dual_config().telemetry,
-                used_blocks,
-                min_mib,
-                target_mib,
-                max_mib,
-
-                // Actual available space, or UNKNOWN_U64 on failure.
-                free_bytes,
-
-                build_done,
-                build_total,
-                root,
-            };
-
-            // MCS2 reports configured policy and observable readiness.
-            // Neither a ready worker nor a staged locator proves a USB read.
-            let configured = dual_config();
-            let (policy_min, policy_initial, policy_max) = configured.ssd_bounds();
-            let engine = super::pack::dual_readers::engine_status();
-            let policy = cw::PolicySnapshot {
-                ssd_enabled: ssd_assist_requested(),
-                update_during_game: usb_filler_requested(),
-                automatic_mode: false, // LAN+SSD FREE has no live Single/Dual switch.
-                cache_writable: ssd_assist_requested() && ssd::control_worker_ready(),
-                lan_source: cw::SOURCE_UNKNOWN,
-                usb_source: if usb_state == 1 { cw::SOURCE_UNAVAILABLE } else { cw::SOURCE_UNKNOWN },
-                lan_lanes: engine.requested.lan as u8,
-                usb_adaptive: if engine.requested.usb_reader { u8::from(engine.requested.adaptive) } else { cw::SETTING_UNKNOWN },
-                min_mib: policy_min,
-                initial_mib: policy_initial,
-                max_mib: policy_max,
-            };
-            let extended = if engine_wire && policy_wire {
-                let n = request.encode_with_engine(&policy, &engine, &mut *body);
-                if n.is_none() { engine_wire=false; }
-                n
-            } else { None };
-            let encoded = if extended.is_some() { extended } else if policy_wire {
-                match request.encode_with_policy(&policy, &mut *body) {
-                    Some(n) => Some(n),
-                    None => {
-                        policy_wire = false;
-                        request.encode(&mut *body)
-                    }
-                }
-            } else {
-                request.encode(&mut *body)
-            };
-            let Some(n) = encoded else {
-                break;
-            };
-
-            let synced = (|| -> Result<()> {
-                if conn.is_none() {
-                    conn = Some(Conn::open(cfg.ip, 18775, 2)?);
-                }
-
-                let c = conn.as_mut().ok_or(Error::Io)?;
-                c.reset()?;
-
-                id = id.wrapping_add(1);
-
-                let sent_at = sys::monotonic_ns();
-
-                let response = banana_wire::fetch(
-                    c,
-                    id,
-                    cw::OP_CONTROL_SYNC,
-                    &body[..n],
-                    &mut reply_body,
-                )?;
-
-                // A legacy server rejects MCS2. Retry MCS1 on the
-                // next heartbeat, preserving the existing cancellation path.
-                if response.is_none() && engine_wire {
-                    engine_wire = false;
-                    next_sync = 0;
-                } else if response.is_none() && policy_wire {
-                    policy_wire = false;
-                    next_sync = 0;
-                }
-                // A server without OP11 does not disable OP9.
-                if let Some(size) = response {
-                    let reply = cw::decode_reply(
-                        &reply_body[..size]
-                    ).ok_or(Error::Invalid)?;
-
-                    if !cursor.observe_with(session, &reply, |command, argument| {
-
-
-                        if command == cw::CMD_ENGINE_TUNING {
-                            if !engine_wire || sent_at == 0 || stop() { return cw::ACK_REJECTED; }
-                            let now = sys::monotonic_ns();
-                            if now == 0 || now >= sent_at.saturating_add(u64::from(reply.lease_ms)*1_000_000) {
-                                return cw::ACK_REJECTED;
-                            }
-                            let Some(tuning)=cw::EngineTuning::decode(argument) else { return cw::ACK_REJECTED; };
-                            return if super::pack::dual_readers::apply_engine_tuning(tuning) {
-                                cw::ACK_DONE
-                            } else { cw::ACK_REJECTED };
-                        }
-                        if command == cw::CMD_SOURCE_ROLES {
-                            if sent_at == 0 || stop() { return cw::ACK_REJECTED; }
-                            let now = sys::monotonic_ns();
-                            if now == 0 || now >= sent_at.saturating_add(u64::from(reply.lease_ms) * 1_000_000) {
-                                return cw::ACK_REJECTED;
-                            }
-                            let Some((reader, filler, assist)) = cw::decode_source_roles(argument) else {
-                                return cw::ACK_REJECTED;
-                            };
-                            return if super::pack::dual_readers::apply_source_roles(reader, filler, assist) {
-                                cw::ACK_DONE
-                            } else {
-                                cw::ACK_REJECTED
-                            };
-                        }
-
-                        // Reader limits are independent of Learning
-                        // and SSD preparation commands.
-                        if command == cw::CMD_READER_LIMITS {
-                            if sent_at == 0 || stop() {
-                                return cw::ACK_REJECTED;
-                            }
-
-                            let deadline = sent_at.saturating_add(
-                                u64::from(reply.lease_ms) * 1_000_000
-                            );
-
-                            let now = sys::monotonic_ns();
-
-                            if now == 0 || now >= deadline {
-                                return cw::ACK_REJECTED;
-                            }
-
-                            let Some((lan, ssd)) =
-                                cw::decode_reader_limits(argument)
-                            else {
-                                return cw::ACK_REJECTED;
-                            };
-
-                            use super::pack::dual_readers;
-
-                            if dual_readers::requested_reader_limits()
-                                == (lan, ssd)
-                            {
-                                return cw::ACK_DONE;
-                            }
-
-                            return if dual_readers::set_reader_limits(
-                                lan, ssd
-                            ) {
-                                cw::ACK_DONE
-                            } else {
-                                cw::ACK_REJECTED
-                            };
-                        }
-
-                        if sent_at == 0
-                            || stop()
-                            || build.is_some()
-                            || !ssd::control_worker_idle()
-                            || !matches!(dual_config().telemetry, 1 | 2)
-                        {
-                            return cw::ACK_REJECTED;
-                        }
-
-                        // Count the complete request RTT against the lease.
-                        let deadline = sent_at.saturating_add(
-                            u64::from(reply.lease_ms) * 1_000_000
-                        );
-
-                        let now = sys::monotonic_ns();
-
-                        if now == 0 || now >= deadline {
-                            return cw::ACK_REJECTED;
-                        }
-
-                        match command {
-                            cw::CMD_SINGLE | cw::CMD_DUAL => {
-                                let target = if command == cw::CMD_SINGLE {
-                                    1
-                                } else {
-                                    2
-                                };
-
-                                if argument != 0
-                                    || !split_enabled()
-                                    || !dual_config().free
-                                    || !apply_mode(target, deadline)
-                                {
-                                    cw::ACK_REJECTED
-                                } else {
-                                    cw::ACK_DONE
-                                }
-                            }
-
-                            cw::CMD_SSD_CAPACITY => {
-                                let (mode, usb) = status();
-
-                                if mode == 2
-                                    && usb == cw::USB_FILLER_READY
-                                    && ssd::apply_capacity(argument, deadline)
-                                {
-                                    cw::ACK_DONE
-                                } else {
-                                    cw::ACK_REJECTED
-                                }
-                            }
-
-                            _ => cw::ACK_REJECTED,
-                        }
-                    }) {
-                        return Err(Error::Invalid);
-                    }
-
-
-                    let request_build = |action, ticket, start| {
-                        cw::BuildRequest {
-                            archive,
-                            session,
-                            sequence,
-                            action,
-                            ticket,
-                            start,
-                        }
-                    };
-
-                    if let Some(b) = build.as_mut() {
-                        // Only the most recent validated OP11 sequence
-                        // can authorize renewal or a terminal exchange.
-                        let now = sys::monotonic_ns();
-                        let (mode, usb) = status();
-
-                        if (reply.command != cw::CMD_NONE
-                            && reply.command != cw::CMD_READER_LIMITS
-                            && reply.command != cw::CMD_SOURCE_ROLES
-                            && reply.command != cw::CMD_ENGINE_TUNING)
-                            || !b.live(now)
-                            || mode != 2
-                            || !matches!(usb, cw::USB_FILLER_READY | 4)
-                            || !usb_filler_requested()
-                            || !ssd::control_worker_ready()
-                            || target_mib != b.target
-                            || b.progress(used_blocks).is_none()
-                        {
-                            b.cancel();
-                            ssd::control_cancel_copy();
-                        }
-
-                        if b.cancelled {
-                            ssd::control_cancel_copy();
-
-                            // Never release local ownership while
-                            // the worker still has a pending copy.
-                            if ssd::control_worker_idle() {
-                                if let Some((r, _)) = ssd_build_exchange(
-                                    c,
-                                    &mut id,
-                                    request_build(
-                                        cw::BUILD_CANCEL, b.ticket, 0
-                                    ),
-                                    &mut *build_reply,
-                                )? {
-                                    if !b.matches(&r, cw::BUILD_CANCEL) {
-                                        return Err(Error::Invalid);
-                                    }
-                                }
-
-                                // A refused cancellation is harmless
-                                // locally: the server lease will expire.
-                                build = None;
-                                inventory.reset();
-                                next_build = now.saturating_add(5 * SYNC_NS);
-                            }
-                        } else {
-                            let finish = b.complete(used_blocks)
-                                && usb_state == cw::USB_FILLER_READY
-                                && usb == cw::USB_FILLER_READY
-                                && ssd::control_worker_idle();
-
-                            let action = if finish {
-                                cw::BUILD_FINISH
-                            } else {
-                                cw::BUILD_RENEW
-                            };
-
-                            let response = ssd_build_exchange(
-                                c,
-                                &mut id,
-                                request_build(action, b.ticket, 0),
-                                &mut *build_reply,
-                            )?;
-
-                            let now = sys::monotonic_ns();
-
-                            match response {
-                                Some((r, _)) if finish
-                                    && b.matches(&r, cw::BUILD_FINISH) =>
-                                {
-                                    build = None;
-                                    inventory.reset();
-                                    next_build = now.saturating_add(
-                                        5 * SYNC_NS
-                                    );
-                                }
-
-                                Some((r, sent)) if !finish
-                                    && b.renew(&r, sent, now) =>
-                                {
-                                    // The mailbox lease can only be renewed
-                                    // while its current job remains active.
-                                    if ssd::control_worker_active() {
-                                        if !ssd::control_renew_copy(
-                                            b.deadline
-                                        ) && ssd::control_worker_active() {
-                                            b.cancel();
-                                            ssd::control_cancel_copy();
-                                        }
-                                    }
-                                }
-
-                                _ => {
-                                    b.cancel();
-                                    ssd::control_cancel_copy();
-                                }
-                            }
-                        }
-                    } else {
-                        inventory.report(sequence, used_blocks);
-
-                        let now = sys::monotonic_ns();
-
-                        // Off means no physical game-time modification.
-                        // A completed inventory is required before BEGIN.
-                        if now >= next_build
-                            && reply.command == cw::CMD_NONE
-                            && active_mode == 2
-                            && usb_state == cw::USB_FILLER_READY
-                            && status() == (2, cw::USB_FILLER_READY)
-                            && dual_config().ssd
-                            && usb_filler_requested()
-                            && ssd::control_worker_ready()
-                            && ssd::control_worker_idle()
-                            && used_blocks <= cw::INVENTORY_MAX_BLOCKS
-                            && free_bytes != cw::UNKNOWN_U64
-                            && inventory.pending().is_none()
-                            && !stop()
-                        {
-                            next_build = now.saturating_add(5 * SYNC_NS);
-
-                            if let Some((r, sent)) = ssd_build_exchange(
-                                c,
-                                &mut id,
-                                request_build(cw::BUILD_BEGIN, 0, 0),
-                                &mut *build_reply,
-                            )? {
-                                build = PreparedBuild::begin(
-                                    &r,
-                                    used_blocks,
-                                    target_mib,
-                                    sent,
-                                    sys::monotonic_ns(),
-                                );
-
-                                if build.is_none() {
-                                    return Err(Error::Invalid);
-                                }
-
-                                // Do not upload a new full inventory
-                                // after every individual published block.
-                                inventory.reset();
-                            }
-                        }
-                    }
-
-                    // Fetch at most one immutable row page per heartbeat.
-                    // Ordinary OP9 telemetry still drains between heartbeats.
-                    if let Some(b) = build.as_mut() {
-                        if b.live(sys::monotonic_ns())
-                            && ssd::control_worker_idle()
-                            && !stop()
-                        {
-                            if let Some(used) = ssd::control_used_blocks() {
-                                if let Some(start) = b.want_page(used) {
-                                    let response = ssd_build_exchange(
-                                        c,
-                                        &mut id,
-                                        request_build(
-                                            cw::BUILD_PAGE, b.ticket, start
-                                        ),
-                                        &mut *build_reply,
-                                    )?;
-
-                                    let accepted = response.is_some_and(
-                                        |(r, sent)| b.page(
-                                            &r,
-                                            start,
-                                            sent,
-                                            sys::monotonic_ns(),
-                                        )
-                                    );
-
-                                    if !accepted {
-                                        b.cancel();
-                                        ssd::control_cancel_copy();
-                                    }
-                                }
-                            } else {
-                                b.cancel();
-                                ssd::control_cancel_copy();
-                            }
-                        }
-                    }
-                } else {
-                    restore_mode();
-                    cancel_ssd_build(&mut build);
-                    inventory.reset();
-                }
-
-                Ok(())
-            })();
-
-            if synced.is_err() {
-                restore_mode();
-                cancel_ssd_build(&mut build);
-                inventory.reset();
-                conn = None;
-                stream_mode = None;
-
-                reconnect_at = sys::monotonic_ns()
-                    .saturating_add(SYNC_NS);
-
-                continue;
-            }
-        }
-
-        if stop() {
-            break;
-        }
-
-        // A small bounded metadata page, at most four times per second.
-        // Heartbeat and ordinary telemetry continue between pages.
-        let now = sys::monotonic_ns();
-
-        if build.is_none() && now >= next_inventory {
-            if let Some((sequence, epoch, total, start)) =
-                inventory.pending()
-            {
-                next_inventory = now.saturating_add(250_000_000);
-
-                let result = (|| -> Result<Option<(u32, u32)>> {
-                    let n = ssd::control_inventory_page(
-                        start, total, &mut *inventory_rows,
-                    ).ok_or(Error::Invalid)?;
-
-                    let page = cw::InventoryPage {
-                        archive,
-                        session,
-                        sequence,
-                        epoch,
-                        total,
-                        start,
-                        records: &inventory_rows[..n],
-                    };
-
-                    let len = page.encode(&mut *body)
-                        .ok_or(Error::Invalid)?;
-
-                    let Some(c) = conn.as_mut() else {
-                        return Err(Error::Io);
-                    };
-
-                    c.reset()?;
-                    id = id.wrapping_add(1);
-
-                    let mut ack = [0u8; 4];
-
-                    match banana_wire::fetch(
-                        c,
-                        id,
-                        cw::OP_SSD_INVENTORY,
-                        &body[..len],
-                        &mut ack,
-                    )? {
-                        Some(4) => Ok(Some((
-                            (n / cw::INVENTORY_RECORD) as u32,
-                            u32::from_be_bytes(ack),
-                        ))),
-
-                        None => Ok(None),
-
-                        _ => Err(Error::Invalid),
-                    }
-                })();
-
-                match result {
-                    Ok(Some((rows, next))) => {
-                        if !inventory.acknowledge(rows, next) {
-                            inventory.reset();
-                            next_inventory = now.saturating_add(2 * SYNC_NS);
-                        }
-                    }
-
-                    Ok(None) => {
-                        // Older servers or temporarily refused assembly:
-                        // do not interrupt ordinary telemetry.
-                        inventory.reset();
-                        next_inventory = now.saturating_add(5 * SYNC_NS);
-                    }
-
-                    Err(_) => {
-                        restore_mode();
-                        inventory.reset();
-                        conn = None;
-                        stream_mode = None;
-
-                        reconnect_at = sys::monotonic_ns()
-                            .saturating_add(SYNC_NS);
-
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // Submit at most one block into the physical mailbox.
-        // No filesystem or USB operation runs on the CONTROL thread.
-        if let Some(b) = build.as_mut() {
-            let now = sys::monotonic_ns();
-
-            if !b.live(now)
-                || !usb_filler_requested()
-                || !ssd::control_worker_ready()
-                || status().0 != 2
-                || stop()
-            {
-                b.cancel();
-                ssd::control_cancel_copy();
-            } else if ssd::control_worker_idle()
-                && status() == (2, cw::USB_FILLER_READY)
-                && b.deadline.saturating_sub(now) >= SYNC_NS
-            {
-                if let Some(used) = ssd::control_used_blocks() {
-                    if b.progress(used).is_none() {
-                        b.cancel();
-                        ssd::control_cancel_copy();
-                    } else if let Some(job) = b.job(used, now) {
-                        if ssd::control_submit(job, b.deadline) {
-                            b.submitted(job);
-                        } else {
-                            b.cancel();
-                            ssd::control_cancel_copy();
-                        }
-                    }
-                } else {
-                    b.cancel();
-                    ssd::control_cancel_copy();
-                }
-            }
-        }
-
-        // Keep only the latest interval. Do not retry an old measurement
-        // after ambiguous delivery, and never put it in block learning.
-        if let Some(bytes) = pending_io.take() {
-            if let Some(c) = conn.as_mut() {
-                id = id.wrapping_add(1);
-                let result = c.reset().and_then(|_| banana_wire::post(c, id, &bytes));
-                if result.is_err() {
-                    restore_mode();
-                    cancel_ssd_build(&mut build);
-                    inventory.reset();
-                    conn = None;
-                    stream_mode = None;
-                    reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
-                    continue;
-                }
-            }
-        }
-
-
-        // Negotiate on the already established CONTROL socket. One reply at
-        // negotiation only; old server versions keep OP9 compatibility.
-        if stream_mode.is_none() {
-            if let Some(c) = conn.as_mut() {
-                let opened = (|| -> Result<bool> {
-                    let Some(n) = telemetry::raw_open(&mut *body, &archive, session, root)
-                    else { return Ok(false) };
-                    // Try MTS2 first. Older servers reject it without binding
-                    // a stream; then use their original MTS1 (or OP9).
-                    stream_usb_diagnostics=false;
-                    usb_diag_sent=0;
-                    body[..4].copy_from_slice(b"MTS2");
-                    c.reset()?;
-                    id = id.wrapping_add(1);
-                    if banana_wire::fetch(c,id,banana_wire::OP_STREAM_OPEN,&body[..n],&mut [])?==Some(0) {
-                        stream_usb_diagnostics=true;
-                        return Ok(true)
-                    }
-                    body[..4].copy_from_slice(b"MTS1");
-                    c.reset()?;
-                    id = id.wrapping_add(1);
-                    Ok(banana_wire::fetch(c, id, banana_wire::OP_STREAM_OPEN,
-                        &body[..n], &mut [])? == Some(0))
-                })();
-                match opened {
-                    Ok(value) => stream_mode = Some(value),
-                    Err(_) => {
-                        restore_mode();
-                        cancel_ssd_build(&mut build);
-                        inventory.reset();
-                        conn = None;
-                        stream_mode = None;
-                        reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
-                        continue;
-                    }
-                }
-            }
-        }
-
-        if stream_mode == Some(true) {
-            let mut raw = [0u8; telemetry::RAW_RECORD_MAX];
-            let mut drained = 0usize;
-            let mut transport_error = false;
-            if let Some(c) = conn.as_mut() {
-                for _ in 0..telemetry::BATCH {
-                    let Some(event) = TELEMETRY.pop() else { break };
-                    drained += 1;
-                    let mut name = [0u8; 32];
-                    let Some(name_len) = ampr_format::zstd::volume_name(
-                        u32::from(event.volume), &mut name
-                    ).ok().map(str::len) else {
-                        TELEMETRY.lose(1);
-                        continue;
-                    };
-                    let Some(sequence) = stream_sequence.checked_add(1) else {
-                        TELEMETRY.lose(1);
-                        transport_error = true;
-                        break;
-                    };
-                    let Some(len) = telemetry::raw_read(&mut raw, sequence,
-                        TELEMETRY.dropped(), &event, &name[..name_len]) else {
-                        TELEMETRY.lose(1);
-                        continue;
-                    };
-                    stream_sequence = sequence;
-                    if c.reset().and_then(|_| banana_wire::stream_record(c, &raw[..len])).is_err() {
-                        // Do not replay an ambiguously delivered record.
-                        TELEMETRY.lose(1);
-                        transport_error = true;
-                        break;
-                    }
-                }
-
-                // Preserve the existing measured wait counter during the
-                // transport migration. Idle ticks are not synthetic reads.
-                if !transport_error && sys::monotonic_ns() >= next_wait_sample {
-                    // Retry immutable observations at low rate because one-way
-                    // telemetry may be dropped by the server's bounded queue.
-                    // Server deduplicates by archive/session/stage.
-                    if stream_usb_diagnostics {
-                        let stamp=sys::monotonic_ns();
-                        if stamp>=next_usb_diag_retry {
-                            usb_diag_sent=0;
-                            next_usb_diag_retry=stamp.saturating_add(10*SYNC_NS);
-                        }
-                        for i in 0..telemetry::USB_STAGE_COUNT {
-                            let bit=1u32<<i;
-                            if usb_diag_sent&bit!=0 {continue}
-                            let Some(d)=telemetry::usb_diagnostic_at(i) else {continue};
-                            let Some(seq)=stream_sequence.checked_add(1) else {transport_error=true;break};
-                            let Some(len)=telemetry::raw_usb_diagnostic(&mut raw,seq,TELEMETRY.dropped(),&d) else {transport_error=true;break};
-                            stream_sequence=seq;
-                            if c.reset().and_then(|_|banana_wire::stream_record(c,&raw[..len])).is_err() {
-                                transport_error=true;break
-                            }
-                            usb_diag_sent|=bit;
-                        }
-                    }
-                    if !transport_error {
-                    let (mode, _) = status();
-                    let measurement_mode = if mode == 1 && split_enabled() { 2 } else { mode };
-                    let stamp = sys::monotonic_ns();
-                    next_wait_sample = stamp.saturating_add(SYNC_NS);
-                    let seq = stream_sequence.checked_add(1);
-                    let len = seq.and_then(|seq| {
-                        if let Some(sample) = super::pack::data_wait_snapshot(measurement_mode) {
-                            telemetry::raw_wait(&mut raw, seq, TELEMETRY.dropped(), &sample)
-                        } else {
-                            telemetry::raw_tick(&mut raw, seq, TELEMETRY.dropped(), stamp / 1000)
-                        }
-                    });
-                    if let (Some(seq), Some(len)) = (seq, len) {
-                        stream_sequence = seq;
-                        if c.reset().and_then(|_| banana_wire::stream_record(c, &raw[..len])).is_err() {
-                            transport_error = true;
-                        }
-                    } else { transport_error = true; }
-                    }
-                }
-            }
-            if transport_error {
-                restore_mode();
-                cancel_ssd_build(&mut build);
-                inventory.reset();
-                conn = None;
-                stream_mode = None;
-                reconnect_at = sys::monotonic_ns().saturating_add(SYNC_NS);
-            } else if drained == 0 {
-                // Yield only when no events are available; no timed batch.
-                pause_ms(1);
-            }
-            continue;
-        }
-
-        if sys::monotonic_ns() < telemetry_retry_at {
-            pause_ms(100);
-            continue;
-        }
-
-        let mut n = 0;
-
-        while n < limit {
-            match TELEMETRY.pop() {
-                Some(e) => {
-                    events[n] = e;
-                    n += 1;
-                }
-                None => break,
-            }
-        }
-
-        let wait_due = sys::monotonic_ns() >= next_wait_sample;
-
-        if n == 0 && !wait_due {
-            pause_ms(100);
-            continue;
-        }
-
-        let Some(len) = telemetry::encode(
-            &mut *body,
-            &archive,
-            session,
-            TELEMETRY.dropped(),
-            root,
-            &events[..n],
-            &mut |v, out| {
-                ampr_format::zstd::volume_name(
-                    u32::from(v), out
-                ).ok().map(str::len)
-            },
-        ) else {
-            TELEMETRY.lose(n as u64);
-            next_wait_sample = sys::monotonic_ns().saturating_add(SYNC_NS);
-            pause_ms(100);
-            continue;
-        };
-
-        let event_len = len;
-        let len = if dual_config().telemetry == 2 {
-            telemetry::append_meter(
-                &mut *body,
-                len,
-                &meter_snapshot(),
-            ).unwrap_or(len)
-        } else {
-            len
-        };
-
-        let mut wait_appended = false;
-        let len = if wait_due {
-            let (mode, _) = status();
-
-            // CONTROL reports the active reader assignment.
-            // MTL3 mode 2 identifies the shared-queue wait measurement,
-            // including runtime Single on that same queue. Never mix
-            // this wall-clock counter with legacy Single summed times.
-            let measurement_mode = if mode == 1 && split_enabled() {
-                2
-            } else {
-                mode
-            };
-
-            if let Some(sample) =
-                super::pack::data_wait_snapshot(measurement_mode)
-            {
-                if let Some(extended) = telemetry::append_wait(
-                    &mut *body,
-                    len,
-                    len != event_len,
-                    &sample,
-                ) {
-                    next_wait_sample = sys::monotonic_ns()
-                        .saturating_add(SYNC_NS);
-                    wait_appended = true;
-                    extended
-                } else {
-                    next_wait_sample = sys::monotonic_ns().saturating_add(SYNC_NS);
-                    len
-                }
-            } else {
-                next_wait_sample = sys::monotonic_ns()
-                    .saturating_add(SYNC_NS);
-                len
-            }
-        } else {
-            len
-        };
-
-        if n == 0 && !wait_appended {
-            pause_ms(100);
-            continue;
-        }
-
-        let sent = (|| -> Result<bool> {
-            if conn.is_none() {
-                conn = Some(Conn::open(cfg.ip, 18775, 2)?);
-            }
-
-            let c = conn.as_mut().ok_or(Error::Io)?;
+        let result=(||->Result<()>{
+            if conn.is_none(){conn=Some(Conn::open(cfg.ip,18775,2)?);}
+            let c=conn.as_mut().ok_or(Error::Io)?;
             c.reset()?;
-
-            id = id.wrapping_add(1);
-
-            banana_wire::post(c, id, &body[..len])
+            id=id.wrapping_add(1);
+            let sent_at=sys::monotonic_ns();
+            let size=banana_wire::fetch(c,id,cw::OP_CONTROL_SYNC,&body[..n],&mut reply_body)?.ok_or(Error::Invalid)?;
+            let reply=cw::decode_reply(&reply_body[..size]).ok_or(Error::Invalid)?;
+            if !cursor.observe_with(session,&reply,|command,argument|{
+                let now=sys::monotonic_ns();
+                if command!=cw::CMD_MULTI_TUNING || stop() || sent_at==0 || now==0
+                    || now>=sent_at.saturating_add(u64::from(reply.lease_ms)*1_000_000){return cw::ACK_REJECTED;}
+                let Some(t)=cw::MultiTuning::decode(argument)else{return cw::ACK_REJECTED;};
+                if super::pack::dual_readers::apply_multi_tuning(t){cw::ACK_DONE}else{cw::ACK_REJECTED}
+            }){return Err(Error::Invalid);}
+            if let Some(bytes)=sample{
+                c.reset()?;id=id.wrapping_add(1);
+                banana_wire::post(c,id,&bytes)?;
+            }
+            Ok(())
         })();
-
-        match sent {
-            Ok(true) => {}
-
-            Ok(false) => {
-                TELEMETRY.lose(n as u64);
-
-                // Only telemetry is backed off after queue rejection.
-                // Heartbeat continues.
-                telemetry_retry_at = sys::monotonic_ns()
-                    .saturating_add(SYNC_NS);
-            }
-
-            Err(_) => {
-                // Ambiguous delivery must not cause duplicate learning.
-                TELEMETRY.lose(n as u64);
-                restore_mode();
-                cancel_ssd_build(&mut build);
-                inventory.reset();
-                conn = None;
-                stream_mode = None;
-
-                reconnect_at = sys::monotonic_ns()
-                    .saturating_add(SYNC_NS);
-            }
-        }
+        if result.is_err(){conn=None;next=sys::monotonic_ns().saturating_add(SYNC_NS);}
     }
-
-    restore_mode();
-    cancel_ssd_build(&mut build);
-    TELEMETRY.enabled.store(false, Ordering::Release);
-    IO_DETAIL.store(false, Ordering::Release);
+    TELEMETRY.enabled.store(false,Ordering::Release);
+    IO_DETAIL.store(false,Ordering::Release);
 }
 
 pub(crate) mod reader_limits;
@@ -1775,7 +820,7 @@ pub(crate) fn set_source_tuning(reader: bool, filler: bool, assist: bool, lanes:
 }
 
 pub(crate) fn ssd_assist_requested() -> bool {
-    source_settings().ssd_assist
+    false
 }
 
 /// Only the idle Manager is authorized to write SSD cache additions.
@@ -1784,16 +829,27 @@ pub(crate) fn usb_filler_requested() -> bool { false }
 
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn usb_source_present() -> bool {
-    super::pack::zstd::zstd_index().and_then(local_plan).is_some()
+    usb_source_mask()&1!=0
+}
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn usb_source_mask()->u32 {
+    let Some(index)=super::pack::zstd::zstd_index()else{return 0;};
+    u32::from(local_plan_for(0,index).is_some()) | (u32::from(local_plan_for(1,index).is_some())<<1)
 }
 
 static USB_DIRECT_FAILED: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn usb_direct_healthy() -> bool {
-    USB_DIRECT_FAILED.load(Ordering::Acquire) == 0
+    usb_direct_healthy_for(0)
 }
 
+pub(crate) fn usb_direct_healthy_for(source:usize)->bool{
+    source<2 && USB_DIRECT_FAILED.load(Ordering::Acquire)&(1<<source)==0
+}
+pub(crate) fn disable_usb_direct_reader_for(source:usize) {
+    if source<2 {USB_DIRECT_FAILED.fetch_or(1<<source,Ordering::AcqRel);}
+}
 pub(crate) fn disable_usb_direct_reader() {
-    USB_DIRECT_FAILED.store(1, Ordering::Release);
+    disable_usb_direct_reader_for(0)
 }
 
 // Direct data requests outrank background fill on the same physical USB.

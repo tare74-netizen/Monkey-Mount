@@ -316,37 +316,21 @@ fn queue() -> std::sync::MutexGuard<'static, Queue> {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn registered(titles: &[String], enabled: bool) {
-    queue().registered(titles, enabled, Instant::now());
+pub(crate) fn registered(titles: &[String], _enabled: bool) {
+    queue().registered(titles, false, Instant::now());
 }
 
 pub(crate) fn usb_sources(sources: BTreeSet<(String, PathBuf)>) {
     queue().usb_sources(sources, Instant::now());
 }
 
-pub(crate) fn enqueue(title: &str, reason: &'static str) -> bool {
-    queue().enqueue(title, reason, Instant::now())
+pub(crate) fn enqueue(_title: &str, _reason: &'static str) -> bool {
+    false
 }
 
-pub(crate) fn closed(title: &str) {
-    let mut q = queue();
-
-    if q.known.contains(title) {
-        q.enqueue(title, "closed", Instant::now());
-    }
-}
-
-pub(crate) fn has_ready() -> bool {
-    let now = Instant::now();
-    let q = queue();
-    q.active.is_none()
-        && !q.next_at.is_some_and(|at| now < at)
-        && q.pending.iter().any(|job| now >= job.ready_at)
-}
-
-pub(crate) fn take() -> Option<Job> {
-    queue().take(Instant::now())
-}
+pub(crate) fn closed(_: &str) {}
+pub(crate) fn has_ready()->bool {false}
+pub(crate) fn take()->Option<Job>{None}
 
 /// These checks are only for Manager cache lifecycle operations. No DATA
 /// reader or decoder consults them. The work mutex must be held by callers

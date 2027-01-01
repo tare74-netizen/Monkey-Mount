@@ -80,6 +80,44 @@ pub fn default_scan_roots() -> Vec<String> {
     all
 }
 
+/// Keep explicitly configured roots and automatically discover every currently
+/// mounted ordinary USB volume. Discovery does not grant delete permissions.
+pub fn effective_scan_roots(configured: &[String]) -> Vec<String> {
+    let defaults = default_scan_roots();
+    if configured.is_empty() { return defaults; }
+    append_usb_roots(configured, &defaults)
+}
+
+fn append_usb_roots(configured: &[String], defaults: &[String]) -> Vec<String> {
+    let mut roots = configured.to_vec();
+    for root in defaults {
+        if (0..USB).any(|i| Path::new(root).starts_with(format!("/mnt/usb{i}")))
+            && !roots.contains(root) {
+            roots.push(root.clone());
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod auto_usb_tests {
+    use super::*;
+    #[test]
+    fn old_roots_do_not_hide_second_usb() {
+        let configured = vec!["/data".into(), "/mnt/usb0".into()];
+        let defaults = vec!["/data/homebrew".into(), "/mnt/usb0".into(),
+            "/mnt/usb1/homebrew".into(), "/mnt/usb1".into(), "/mnt/ext0".into()];
+        assert_eq!(append_usb_roots(&configured, &defaults), vec![
+            "/data", "/mnt/usb0", "/mnt/usb1/homebrew", "/mnt/usb1"]);
+    }
+    #[test]
+    fn automatic_paths_are_not_duplicated_or_expanded_to_other_mounts() {
+        let configured = vec!["/custom".into(), "/mnt/usb1".into()];
+        let defaults = vec!["/mnt/usb1".into(), "/mnt/usb10".into(), "/mnt/ext1".into()];
+        assert_eq!(append_usb_roots(&configured, &defaults), configured);
+    }
+}
+
 /// USB drives and the USB extended storage (/mnt/ext0) can be ejected; /mnt/ext1 is the M.2 slot
 /// (SMP sm_usb_mount_path).
 pub fn ejectable(mount: &str) -> bool {

@@ -146,11 +146,19 @@ fn numeric_range(key:&str)->Option<(u64,u64)>{match key{
     "cache_mib"=>Some((0,65536)),"prefetch_mib"=>Some((0,64)),"reserve_mib"=>Some((128,32768)),
     "scan_depth"=>Some((1,10)),"timeout_sec"=>Some((1,60)),
     "cache_limit_mib"=>Some((32,4096)),"workers"=>Some((1,8)),"ram_mib"=>Some((32,512)),
-    "telemetry"=>Some((0,2)),"lanes"=>Some((1,4)),
+    "telemetry"=>Some((0,2)),"lanes"|"usb_lanes"|"usb2_lanes"=>Some((1,4)),
+    "lan_batch_mib"=>Some((1,4)),"lan_batch_windows"=>Some((1,32)),
+    "usb_batch_windows"|"usb2_batch_windows"=>Some((4,32)),
+    "usb1_min_mib"|"usb1_initial_mib"|"usb1_max_mib"|"usb2_min_mib"|"usb2_initial_mib"|"usb2_max_mib"=>Some((1,32)),
     "telemetry_queue_capacity"=>Some((1,4096)),"ssd_min_mib"|"ssd_mib"|"ssd_max_mib"=>Some((64,40960)),
     _=>None,
 }}
 fn numeric_choices(key:&str)->Vec<String>{
+    let restricted:Option<&[u64]>=match key{
+        "lan_batch_mib"=>Some(&[1,2,4]),"lan_batch_windows"=>Some(&[1,2,4,8,16,32]),
+        "usb_batch_windows"|"usb2_batch_windows"=>Some(&[4,8,12,16,20,24,28,32]),
+        "usb1_min_mib"|"usb1_initial_mib"|"usb1_max_mib"|"usb2_min_mib"|"usb2_initial_mib"|"usb2_max_mib"=>Some(&[1,2,4,8,12,16,20,24,28,32]),_=>None};
+    if let Some(v)=restricted{return v.iter().map(|n|n.to_string()).collect();}
     let Some((min,max))=numeric_range(key)else{return vec![]};
     let mut vals=if max-min<=64{(min..=max).collect::<Vec<_>>()}
         else{let mut v=vec![min,max];for n in [0,1,16,32,64,96,128,192,256,384,512,768,1024,2048,3072,4096,6144,8192,10240,12288,16384,20480,24576,30720,32768,40960,49152,65536]{if n>=min&&n<=max{v.push(n);}}v};
@@ -193,10 +201,10 @@ pub fn error_dialog(error:&dyn std::fmt::Display){unsafe{
 enum Job{
     Config(Value,Value,Vec<&'static str>),
     Scan, Clear, Browse(Option<String>),
-    GetSsd(String,bool), SaveSsd(String,u32,Value,Option<String>),
+    GetSsd(String,bool), SaveSsd(String,u32,Value,Option<String>), LiveApply(Value),
     Manager(String,model::ManagerAction),
 }
-enum ResultKind{Config(Vec<&'static str>),Scan,Clear,Browse,Ssd(String,bool),Manager(String,model::ManagerAction)}
+enum ResultKind{Config(Vec<&'static str>),Scan,Clear,Browse,Ssd(String,bool),LiveApply,Manager(String,model::ManagerAction)}
 type Response=(ResultKind,Result<Value,String>);
 type Snapshot=Arc<Mutex<Option<Result<Value,String>>>>;
 
@@ -222,6 +230,7 @@ fn worker(cancel:Arc<AtomicBool>,jobs:mpsc::Receiver<Job>,responses:mpsc::Sender
             Job::Scan=>(ResultKind::Scan,model::api("/api/scan",true,None)),
             Job::Clear=>(ResultKind::Clear,model::api("/api/clear-cache",true,None)),
             Job::Browse(path)=>(ResultKind::Browse,model::api("/api/browse-folders",true,Some(&json!({"path":path})))),
+            Job::LiveApply(v)=>(ResultKind::LiveApply,model::api("/api/runtime-settings",true,Some(&v))),
             Job::GetSsd(title,quiet)=>{
                 let r=model::api("/api/ssd-settings",true,Some(&json!({"title_id":title,"action":"get"})));
                 (ResultKind::Ssd(title,quiet),r)
@@ -234,7 +243,7 @@ fn worker(cancel:Arc<AtomicBool>,jobs:mpsc::Receiver<Job>,responses:mpsc::Sender
             Job::SaveSsd(title,revision,policy,refresh_peer)=>{
                 let r=model::api("/api/ssd-settings",true,Some(&json!({"title_id":title,"action":"set","revision":revision,"settings":policy})))
                     .map(|mut v|{
-                        if v["conflict"]==false&&v["title_id"]==title&&v["settings"]==policy {
+                        if v["conflict"]==false&&v["title_id"]==title&&v["settings"].is_object() {
                             let message=if let Some(peer)=refresh_peer{
                                 match model::api("/api/state",false,None).and_then(|state|model::manager_api(&peer,&state["running"],&model::ManagerAction::RefreshHome(title.clone(),true))){
                                     Ok(_)=>"Policy saved; Home refresh queued for idle console.".to_owned(),
@@ -272,6 +281,7 @@ struct App {
     manager_status:HWND, game_status_label:HWND, game_state:Value, next_game_status:Instant, game_poll:bool, manager_peers:Vec<String>, manager_title_peer:Option<String>,
     manager_titles:Vec<String>, manager_queue:Value,
     config_base:Option<Value>, roots_base:Option<Value>, roots_draft:Vec<Value>, folder_result:Value,
+    live_target:Option<Value>,live_pending:Option<(String,Instant)>,
     ssd_response:Option<Value>, ssd_dirty:bool, ssd_inflight:bool, next_policy:Instant, busy:bool,
     last_events:Vec<String>,event_paused:bool, last_text:String,
     jobs:mpsc::SyncSender<Job>, replies:mpsc::Receiver<Response>,snapshot:Snapshot,
@@ -339,19 +349,19 @@ impl App{
         choices(ssd_title,&["default".into()],"default");
         let manager_peer=combo(hwnd,&mut c,MANUAL,MANAGER_PEER)?;
         let manager_titles_btn=button(hwnd,&mut c,MANUAL,MANAGER_TITLES,"Load PS5 titles")?;
-        let manager_apply=button(hwnd,&mut c,MANUAL,MANAGER_APPLY,"Apply plan")?;
+        let manager_apply=button(hwnd,&mut c,MANUAL,MANAGER_APPLY,"Live status")?;
         let manager_refresh=button(hwnd,&mut c,MANUAL,MANAGER_REFRESH,"Read status")?;
         let manager_home_refresh=button(hwnd,&mut c,MANUAL,MANAGER_HOME_REFRESH,"Refresh Home")?;
         let manager_launch=button(hwnd,&mut c,MANUAL,MANAGER_LAUNCH,"Launch game")?;
         let manager_stop_game=button(hwnd,&mut c,MANUAL,MANAGER_STOP_GAME,"Stop game")?;
         let manager_status=label(hwnd,&mut c,MANUAL,"Choose PS5 address, then load installed titles.")?;
         let game_status_label=label(hwnd,&mut c,MANUAL,"Game status not checked")?;
-        let ssd_load=button(hwnd,&mut c,PS5,SSD_LOAD,"Load title/default")?;
-        let ssd_save=button(hwnd,&mut c,PS5,SSD_SAVE,"Save title policy")?;
-        let ssd_status=label(hwnd,&mut c,PS5,"Load a title policy first.")?;
+        let ssd_load=button(hwnd,&mut c,PS5,SSD_LOAD,"Reload policy")?;
+        let ssd_save=button(hwnd,&mut c,PS5,SSD_SAVE,"Save reader policy")?;
+        let ssd_status=label(hwnd,&mut c,PS5,"Loading saved reader policy…")?;
         let mut ssd_fields=Vec::new();
         for (i,(key,name)) in model::SSD_FIELDS.iter().enumerate(){
-            ssd_fields.push(field(hwnd,&mut c,PS5,SSD_FIELD+i,key,name,i<2)?);
+            ssd_fields.push(field(hwnd,&mut c,PS5,SSD_FIELD+i,key,name,i<4)?);
         }
         let library_path=edit(hwnd,&mut c,LIBRARY,0,"")?;
         let library_alias=edit(hwnd,&mut c,LIBRARY,0,"")?;
@@ -402,7 +412,7 @@ impl App{
             banana_snapshot:None,banana_live:false,banana_inflight:false,banana_next:Instant::now(),banana_peer:None,
             theme,scroll:0,scroll_max:0,blocks:vec![],manager_peer,manager_titles_btn,manager_apply,manager_refresh,manager_home_refresh,manager_launch,manager_stop_game,
             manager_status,game_status_label,game_state:Value::Null,next_game_status:Instant::now(),game_poll:false,manager_peers:vec![],manager_title_peer:None,manager_titles:vec![],manager_queue:Value::Null,
-            roots_base:None,roots_draft:Vec::new(),folder_result:Value::Null,ssd_response:None,ssd_dirty:false,
+            roots_base:None,roots_draft:Vec::new(),folder_result:Value::Null,live_target:None,live_pending:None,ssd_response:None,ssd_dirty:false,
             ssd_inflight:false,next_policy:Instant::now(),busy:false,last_events:Vec::new(),event_paused:false,last_text:String::new(),
             jobs,replies,snapshot,cancel,stopping,library_visible,worker:Some(worker),tray:false,taskbar_created,config_path})
     }
@@ -466,9 +476,9 @@ impl App{
         }
         if self.current_page==PS5{
             place(self.ssd_load,x,318,155,32);place(self.ssd_save,x+165,318,150,32);place(self.ssd_status,x,355,cw,38);
-            let col=(cw-12)/3;
-            for(i,f)in self.ssd_fields.iter().enumerate(){self.field_layout(f,x+(i%3)as i32*col,396-offset+(i/3)as i32*62,col);}
-            top=524;
+            let col=(cw-12)/4;
+            for(i,f)in self.ssd_fields.iter().enumerate(){self.field_layout(f,x+(i%4)as i32*col,396-offset+(i/4)as i32*62,col);}
+            top=396+((self.ssd_fields.len()+3)/4)as i32*62+12;
         }
         if self.current_page==LIBRARY{
             let col=(cw-12)/2;
@@ -519,7 +529,7 @@ impl App{
         enabled(self.server_save,ready&&self.config_base.is_some());enabled(self.server_reload,ready&&self.state.is_some());
         for h in &self.lib_buttons{enabled(*h,ready&&self.roots_base.is_some());}
         enabled(self.ssd_title,ready);enabled(self.ssd_load,ready&&!self.ssd_inflight);
-        let valid=self.ssd_response.as_ref().is_some_and(|v|v["title_id"].as_str()==Some(text(self.ssd_title).trim()));
+        let valid=self.ssd_response.as_ref().is_some_and(|v|v["title_id"].as_str()==Some(text(self.ssd_title).trim()) && v["reader_policy_supported"]==true);
         for f in &self.ssd_fields{self.enable_field(f,ready&&valid);}
         enabled(self.ssd_save,ready&&valid&&self.ssd_dirty&&!self.ssd_inflight);
         let peer=text(self.manager_peer);let title=text(self.ssd_title);
@@ -534,7 +544,7 @@ impl App{
         for group in &self.banana_fields{for f in group{self.enable_field(f,banana_ready);}}
         enabled(self.manager_titles_btn,peer_ready);enabled(self.manager_refresh,peer_ready);
         let title_ready=peer_ready&&!self.ssd_dirty&&self.manager_title_peer.as_ref()==Some(&peer)&&self.manager_titles.contains(&title);
-        enabled(self.manager_apply,title_ready);enabled(self.manager_home_refresh,title_ready);
+        enabled(self.manager_apply,ready);enabled(self.manager_home_refresh,title_ready);
         let observed=self.game_state["running"].as_array();
         let monitor=self.game_state["available"]==true&&self.game_state["monitor_ready"]==true;
         enabled(self.manager_launch,title_ready&&monitor&&self.game_state["starting"]==false&&observed.is_some_and(|a|a.is_empty()));
@@ -602,8 +612,8 @@ impl App{
     fn set_ssd(&mut self,v:Value){
         let source=if v["settings"].is_object(){"Saved title policy"}else if v["defaults"].is_object(){"Inherited default policy"}else{"No server policy; draft only"};
         let conflict=if v["conflict"]==true{"Conflict: latest policy reloaded. "}else{""};
-        set(self.ssd_status,&format!("{conflict}{source}. Revision {}. Refresh Home mount for saved settings; running policy shown below.",v["revision"]));
-        Self::fill_fields(&self.ssd_fields,&model::policy_values(&v),true);
+        set(self.ssd_status,&format!("{conflict}{source}. Revision {}. Close the game and refresh Home to apply; actual readers shown below.",v["revision"]));
+        Self::fill_fields(&self.ssd_fields,&model::saved_reader_values(&v),true);
         self.ssd_response=Some(v);self.ssd_dirty=false;
     }
     fn tick(&mut self){
@@ -621,6 +631,34 @@ impl App{
                     if text(self.manager_peer)!=previous{self.banana_reset();self.manager_title_peer=None;self.manager_titles.clear();self.manager_queue=Value::Null;self.game_state=Value::Null;set(self.game_status_label,"Game status not checked");}}
                 self.state=Some(v);
             },Err(e)=>{self.online=false;self.history.push(None,Instant::now());set(self.status,&format!("Management unavailable: {e}"));}}
+        }
+        if let Some(target)=self.live_target.clone(){
+            if self.online{
+                if let Some(r)=self.state.as_ref().and_then(model::live_report).filter(|r|model::same_live(r,&target)).cloned(){
+                    if let Some((id,sent))=self.live_pending.clone(){
+                        match r["ack_state"].as_u64(){
+                            Some(n @ 3..=6) if r["ack_id"].as_str()==Some(id.as_str())=>{
+                                self.live_pending=None;
+                                if n==3{Self::fill_fields(&self.ssd_fields,&model::live_reader_values(&r),true);self.ssd_dirty=false;self.live_target=Some(r.clone());}
+                                set(self.ssd_status,if n==3{"Applied — confirmed by PS5."}else{"PS5 rejected or cancelled the change. Review and retry."});
+                            }
+                            _ if sent.elapsed()>Duration::from_secs(8)=>{
+                                self.live_pending=None;
+                                set(self.ssd_status,"No matching acknowledgement. Reload live tuning before retrying.");
+                                self.live_target=None;self.ssd_response=None;self.ssd_dirty=false;set(self.ssd_save,"Save reader policy");
+                            }
+                            _=>{}
+                        }
+                    }else if !self.ssd_dirty&&model::live_reader_values(&r)!=model::live_reader_values(&target){
+                        Self::fill_fields(&self.ssd_fields,&model::live_reader_values(&r),true);self.ssd_dirty=false;self.live_target=Some(r.clone());
+                    }
+                }else{
+                    if self.live_pending.as_ref().is_some_and(|(_,sent)|sent.elapsed()>Duration::from_secs(8)){
+                        self.live_pending=None;
+                    }
+                    set(self.ssd_status,"Original live session is no longer available. Reload live tuning.");
+                }
+            }
         }
         while let Ok((kind,result))=self.replies.try_recv(){
             let game_poll=matches!(&kind,ResultKind::Manager(_,model::ManagerAction::GameStatus));
@@ -671,7 +709,7 @@ impl App{
                             }
                             self.banana_live=true;self.banana_fill();
                             let message=if section==0{"Saved on PS5. Check connection; other panels refresh on their next read."}
-                                else{"Saved on PS5. Runtime changes apply on the next appropriate Home refresh / install; server SSD policy stays authoritative."};
+                                else{"Saved on PS5. Runtime changes apply on the next appropriate Home refresh / install; server reader policy stays authoritative."};
                             set(self.banana_status,message);self.show_notice(message);
                         }
                         model::ManagerAction::BananaBrowse=>{
@@ -743,8 +781,16 @@ impl App{
                         }
                     }
                 }
+                ResultKind::LiveApply=>{
+                    if v["queued"]==true{
+                        if let Some(id)=v["command_id"].as_str(){
+                            self.live_pending=Some((id.to_owned(),Instant::now()));
+                            set(self.ssd_status,"Queued, waiting for PS5 acknowledgement.");
+                        }
+                    }
+                }
                 ResultKind::Ssd(title,quiet)=>{
-                    if title==text(self.ssd_title).trim()&&v["title_id"].as_str()==Some(title.as_str())&&(!quiet||!self.ssd_dirty){
+                    if self.live_target.is_none()&&title==text(self.ssd_title).trim()&&v["title_id"].as_str()==Some(title.as_str())&&(!quiet||!self.ssd_dirty){
                         let new=model::policy_signature(&v);
                         let message=v["native_home_refresh_message"].as_str().map(str::to_owned);
                         if !quiet||self.ssd_response.as_ref().map(model::policy_signature)!=Some(new){self.set_ssd(v);}
@@ -768,12 +814,14 @@ impl App{
             let peer=text(self.manager_peer);
             if self.manager_peers.contains(&peer){self.game_poll=self.submit(Job::Manager(peer,model::ManagerAction::GameStatus),true);}
         }
-        if self.current_page==PS5&&self.online&&!self.busy&&!self.ssd_dirty&&!self.ssd_inflight
+        if self.current_page==PS5&&self.live_target.is_none()&&self.online&&!self.busy&&!self.ssd_dirty&&!self.ssd_inflight
             &&Instant::now()>=self.next_policy&&unsafe{IsWindowVisible(self.hwnd)}!=0&&unsafe{IsIconic(self.hwnd)}==0{
-            self.next_policy=Instant::now()+Duration::from_secs(1);
+            self.next_policy=Instant::now()+Duration::from_secs(5);
             let title=text(self.ssd_title).trim().to_owned();
-            if self.ssd_response.as_ref().is_some_and(|v|v["title_id"]==title){
-                self.ssd_inflight=self.submit(Job::GetSsd(title,true),true);
+            // Load the selected/default policy even when there is no active game.
+            if !title.is_empty() {
+                let initial=!self.ssd_response.as_ref().is_some_and(|v|v["title_id"]==title);
+                self.ssd_inflight=self.submit(Job::GetSsd(title,!initial),!initial);
             }
         }
         self.refresh_buttons();self.render();
@@ -802,6 +850,7 @@ impl App{
     fn command(&mut self,id:usize,code:u32){
         if id==NAV&&code==LBN_SELCHANGE as u32{if let Some(i)=selected(self.nav){self.page(i);}return;}
         if id==SSD_TITLE&&code==COMBO_CHANGE{
+            if self.live_target.is_some(){return;}
             if self.ssd_dirty {
                 if !confirm(self.hwnd,"Discard unsaved title policy edits?") {
                     if let Some(old)=self.ssd_response.as_ref().and_then(|v|v["title_id"].as_str()){choose(self.ssd_title,old);}
@@ -812,7 +861,7 @@ impl App{
             }
             self.refresh_buttons();return;
         }
-        if id>=SSD_FIELD&&id<SSD_FIELD+5{
+        if id>=SSD_FIELD&&id<SSD_FIELD+self.ssd_fields.len(){
             if code==EN_CHANGE as u32||code==COMBO_CHANGE||code==BN_CLICKED as u32{self.ssd_dirty=true;self.refresh_buttons();}return;
         }
         if id==BANANA_SECTION&&code==COMBO_CHANGE{
@@ -837,7 +886,7 @@ impl App{
                 else if (BANANA_FIELD..BANANA_FIELD+96).contains(&base){self.banana_fields.get((base-BANANA_FIELD)/32).and_then(|g|g.get((base-BANANA_FIELD)%32))}else{None};
             if let Some(f)=field{if let Some((lo,hi))=f.range{if let Ok(current)=text(f.input).parse::<u64>(){
                 let next=(if up{current.saturating_add(1)}else{current.saturating_sub(1)}).clamp(lo,hi);
-                choose(f.input,&next.to_string());if (SSD_FIELD..SSD_FIELD+5).contains(&base){self.ssd_dirty=true;}
+                choose(f.input,&next.to_string());if (SSD_FIELD..SSD_FIELD+self.ssd_fields.len()).contains(&base){self.ssd_dirty=true;}
             }}}
             self.refresh_buttons();return;
         }
@@ -890,10 +939,7 @@ impl App{
                 }
             }
             MANAGER_APPLY=>{
-                let peer=text(self.manager_peer);let title=text(self.ssd_title);
-                if !self.ssd_dirty&&self.manager_title_peer.as_ref()==Some(&peer)&&self.manager_titles.contains(&title)&&confirm(self.hwnd,&format!("Ask PS5 {peer} to prepare the existing SSD plan for {title}? The PS5 and server enforce the current source, capacity and lease checks.")){
-                    self.submit(Job::Manager(peer,model::ManagerAction::Apply(title)),false);
-                }
+                self.page(IO);
             }
             GRAPH_TYPE=>{self.graph_latency=!self.graph_latency;set(self.graph_button,if self.graph_latency{"Show throughput"}else{"Show latency"});self.render();}
             LOAD_SERVER=>{if !self.config_dirty()||confirm(self.hwnd,"Discard unsaved server settings?"){if let Some(v)=self.state.as_ref().map(|v|v["settings"].clone()){self.set_config(v);}}}
@@ -932,11 +978,13 @@ impl App{
             PARENT=>{let path=self.folder_result["parent"].as_str().map(str::to_owned);self.submit(Job::Browse(path),false);}
             BROWSE_LIST if code==LBN_DBLCLK as u32=>{if let Some(path)=selected(self.folders).and_then(|i|self.folder_result["entries"].get(i)).and_then(|v|v["path"].as_str()).map(str::to_owned){self.submit(Job::Browse(Some(path)),false);}}
             USE_FOLDER=>{if let Some(path)=selected(self.folders).and_then(|i|self.folder_result["entries"].get(i)).and_then(|v|v["path"].as_str()).or_else(||self.folder_result["path"].as_str()){set(self.library_path,path);self.show_notice("Folder selected. Add / update, then Save roots.");}}
-            SSD_LOAD=>{if self.ssd_dirty&&!confirm(self.hwnd,"Discard unsaved title policy edits?"){return;}let title=text(self.ssd_title).trim().to_owned();if !self.ssd_inflight{self.ssd_inflight=self.submit(Job::GetSsd(title,false),false);}}
-            SSD_SAVE=>{if self.ssd_inflight{return;}if let Some(v)=&self.ssd_response{
+            SSD_LOAD=>{if self.live_pending.is_some(){return;}if self.ssd_dirty&&!confirm(self.hwnd,"Discard unsaved title policy edits?"){return;}self.live_target=None;self.ssd_dirty=false;set(self.ssd_save,"Save reader policy");let title=text(self.ssd_title).trim().to_owned();if !self.ssd_inflight{self.ssd_inflight=self.submit(Job::GetSsd(title,false),false);}}
+            SSD_SAVE=>{if self.ssd_inflight||self.live_pending.is_some(){return;}
+                if let Some(v)=&self.ssd_response{
                 let title=text(self.ssd_title).trim().to_owned();if v["title_id"]!=title{return;}
-                if let Some(rev)=v["revision"].as_u64().and_then(|n|u32::try_from(n).ok()){match self.read_fields(&self.ssd_fields,&model::policy_values(v),true){
-                    Ok(policy)=>{
+                if let Some(rev)=v["revision"].as_u64().and_then(|n|u32::try_from(n).ok()){match self.read_fields(&self.ssd_fields,&model::saved_reader_values(v),true){
+                    Ok(reader)=>{
+                        let policy=model::with_saved_readers(v,reader);
                         let peer=text(self.manager_peer);
                         let refresh=if policy!=model::policy_values(v)&&self.manager_title_peer.as_ref()==Some(&peer)&&self.manager_titles.contains(&title){Some(peer)}else{None};
                         self.ssd_inflight=self.submit(Job::SaveSsd(title,rev,policy,refresh),false);

@@ -131,11 +131,13 @@ fn usb_index_header(path:&Path) -> io::Result<([u8;128],u64)> {
     Ok((header,len))
 }
 
-/// Only the selected, present USB source of an installed Dual title.
+/// Each independently verified, present USB source of an installed FREE title.
 pub(crate) fn usb_mounts(tid:&str) -> Vec<String> {
     use std::io::Read;
 
-    let selected = (|| -> Option<String> {
+    let mut selected = Vec::new();
+    for locator in ["banana-replicas.bin", "banana-replicas-2.bin"] {
+    let source = (|| -> Option<String> {
         let owner = read_record(tid).ok()?;
 
         if owner["status"] != "installed"
@@ -163,7 +165,7 @@ pub(crate) fn usb_mounts(tid:&str) -> Vec<String> {
 
         let mut b = Vec::new();
 
-        usb_open_input(&app0.join("banana-replicas.bin"))
+        usb_open_input(&app0.join(locator))
             .ok()?
             .take((1058 + 4096 * 56 + 1) as u64)
             .read_to_end(&mut b)
@@ -197,7 +199,11 @@ pub(crate) fn usb_mounts(tid:&str) -> Vec<String> {
         Some(alias.to_owned())
     })();
 
-    selected.into_iter().collect()
+        if let Some(alias)=source {
+            if !selected.contains(&alias) { selected.push(alias); }
+        }
+    }
+    selected
 }
 
 fn read_record(tid:&str)->io::Result<Value>{if !valid_tid(tid){return Err(error("invalid network title"))}network::read_json_file(&record(tid),65536)}
@@ -234,6 +240,17 @@ fn copy_libs(src:&Path,dst:&Path,filter_full:bool,from_fakelib2:bool)->io::Resul
         if ty.is_symlink(){return Err(error("symlink in game library cache"))}
         if ty.is_dir(){copy_libs(&p,&out,filter_full,from_fakelib2)?;}else if ty.is_file(){let name=e.file_name();let name=name.to_string_lossy();if name.eq_ignore_ascii_case("libSceAmpr.sprx")||(filter_full&&(name.eq_ignore_ascii_case("libkernel.sprx")||(!from_fakelib2&&name.eq_ignore_ascii_case("libSceSaveData.native.sprx")))){continue}let b=fs::read(&p)?;atomic_bytes(&out,&b,0o777)?;}
     }Ok(())
+}
+// A second source must be a different mounted USB alias, not a second
+// directory on the same drive. Never stage an unverified second source.
+fn remove_usb_locator(app0:&Path,name:&str)->io::Result<()> {
+    let path=app0.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink()=>fs::remove_file(path),
+        Ok(_)=>Err(error("Unsafe stale USB locator")),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
+        Err(e)=>Err(e),
+    }
 }
 fn usb_candidates(state:&State,tid:&str)->Vec<PathBuf>{
     let candidates:Vec<PathBuf>=state.games.lock().unwrap().iter()
@@ -274,8 +291,12 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str,requir
     let saved_title_settings=if require_server_policy {
         crate::dual_free::strict_saved_text_for_title(peer,tid)?
     } else { crate::dual_free::saved_text_for_title(peer,tid) };
-    let ssd_enabled = crate::ssd_idle::staged_bounds(&saved_title_settings)
-        .is_ok_and(|bounds| bounds.is_some());
+    // Keep old cached data intact, but never activate its policy in 6.0 FREE.
+    let mut saved_title_settings=saved_title_settings.lines().filter(|line|
+        !line.starts_with("ssd=") && !line.starts_with("ssd_") && !line.starts_with("telemetry=")
+    ).collect::<Vec<_>>().join("\n");
+    saved_title_settings.push_str("\nssd=0\ntelemetry=0\n");
+    let ssd_enabled=false;
     let mut verified_archive: Option<[u8;16]> = None;
     let ip=peer.ip().octets();let prefix=network::string(cfg,"remote_root")?.as_bytes();
     if prefix.len()>4000{return Err(error("network path exceeds runtime limit"))}
@@ -332,9 +353,30 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str,requir
     atomic_bytes(&app0.join("banana-io.stats"),
         &[0u8; crate::ssd_control_wire::IO_SNAPSHOT_LEN * 2], 0o644)?;
     let flags=if split {
-        let plan=network::split_plan(cfg,app0,&usb_candidates(state,tid),||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
-        atomic_bytes(&app0.join("banana-replicas.bin"),&network::usb_runtime_locator(&plan)?,0o644)?;
-        verified_archive = plan.get(16..32).and_then(|bytes| bytes.try_into().ok());
+        let candidates=usb_candidates(state,tid);
+        let plan=network::split_plan(cfg,app0,&candidates,||state.mutation_hold()).map_err(|e|{log!("USB preflight {tid}: {e}");e})?;
+        let locator=network::usb_runtime_locator(&plan)?;
+        let archive:[u8;16]=plan[16..32].try_into().map_err(|_|error("Invalid archive identity"))?;
+        let (staged_header,_)=usb_index_header(&app0.join("ampr_zstd.index"))?;
+        let (_,alias)=usb_locator_root(&locator,&staged_header).ok_or_else(||error("Invalid first USB locator"))?;
+        let remaining:Vec<_>=candidates.into_iter().filter(|p|!p.starts_with(Path::new(alias))).collect();
+        let second=if remaining.is_empty(){None}else{
+            match network::split_plan(cfg,app0,&remaining,||state.mutation_hold()) {
+                Ok(plan)=>Some(network::usb_runtime_locator(&plan)?),
+                Err(e) if state.mutation_hold()=>return Err(e),
+                Err(e)=>{log!("USB2 preflight {tid}: {e}");None}
+            }
+        };
+        if state.mutation_hold(){return Err(error("Close active game first"))}
+        remove_usb_locator(app0,"banana-replicas-2.bin")?;
+        if let Some(second)=second {
+            let (_,other)=usb_locator_root(&second,&staged_header).ok_or_else(||error("Invalid second USB locator"))?;
+            if alias==other {return Err(error("USB sources must have distinct aliases"))}
+            atomic_bytes(&app0.join("banana-replicas-2.bin"),&second,0o644)?;
+            log!("USB2 verified {tid}: {other}");
+        }
+        atomic_bytes(&app0.join("banana-replicas.bin"),&locator,0o644)?;
+        verified_archive = Some(archive);
         atomic_bytes(&app0.join("banana-dual.stats"),&[32u8;192],0o644)?;
         atomic_bytes(&app0.join("banana-dual.conf"),saved_title_settings.as_bytes(),0o644)?;
         atomic_bytes(&app0.join("banana-dual.active"),&[32u8;192],0o644)?;
@@ -342,16 +384,8 @@ fn prepare_runtime(state:&State,split:bool,app0:&Path,cfg:&Value,tid:&str,requir
     } else {
         // A newly prepared Single mount must not retain an old
         // Dual source locator from a reused staging cache.
-        let locator = app0.join("banana-replicas.bin");
-
-        match fs::symlink_metadata(&locator) {
-            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
-                fs::remove_file(&locator)?;
-            }
-            Ok(_) => return Err(error("Unsafe stale USB locator")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        remove_usb_locator(app0,"banana-replicas.bin")?;
+        remove_usb_locator(app0,"banana-replicas-2.bin")?;
 
         // Single uses the shared settings for SSD assist, telemetry and I/O monitoring.
         let saved=saved_title_settings;
@@ -757,13 +791,19 @@ fn io_sample(dir: &Path) -> io::Result<Value> {
             "interval_errors": r.interval.errors, "interval_latency_us": r.interval.latency_us
         })
     };
-    Ok(json!({
+    let mut result=json!({
         "available": true, "age_ms": age_ms, "session": s.session.to_string(),
         "sample_us": s.sample_us, "span_us": s.span_us,
         "active_mode": s.active_mode, "usb_state": s.usb_state,
         "ssd_gate": crate::ssd_control_wire::ssd_gate_reason(s.ssd_gate),
-        "lan": row(0), "usb": row(1), "ssd": row(2)
-    }))
+        "lan": row(0), "usb": row(1)
+    });
+    if bytes.starts_with(b"MIO3"){
+        result["usb2"]=row(2);
+        result["source_layout"]=json!("lan_usb1_usb2");
+        result.as_object_mut().unwrap().remove("ssd_gate");
+    }else{result["ssd"]=row(2);}
+    Ok(result)
 }
 
 pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
@@ -860,13 +900,7 @@ fn preparation_file(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn staged_ssd_enabled(tid: &str) -> bool {
-    active_path(tid)
-        .and_then(|path| preparation_file(&path.join("banana-dual.conf"), 4096).ok())
-        .and_then(|bytes| std::str::from_utf8(&bytes).ok()
-            .and_then(|text| crate::ssd_idle::staged_bounds(text).ok().flatten()))
-        .is_some()
-}
+fn staged_ssd_enabled(_: &str) -> bool {false}
 
 fn prepare_registered(
     state: &State,

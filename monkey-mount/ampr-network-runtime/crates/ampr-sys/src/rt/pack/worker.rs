@@ -1350,7 +1350,7 @@ pub(crate) mod dual_readers {
 
 
 
-    use ampr_format::control_wire::{EngineStatus, EngineTuning};
+    use ampr_format::control_wire::{MultiStatus, MultiTuning, EngineTuning};
     use crate::rt::banana_network as net;
     use crate::rt::banana_network::source_policy::reader_plan;
 
@@ -1370,131 +1370,114 @@ pub(crate) mod dual_readers {
     static THREADS: [AtomicPtr<c_void>; COUNT] =
         [const { AtomicPtr::new(core::ptr::null_mut()) }; COUNT];
     static CAPACITY: AtomicU32 = AtomicU32::new(0);
-    static USB_PRESENT: AtomicBool = AtomicBool::new(false);
+    static USB_PRESENT: AtomicU32 = AtomicU32::new(0);
     // Zero is a valid tuning word; store word+1, zero means staged config.
-    static TUNING: AtomicU32 = AtomicU32::new(0);
+    static TUNING: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-    fn tuning() -> EngineTuning {
+    fn tuning() -> MultiTuning {
         let n = TUNING.load(Ordering::Acquire);
-        if n != 0 {
-            return EngineTuning::decode(u64::from(n - 1)).expect("validated tuning");
+        if n!=0 {return MultiTuning::decode(n-1).expect("validated tuning");}
+        let c=dual_config();
+        let mask=USB_PRESENT.load(Ordering::Acquire);
+        let make=|settings:crate::rt::banana_network::free_adaptive::FreeSettings,lanes:u32,enabled:bool,windows:u32|EngineTuning{
+            lan:c.lan_lanes,ssd:1,usb:lanes,usb_reader:enabled,usb_filler:false,ssd_assist:false,
+            adaptive:settings.adaptive,min_mib:settings.min_bytes>>20,
+            initial_mib:settings.initial_bytes>>20,max_mib:settings.max_bytes>>20,batch_windows:windows
+        };
+        MultiTuning{usb:[make(c.usb,c.usb_lanes,c.usb_reader && mask&1!=0,c.usb_batch_windows),
+            make(c.usb2,c.usb2_lanes,c.usb2_reader && mask&2!=0,c.usb2_batch_windows)],lan_batch_mib:c.lan_batch_mib,lan_batch_windows:c.lan_batch_windows}
+    }
+
+    fn healthy()->u32 {
+        USB_PRESENT.load(Ordering::Acquire)
+            & (u32::from(net::usb_direct_healthy_for(0)) | (u32::from(net::usb_direct_healthy_for(1))<<1))
+    }
+
+    fn desired(t:MultiTuning)->[u32;3]{
+        let mut requested=t.wanted();
+        let mask=healthy();
+        for source in 0..2 {
+            if mask&(1<<source)==0 {requested[source+1]=0;}
         }
-        let c = dual_config();
-        EngineTuning { lan:c.lan_lanes, ssd:c.ssd_lanes, usb:c.usb_lanes,
-            usb_reader:c.usb_reader, usb_filler:false,
-            ssd_assist:c.ssd, adaptive:c.usb.adaptive, min_mib:c.usb.min_bytes >> 20,
-            initial_mib:c.usb.initial_bytes >> 20, max_mib:c.usb.max_bytes >> 20, batch_windows:c.usb_batch_windows }
+        requested
     }
 
-    fn desired(t: EngineTuning) -> [u32;3] {
-        [t.lan, if t.ssd_assist { t.ssd } else { 0 },
-            if t.usb_reader && USB_PRESENT.load(Ordering::Acquire) && net::usb_direct_healthy() { t.usb } else { 0 }]
-    }
-
-    fn assigned(t: EngineTuning) -> [u32;3] {
-        reader_plan(CAPACITY.load(Ordering::Acquire), desired(t))
+    fn assigned(t:MultiTuning)->[u32;3]{
+        reader_plan(CAPACITY.load(Ordering::Acquire),desired(t))
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Role { Lan, Ssd, Usb, Parked }
+    enum Role { Lan, Usb(usize), Parked }
 
-    // All admission callers hold PACK_M. The slot is permanently assigned
-    // to its source between policy changes, not chosen for each window.
-    fn role(slot: u32) -> Role {
-        let [lan,ssd,usb] = assigned(tuning());
-        if slot < lan { Role::Lan }
-        else if slot < lan + ssd { Role::Ssd }
-        else if slot < lan + ssd + usb { Role::Usb }
-        else { Role::Parked }
+    // All admission callers hold PACK_M. The source of an accepted read
+    // remains fixed even when a later live command parks or reassigns its slot.
+    fn role(slot:u32)->Role{
+        let [lan,usb1,usb2]=assigned(tuning());
+        if slot<lan {Role::Lan}
+        else if slot<lan+usb1 {Role::Usb(0)}
+        else if slot<lan+usb1+usb2 {Role::Usb(1)}
+        else {Role::Parked}
     }
 
-    pub(crate) fn lan_reader_enabled(slot: u32) -> bool { role(slot) == Role::Lan }
-    pub(crate) fn ssd_reader_enabled(slot: u32) -> bool { role(slot) == Role::Ssd }
-    pub(crate) fn usb_reader_enabled(slot: u32) -> bool { role(slot) == Role::Usb }
-    // Caller holds PACK_M, same tuning snapshot as the adaptive controller.
-    pub(crate) fn usb_batch_windows() -> usize { tuning().batch_windows as usize }
+    pub(crate) fn lan_reader_enabled(slot:u32)->bool {role(slot)==Role::Lan}
+    // Legacy, dormant SSD drain may not claim new work.
+    pub(crate) fn ssd_reader_enabled(_:u32)->bool {false}
+    pub(crate) fn usb_reader_enabled(slot:u32,source:usize)->bool {role(slot)==Role::Usb(source)}
+    pub(crate) fn lan_batch()->(usize,usize){
+        let t=tuning();((t.lan_batch_mib as usize)<<20,t.lan_batch_windows as usize)
+    }
+    pub(crate) fn usb_batch_windows(source:usize)->usize {tuning().usb[source].batch_windows as usize}
+    pub(crate) fn requested_reader_limits()->(u32,u32){(tuning().lan(),0)}
 
-    pub(crate) fn requested_reader_limits() -> (u32,u32) {
-        let t = tuning();
-        (t.lan,t.ssd)
+    pub(crate) fn engine_status()->MultiStatus{
+        let _g=PACK_M.lock();
+        let requested=tuning();
+        MultiStatus{requested,assigned:assigned(requested).map(|v|v as u8),
+            capacity:CAPACITY.load(Ordering::Acquire) as u8,
+            present:USB_PRESENT.load(Ordering::Acquire) as u8,healthy:healthy() as u8}
     }
 
-    pub(crate) fn engine_status() -> EngineStatus {
-        let _g = PACK_M.lock();
-        let requested = tuning();
-        let [lan,ssd,usb] = assigned(requested);
-        EngineStatus { requested, lan:lan as u8, ssd:ssd as u8, usb:usb as u8,
-            capacity:CAPACITY.load(Ordering::Acquire) as u8 }
-    }
-
-    fn usb_config(t: EngineTuning) -> net::DualConfig {
-        let mut c = dual_config();
-        c.usb.adaptive = t.adaptive;
-        c.usb.min_bytes = t.min_mib << 20;
-        c.usb.initial_bytes = t.initial_mib << 20;
-        c.usb.max_bytes = t.max_mib << 20;
-        c.usb_batch_windows = t.batch_windows;
+    fn usb_config(source:usize,t:EngineTuning)->net::DualConfig{
+        let mut c=dual_config();
+        if source==1 {c.usb=c.usb2;}
+        c.usb.adaptive=t.adaptive;
+        c.usb.min_bytes=t.min_mib<<20;c.usb.initial_bytes=t.initial_mib<<20;c.usb.max_bytes=t.max_mib<<20;
+        c.usb_batch_windows=t.batch_windows;
         c
     }
 
-    // Caller holds PACK_M. Refresh the adaptive controller only when its
-    // actual parameters change; no stale batch claim after a live update.
-    pub(crate) fn refresh_usb_adaptive(current: &mut Option<(u32, net::UsbAdaptive)>) -> bool {
-        let t = tuning();
-        let key = (t.encode().unwrap_or(0) as u32) & !0x1ff;
-        if current.as_ref().is_some_and(|(k,_)| *k == key) { return true; }
-        let Some(a) = net::UsbAdaptive::new(usb_config(t).usb) else { return false; };
-        *current = Some((key,a));
-        true
+    pub(crate) fn refresh_usb_adaptive(source:usize,current:&mut Option<(u32,net::UsbAdaptive)>)->bool{
+        let t=tuning().usb[source];
+        // Source identity is part of the controller key, even if settings match.
+        let key=((t.encode().unwrap_or(0) as u32)&!0x1ff)|source as u32;
+        if current.as_ref().is_some_and(|(k,_)|*k==key){return true;}
+        let Some(a)=net::UsbAdaptive::new(usb_config(source,t).usb)else{return false;};
+        *current=Some((key,a));true
     }
 
-    fn report_active() {
-        let status = engine_status();
-        dual_report_active(&usb_config(status.requested), u32::from(status.usb), u32::from(status.lan));
+    fn report_active(){
+        let status=engine_status();
+        dual_report_active(&usb_config(0,status.requested.usb[0]),
+            u32::from(status.assigned[1])+u32::from(status.assigned[2]),u32::from(status.assigned[0]));
     }
 
-    // Called only after all optional worker creation is finished.
-    // Reject a request that does not fit rather than silently pretending
-    // that parked/nonexistent threads became active.
-    pub(crate) fn apply_engine_tuning(t: EngineTuning) -> bool {
-        let Some(word) = t.encode() else { return false; };
-        if !usb_config(t).usb.valid() { return false; }
+    pub(crate) fn apply_multi_tuning(t:MultiTuning)->bool{
+        let Some(word)=t.encode()else{return false;};
+        if !(0..2).all(|i|usb_config(i,t.usb[i]).usb.valid()){return false;}
         {
-            let _g = PACK_M.lock();
-            if STATE.load(Ordering::Acquire) != READY || WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
-                return false;
-            }
-            if t.usb_reader && (!USB_PRESENT.load(Ordering::Acquire) || !net::usb_direct_healthy()) { return false; }
-            if t.ssd_assist && !dual_config().ssd { return false; }
-            if t.usb_filler { return false; }
-            if assigned(t) != desired(t) { return false; }
-            if !net::set_source_tuning(t.usb_reader,t.usb_filler,t.ssd_assist,t.usb as u8) { return false; }
-            TUNING.store(word as u32 + 1, Ordering::Release);
+            let _g=PACK_M.lock();
+            if STATE.load(Ordering::Acquire)!=READY || WORKER_STOP_REQUESTED.load(Ordering::Acquire){return false;}
+            if t.wanted()!=desired(t) || assigned(t)!=desired(t){return false;}
+            TUNING.store(word+1,Ordering::Release);
             DUAL_CV.notify_all();
         }
-        if !net::usb_filler_requested() { net::ssd::control_cancel_copy(); }
-        report_active();
-        true
+        report_active();true
     }
 
-    pub(crate) fn set_reader_limits(lan:u32,ssd:u32) -> bool {
-        let mut t = tuning(); t.lan=lan; t.ssd=ssd;
-        apply_engine_tuning(t)
-    }
-
-    pub(crate) fn apply_source_roles(reader:bool,filler:bool,assist:bool) -> bool {
-        let mut t = tuning(); t.usb_reader=reader; t.usb_filler=filler; t.ssd_assist=assist;
-        apply_engine_tuning(t)
-    }
-
-    fn usb_reader_state() -> u8 {
-        if !USB_PRESENT.load(Ordering::Acquire) || !net::usb_direct_healthy() {
-            1 // missing or failed; do not claim USB acceleration
-        } else if assigned(tuning())[2] != 0 {
-            2 // direct reader assigned
-        } else {
-            3 // present but parked / disabled
-        }
+    fn usb_reader_state()->u8{
+        if healthy()==0 {1}
+        else if assigned(tuning())[1..].iter().any(|&v|v!=0){2}
+        else {3}
     }
 
     // Legacy control helpers retained for compatibility. Live USB roles
@@ -1570,11 +1553,6 @@ pub(crate) mod dual_readers {
         {
             return;
         }
-        if config.ssd {
-            if let Some(index) = crate::rt::pack::zstd::zstd_index() {
-                crate::rt::banana_network::ssd::init(index);
-            }
-        }
         // Optional: without a spare thread the readers simply run unobserved.
         if crate::rt::thread_hooks::reserve(false) {
             let mut thread: *mut c_void = core::ptr::null_mut();
@@ -1604,9 +1582,7 @@ pub(crate) mod dual_readers {
                     if WORKER_STOP_REQUESTED.load(Ordering::Acquire) { return core::ptr::null_mut(); }
                     let r = role(SLOT);
                     let eligible = match r {
-                        Role::Lan | Role::Usb => unsafe { super::super::schedule::dual_head_locked(sp) }.is_some(),
-                        Role::Ssd => net::ssd::init_pending()
-                            || unsafe { super::super::schedule::dual_ssd_head_locked(sp) }.is_some(),
+                        Role::Lan | Role::Usb(_) => unsafe { super::super::schedule::dual_head_locked(sp) }.is_some(),
                         Role::Parked => false,
                     };
                     if eligible { break r; }
@@ -1617,18 +1593,7 @@ pub(crate) mod dual_readers {
             // A role update never moves an accepted window to another reader.
             match chosen {
                 Role::Lan => { adaptive=None; unsafe { super::super::fd_read::dual_drain_one_lan(sp,Some(SLOT)) }; }
-                Role::Ssd => {
-                    adaptive=None;
-                    if net::ssd::init_pending() {
-                        if let Some(index)=crate::rt::pack::zstd::zstd_index() { net::ssd::init(index); }
-                        if net::ssd::init_pending() {
-                            unsafe { crate::rt::sys::sceKernelUsleep(250_000) };
-                        } else {
-                            let _g=PACK_M.lock(); DUAL_CV.notify_all();
-                        }
-                    } else { unsafe { super::super::fd_read::dual_drain_one_ssd(sp,SLOT) }; }
-                }
-                Role::Usb => { unsafe { super::super::fd_read::dual_drain_one_usb(sp,SLOT,&mut adaptive) }; }
+                Role::Usb(source) => { unsafe { super::super::fd_read::dual_drain_one_usb(sp,SLOT,source,&mut adaptive) }; }
                 Role::Parked => {}
             }
         }
@@ -1646,15 +1611,14 @@ pub(crate) mod dual_readers {
         }
         let config=dual_config();
         let _=net::source_settings();
-        USB_PRESENT.store(net::usb_source_present(),Ordering::Release);
+        USB_PRESENT.store(net::usb_source_mask(),Ordering::Release);
         let mut count=0u32;
         // Preserve the single mandatory recovery reader, then reserve control
         // before optional reader slots. No copy thread in the game runtime.
         if config.free && !WORKER_STOP_REQUESTED.load(Ordering::Acquire) {
             // Do not reserve parked workers for a source that was not
             // provisioned at mount. Leave room for prepared decode workers.
-            let maximum=(4usize + if config.ssd {4} else {0}
-                + if USB_PRESENT.load(Ordering::Acquire) {4} else {0}).min(IO_SLOTS);
+            let maximum=(4usize+4*USB_PRESENT.load(Ordering::Acquire).count_ones() as usize).min(IO_SLOTS);
             for i in 0..maximum {
                 if i==1 { ensure_control(); }
                 let decode_room=WORKERS_CEILING.load(Ordering::Relaxed).min(4)
@@ -1703,7 +1667,7 @@ pub(crate) mod dual_readers {
         if error == 0 {
             CAPACITY.store(0, Ordering::Release);
             TUNING.store(0, Ordering::Release);
-            USB_PRESENT.store(false, Ordering::Release);
+            USB_PRESENT.store(0, Ordering::Release);
             STATE.store(NONE, Ordering::Release);
             CONTROL_STARTED.store(0, Ordering::Release);
         }

@@ -18,9 +18,18 @@ pub fn valid_path(path: &[u8]) -> bool {
 /// on any error; a partially received payload must never be treated as valid.
 pub fn request<T: Transport>(io: &mut T, id: u32, op: u32, path: &[u8],
     offset: u64, out: &mut [u8]) -> Result<u64> {
-    if !valid_path(path) || out.len() > MAX_READ
-        || !((op == 2 && offset == 0 && out.is_empty()) || op == 3)
-        || offset.checked_add(out.len() as u64).is_none() {
+    let len=out.len();
+    request_into(io,id,op,path,offset,len,None,|io|io.read_exact(out))
+}
+
+/// Read one exact response directly into caller-owned disjoint windows.
+/// The caller supplies the total length, and must consume exactly that many
+/// bytes in the callback. Any failure invalidates the connection.
+pub fn request_into<T:Transport>(io:&mut T,id:u32,op:u32,path:&[u8],offset:u64,
+    len:usize,expected_size:Option<u64>,receive:impl FnOnce(&mut T)->Result<()>) -> Result<u64> {
+    if !valid_path(path) || len > MAX_READ
+        || !((op == 2 && offset == 0 && len == 0) || op == 3)
+        || offset.checked_add(len as u64).is_none() {
         return Err(Error::Invalid);
     }
     let mut q = [0u8; 28];
@@ -29,7 +38,7 @@ pub fn request<T: Transport>(io: &mut T, id: u32, op: u32, path: &[u8],
     q[8..12].copy_from_slice(&id.to_be_bytes());
     q[12..20].copy_from_slice(&offset.to_be_bytes());
     q[20..24].copy_from_slice(&(path.len() as u32).to_be_bytes());
-    q[24..28].copy_from_slice(&(out.len() as u32).to_be_bytes());
+    q[24..28].copy_from_slice(&(len as u32).to_be_bytes());
     io.write_all(&q)?;
     io.write_all(path)?;
     let mut r = [0u8; 24];
@@ -38,9 +47,10 @@ pub fn request<T: Transport>(io: &mut T, id: u32, op: u32, path: &[u8],
     let reply_id = u32::from_be_bytes([r[8],r[9],r[10],r[11]]);
     let size = u64::from_be_bytes([r[12],r[13],r[14],r[15],r[16],r[17],r[18],r[19]]);
     let n = u32::from_be_bytes([r[20],r[21],r[22],r[23]]) as usize;
-    if &r[..4] != b"BNP2" || reply_id != id || status != 0 || n != out.len() ||
+    if &r[..4] != b"BNP2" || reply_id != id || status != 0 || n != len ||
         (op == 3 && offset + n as u64 > size) { return Err(Error::Io); }
-    io.read_exact(out)?;
+    if expected_size.is_some_and(|expected|size!=expected){return Err(Error::Invalid);}
+    receive(io)?;
     Ok(size)
 }
 
@@ -164,6 +174,16 @@ mod tests {
         assert_eq!(request(&mut f,7,3,b"a/b",off,&mut b),Ok(6u64<<30));
         assert_eq!(&f.sent[12..20],&off.to_be_bytes()); assert_eq!(&f.sent[28..31],b"a/b");
         assert_eq!(b,[42;8]);
+    }
+    #[test] fn scatter_only_after_verified_header() {
+        let mut f=fake(); let mut a=[0;3];let mut b=[0;5];
+        assert_eq!(request_into(&mut f,7,3,b"a",0,8,Some(6u64<<30),|io|{
+            io.read_exact(&mut a)?;io.read_exact(&mut b)
+        }),Ok(6u64<<30));
+        assert_eq!(a,[42;3]);assert_eq!(b,[42;5]);
+        let mut called=false;
+        assert!(request_into(&mut fake(),7,3,b"a",0,8,Some(1),|_|{called=true;Ok(())}).is_err());
+        assert!(!called);
     }
     #[test] fn refuses_bad_response() {
         for i in [0,7,11,23] { let mut f=fake(); f.reply[i]^=1;

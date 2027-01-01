@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 pub mod protocol;
 pub mod control_wire;
 pub mod control_sync;

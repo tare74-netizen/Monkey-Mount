@@ -6,6 +6,8 @@ use super::free_adaptive::FreeSettings;
 pub struct DualConfig {
     pub free: bool,
     pub lan_lanes: u32,
+    pub lan_batch_mib:u32,
+    pub lan_batch_windows:u32,
     pub ssd_lanes: u32,
     pub usb_reader: bool,
     pub usb_lanes: u32,
@@ -22,6 +24,10 @@ pub struct DualConfig {
     pub ssd_min_mib: u32,
     pub ssd_max_mib: u32,
     pub usb: FreeSettings,
+    pub usb2: FreeSettings,
+    pub usb2_reader: bool,
+    pub usb2_lanes: u32,
+    pub usb2_batch_windows: u32,
 }
 
 impl DualConfig {
@@ -30,7 +36,7 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, lan_batch_mib:1,lan_batch_windows:1,ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default(), usb2: FreeSettings::default(), usb2_reader:true, usb2_lanes:2, usb2_batch_windows:8 }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -58,10 +64,23 @@ impl DualConfig {
             match key.trim() {
                 "free" => c.free = flag()?,
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
+                "lan_batch_mib" => c.lan_batch_mib=u32::try_from(n).ok().filter(|v|matches!(*v,1|2|4))?,
+                "lan_batch_windows" => c.lan_batch_windows=u32::try_from(n).ok().filter(|v|matches!(*v,1|2|4|8|16|32))?,
                 "ssd_lanes" => c.ssd_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "usb_reader" => c.usb_reader = flag()?,
                 "usb_lanes" => c.usb_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "usb_batch_windows" => c.usb_batch_windows = u32::try_from(n).ok().filter(|v| (4..=32).contains(v) && *v % 4 == 0)?,
+                "usb2_reader" => c.usb2_reader = flag()?,
+                "usb2_lanes" => c.usb2_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
+                "usb2_batch_windows" => c.usb2_batch_windows = u32::try_from(n).ok().filter(|v| (4..=32).contains(v) && *v % 4 == 0)?,
+                "usb2_adaptive" => c.usb2.adaptive = flag()?,
+                "usb2_initial" => c.usb2.initial_bytes = u32::try_from(n).ok()?,
+                "usb2_min" => c.usb2.min_bytes = u32::try_from(n).ok()?,
+                "usb2_max" => c.usb2.max_bytes = u32::try_from(n).ok()?,
+                "usb2_grow_ms" => c.usb2.grow_ns = n.checked_mul(1_000_000)?,
+                "usb2_shrink_ms" => c.usb2.shrink_ns = n.checked_mul(1_000_000)?,
+                "usb2_fill" => c.usb2.fill_percent = u32::try_from(n).ok()?,
+                "usb2_gap_mib" => c.usb2.seek_gap_bytes = n.checked_mul(1 << 20)?,
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
@@ -95,7 +114,7 @@ impl DualConfig {
             return None;
         }
 
-        c.usb.valid().then_some(c)
+        (c.usb.valid() && c.usb2.valid()).then_some(c)
     }
 }
 

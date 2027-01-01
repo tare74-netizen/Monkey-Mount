@@ -456,12 +456,16 @@ pub(crate) unsafe fn claim_dual_lan_locked(
 ///
 /// Claims contiguous ranges from the same volume.
 /// Returns pipeline indices in physical read order.
-pub(crate) unsafe fn claim_dual_usb_locked(
+pub(crate) unsafe fn claim_dual_usb_locked(state:*mut PackState,limit:usize,claimed:&mut[u32])->usize{
+    unsafe{claim_dual_batch_locked(state,limit,claimed,3)}
+}
+pub(crate) unsafe fn claim_dual_batch_locked(
     state: *mut PackState,
     limit: usize,
     claimed: &mut [u32],
+    claim:u8,
 ) -> usize {
-    if limit == 0 || claimed.is_empty() {
+    if limit == 0 || claimed.is_empty() || !matches!(claim,2|3) {
         return 0;
     }
 
@@ -483,7 +487,7 @@ pub(crate) unsafe fn claim_dual_usb_locked(
             return 0;
         };
 
-        (*state).pipelines[first].dual_claim = 3;
+        (*state).pipelines[first].dual_claim = claim;
         claimed[0] = first as u32;
 
         let mut count = 1;
@@ -529,7 +533,7 @@ pub(crate) unsafe fn claim_dual_usb_locked(
                 break;
             };
 
-            (*state).pipelines[index].dual_claim = 3;
+            (*state).pipelines[index].dual_claim = claim;
             claimed[count] = index as u32;
 
             count += 1;

@@ -141,10 +141,80 @@ impl EngineStatus {
     }
 }
 
+// MCS6: LAN + two independent USB readers; no SSD/cache role.
+// Reuse the canonical size word twice, rejecting all legacy SSD/fill bits.
+pub const CMD_MULTI_TUNING: u8 = 11;
+pub const MULTI_STATUS_LEN: usize = 14;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MultiTuning {
+    pub usb: [EngineTuning; 2],
+    pub lan_batch_mib:u32,
+    pub lan_batch_windows:u32,
+}
+impl MultiTuning {
+    pub fn encode(self) -> Option<u64> {
+        let [a,b]=self.usb;
+        if a.lan!=b.lan || [a,b].iter().any(|t| t.ssd!=1 || t.ssd_assist || t.usb_filler) {return None;}
+        // The existing BNP2 exact READ limit is 4 MiB. Bits 25..29
+        // were reserved in USB1's word; USB2 stays exactly canonical.
+        let size=[1,2,4].iter().position(|&n|n==self.lan_batch_mib)?;
+        let windows=[1,2,4,8,16,32].iter().position(|&n|n==self.lan_batch_windows)?;
+        let code=(size*6+windows) as u64;
+        Some(a.encode()? | (code<<25) | (b.encode()? << 32))
+    }
+    pub fn decode(n:u64)->Option<Self>{
+        let code=((n>>25)&31) as usize;
+        let v=Self{usb:[EngineTuning::decode(n & 0xffff_ffff & !(31<<25))?,EngineTuning::decode(n>>32)?],
+            lan_batch_mib:*[1,2,4].get(code/6)?,lan_batch_windows:[1,2,4,8,16,32][code%6]};
+        (v.encode()?==n).then_some(v)
+    }
+    pub fn lan(self)->u32 {self.usb[0].lan}
+    pub fn wanted(self)->[u32;3]{
+        [self.lan(),if self.usb[0].usb_reader {self.usb[0].usb}else{0},
+        if self.usb[1].usb_reader {self.usb[1].usb}else{0}]
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MultiStatus {
+    pub requested: MultiTuning,
+    pub assigned: [u8;3], // LAN, USB1, USB2
+    pub capacity: u8,
+    pub present: u8, // verified at mount
+    pub healthy: u8, // present and not failed
+}
+impl MultiStatus {
+    fn encode(self)->Option<[u8;MULTI_STATUS_LEN]>{
+        let requested=self.requested.wanted();
+        if self.capacity>10 || self.present&!3!=0 || self.healthy&!self.present!=0
+            || self.assigned.iter().zip(requested).any(|(&n,r)|u32::from(n)>r)
+            || self.assigned.iter().map(|&n|u32::from(n)).sum::<u32>()>u32::from(self.capacity)
+            || (self.capacity!=0 && self.assigned[0]==0)
+            || (self.healthy&1==0 && self.assigned[1]!=0)
+            || (self.healthy&2==0 && self.assigned[2]!=0) {return None;}
+        let mut b=[0;MULTI_STATUS_LEN];
+        b[..8].copy_from_slice(&self.requested.encode()?.to_be_bytes());
+        b[8..11].copy_from_slice(&self.assigned);
+        b[11]=self.capacity;b[12]=self.present;b[13]=self.healthy;
+        Some(b)
+    }
+    fn decode(b:&[u8])->Option<Self>{
+        if b.len()!=MULTI_STATUS_LEN{return None;}
+        let s=Self{requested:MultiTuning::decode(u64::from_be_bytes(b[..8].try_into().ok()?))?,
+            assigned:b[8..11].try_into().ok()?,capacity:b[11],present:b[12],healthy:b[13]};
+        s.encode()?;Some(s)
+    }
+}
+pub fn decode_multi_status(b:&[u8])->Option<MultiStatus>{
+    if b.get(..4)?!=b"MCS6"{return None;}
+    decode_policy_request(b)?;
+    MultiStatus::decode(b.get(b.len().checked_sub(MULTI_STATUS_LEN)?..)?)
+}
+
 fn engine_status_len(magic: &[u8]) -> Option<usize> {
     match magic {
         b"MCS3" => Some(LEGACY_ENGINE_STATUS_LEN),
         b"MCS5" => Some(ENGINE_STATUS_LEN),
+        b"MCS6" => Some(MULTI_STATUS_LEN),
         _ => None,
     }
 }
@@ -400,6 +470,16 @@ impl SyncRequest<'_> {
         Some(end)
     }
 
+    pub fn encode_with_multi(&self, policy:&PolicySnapshot,status:&MultiStatus,out:&mut[u8])->Option<usize>{
+        let tail=status.encode()?;
+        let n=self.encode_with_policy(policy,out)?;
+        let end=n.checked_add(MULTI_STATUS_LEN)?;
+        if end>MAX_BODY{return None;}
+        out.get_mut(n..end)?.copy_from_slice(&tail);
+        out[..4].copy_from_slice(b"MCS6");
+        Some(end)
+    }
+
     /// Explicit MCS2 encoding. Existing MCS1 remains unchanged.
     pub fn encode_with_policy(
         &self,
@@ -532,7 +612,11 @@ pub fn decode_policy_request(
     let n = policy_end.checked_sub(POLICY_LEN)?;
     let report = decode_request_body(b.get(..n)?, magic)?;
     let policy = PolicySnapshot::decode(b.get(n..policy_end)?)?;
-    if extended.is_some() {
+    if magic==b"MCS6" {
+        let v=MultiStatus::decode(b.get(policy_end..)?)?.requested;
+        if policy.lan_lanes!=v.lan() as u8 || policy.ssd_enabled || policy.cache_writable
+            || policy.update_during_game || report.learning_mode!=0 {return None;}
+    } else if extended.is_some() {
         let v = decode_engine_tail(magic, b.get(policy_end..)?)?.requested;
         if policy.lan_lanes != v.lan as u8 || policy.ssd_enabled != v.ssd_assist
             || policy.update_during_game != (v.ssd_assist && v.usb_filler)
@@ -634,6 +718,7 @@ impl SyncReply {
             }
             CMD_SOURCE_ROLES => decode_source_roles(self.argument).is_some(),
             CMD_ENGINE_TUNING => EngineTuning::decode(self.argument).is_some(),
+            CMD_MULTI_TUNING => MultiTuning::decode(self.argument).is_some(),
             CMD_SSD_CAPACITY => {
                 self.argument < u64::from(UNKNOWN_U32)
             }
@@ -2092,7 +2177,7 @@ pub const SSD_GATE_NO_CONTROL_SOCKET: u8 = 10;
 pub const SSD_GATE_WAITING_FOR_SERVER: u8 = 11;
 
 pub fn is_io_snapshot(b: &[u8]) -> bool {
-    b.starts_with(IO_MAGIC) || b.starts_with(b"MIO1")
+    b.starts_with(IO_MAGIC) || b.starts_with(b"MIO1") || b.starts_with(b"MIO3")
 }
 
 pub fn ssd_gate_reason(gate: u8) -> Option<&'static str> {
@@ -2223,7 +2308,7 @@ impl IoSnapshot {
 
     pub fn decode(b: &[u8]) -> Option<Self> {
         if b.len() != IO_SNAPSHOT_LEN || !is_io_snapshot(b)
-            || (&b[..4] == b"MIO1" && b[47] != SSD_GATE_UNKNOWN)
+            || ((&b[..4] == b"MIO1" || &b[..4] == b"MIO3") && b[47] != SSD_GATE_UNKNOWN)
         {
             return None;
         }
@@ -2633,5 +2718,45 @@ mod engine_tuning_tests {
         status.usb=3;
         status.lan=0;
         assert!(status.encode().is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod multi_usb_tests {
+    use super::*;
+    #[test]
+    fn multi_status_wire_is_not_legacy_ssd_status() {
+        let a=EngineTuning{lan:2,ssd:1,usb:2,usb_reader:true,usb_filler:false,ssd_assist:false,
+            adaptive:false,min_mib:4,initial_mib:24,max_mib:32,batch_windows:24};
+        let b=EngineTuning{usb:3,initial_mib:12,max_mib:16,batch_windows:8,adaptive:true,..a};
+        let status=MultiStatus{requested:MultiTuning{usb:[a,b],lan_batch_mib:4,lan_batch_windows:16},assigned:[2,2,3],capacity:10,present:3,healthy:3};
+        let r=SyncRequest{archive:[7;16],session:11,sequence:1,ack_id:0,ack_state:ACK_NONE,
+            active_mode:2,usb_state:2,learning_mode:0,used_blocks:UNKNOWN_U32,
+            min_mib:UNKNOWN_U32,target_mib:UNKNOWN_U32,max_mib:UNKNOWN_U32,
+            free_bytes:UNKNOWN_U64,build_done:0,build_total:0,root:b"fixture"};
+        let policy=PolicySnapshot{ssd_enabled:false,update_during_game:false,automatic_mode:false,
+            cache_writable:false,lan_source:SOURCE_UNKNOWN,usb_source:SOURCE_UNKNOWN,
+            lan_lanes:2,usb_adaptive:SETTING_UNKNOWN,min_mib:UNKNOWN_U32,initial_mib:UNKNOWN_U32,max_mib:UNKNOWN_U32};
+        let mut bytes=[0;MAX_BODY];
+        let n=r.encode_with_multi(&policy,&status,&mut bytes).unwrap();
+        assert_eq!(decode_policy_request(&bytes[..n]),Some((r,policy)));
+        assert_eq!(decode_multi_status(&bytes[..n]),Some(status));
+        assert!(decode_engine_status(&bytes[..n]).is_none());
+        for len in 0..n{assert!(decode_multi_status(&bytes[..len]).is_none());}
+        bytes[n-1]=1; // source 2 cannot be assigned after loss of health
+        assert!(decode_multi_status(&bytes[..n]).is_none());
+    }
+    #[test]
+    fn two_independent_usb_words() {
+        let a=EngineTuning{lan:2,ssd:1,usb:4,usb_reader:true,usb_filler:false,ssd_assist:false,
+            adaptive:false,min_mib:4,initial_mib:24,max_mib:32,batch_windows:24};
+        let b=EngineTuning{usb:3,initial_mib:12,max_mib:16,batch_windows:8,adaptive:true,..a};
+        let m=MultiTuning{usb:[a,b],lan_batch_mib:4,lan_batch_windows:16};
+        assert_eq!(MultiTuning::decode(m.encode().unwrap()),Some(m));
+        let status=MultiStatus{requested:m,assigned:[2,4,3],capacity:10,present:3,healthy:3};
+        assert_eq!(MultiStatus::decode(&status.encode().unwrap()),Some(status));
+        assert!(MultiStatus{healthy:1,..status}.encode().is_none());
+        assert!(MultiTuning{usb:[a,EngineTuning{ssd_assist:true,..b}],..m}.encode().is_none());
     }
 }

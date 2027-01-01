@@ -1886,7 +1886,7 @@ pub const SSD_GATE_NO_CONTROL_SOCKET: u8 = 10;
 pub const SSD_GATE_WAITING_FOR_SERVER: u8 = 11;
 
 pub fn is_io_snapshot(b: &[u8]) -> bool {
-    b.starts_with(IO_MAGIC) || b.starts_with(b"MIO1")
+    b.starts_with(IO_MAGIC) || b.starts_with(b"MIO1") || b.starts_with(b"MIO3")
 }
 
 pub fn ssd_gate_reason(gate: u8) -> Option<&'static str> {
@@ -2017,7 +2017,7 @@ impl IoSnapshot {
 
     pub fn decode(b: &[u8]) -> Option<Self> {
         if b.len() != IO_SNAPSHOT_LEN || !is_io_snapshot(b)
-            || (&b[..4] == b"MIO1" && b[47] != SSD_GATE_UNKNOWN)
+            || ((&b[..4] == b"MIO1" || &b[..4] == b"MIO3") && b[47] != SSD_GATE_UNKNOWN)
         {
             return None;
         }

@@ -141,6 +141,7 @@ use crate::telemetry_queue::{MAX_EVENT_BYTES, SubmitResult, TelemetrySender};
 
 #[derive(Clone)]
 pub struct ControlDispatcher {
+    readers_only:bool,
     telemetry: TelemetrySender,
     settings: Option<std::sync::Arc<crate::ssd_settings::Store>>,
     sync: std::sync::Arc<std::sync::Mutex<crate::control_sync::SyncRegistry>>,
@@ -157,6 +158,7 @@ pub struct ControlDispatcher {
 impl ControlDispatcher {
     pub fn new(telemetry: TelemetrySender) -> Self {
         Self {
+            readers_only:false,
             telemetry,
             settings: None,
             sync: Default::default(),
@@ -165,6 +167,7 @@ impl ControlDispatcher {
         }
     }
 
+    pub fn readers_only(mut self)->Self{self.readers_only=true;self}
     pub fn with_ssd_settings(mut self, store: std::sync::Arc<crate::ssd_settings::Store>) -> Self {
         self.settings = Some(store);
         self
@@ -205,6 +208,7 @@ impl ControlDispatcher {
     /// CONTROL handler only: validated stream input, no synchronous reply.
     /// Full queues keep their existing separate overflow counters.
     pub(crate) fn submit_stream(&self, body: Vec<u8>) -> SubmitResult {
+        if self.readers_only { return SubmitResult::Invalid; }
         self.telemetry.submit(body)
     }
 
@@ -220,6 +224,10 @@ impl ControlDispatcher {
         request: Request,
         peer: std::net::IpAddr,
     ) -> Reply {
+        if self.readers_only && matches!(classify_control(&request),
+            Ok(Some(ControlOperation::SsdPlan|ControlOperation::Inventory|ControlOperation::Build))){
+            return Reply::error(STATUS_INVALID);
+        }
         match classify_control(&request) {
             Ok(Some(ControlOperation::EngineSettings)) => {
                 let Ok(mut registry)=self.sync.try_lock() else { return Reply::error(STATUS_OVERFLOW); };
@@ -246,8 +254,8 @@ impl ControlDispatcher {
                     let Some(report) = crate::control_wire::IoSnapshot::decode(&request.payload)
                     else { return Reply::error(STATUS_INVALID); };
                     let accepted = match self.sync.try_lock() {
-                        Ok(registry) => registry.accepts_io(
-                            peer, &report, std::time::Instant::now()
+                        Ok(registry) => registry.accepts_source_io(
+                            peer, &report, std::time::Instant::now(),request.payload.starts_with(b"MIO3")
                         ),
                         Err(_) => return Reply::error(STATUS_OVERFLOW),
                     };
@@ -265,6 +273,7 @@ impl ControlDispatcher {
                         Err(_) => Reply::error(STATUS_OVERFLOW),
                     };
                 }
+                if self.readers_only{return Reply::error(STATUS_INVALID);}
                 // MTS3 is reserved for the validated server-side stream
                 // adapter. An OP9 client cannot spoof stream provenance.
                 if request.payload.len() > MAX_EVENT_BYTES

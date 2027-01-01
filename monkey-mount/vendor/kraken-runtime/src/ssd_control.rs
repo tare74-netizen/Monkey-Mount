@@ -120,7 +120,7 @@ pub(crate) fn settings_exchange(endpoint: SocketAddrV4, request: &serde_json::Va
     let _guard = SETTINGS_EXCHANGE.lock().map_err(|_| error("Settings exchange lock poisoned"))?;
     let mut transport = TcpControl::connect(endpoint)?;
     let body = serde_json::to_vec(request).map_err(io::Error::other)?;
-    if body.len() > 1024 { return Err(error("SSD settings too large")); }
+    if body.len() > 2048 { return Err(error("SSD settings too large")); }
     let body = transport.request(OP_SSD_SETTINGS, &body)?;
     let response: serde_json::Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
     if response["title_id"] != request["title_id"]

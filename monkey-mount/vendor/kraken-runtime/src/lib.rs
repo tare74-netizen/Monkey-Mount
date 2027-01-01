@@ -1018,7 +1018,7 @@ fn main() {
         sys::LOG_FILE.store(s.log, Ordering::Relaxed);
         *state.settings.lock().unwrap() = s.clone();
         state.busy.store(true, Ordering::SeqCst);
-        let roots = if s.scan_paths.is_empty() { storage::default_scan_roots() } else { s.scan_paths.clone() };
+        let roots = storage::effective_scan_roots(&s.scan_paths);
         let mut r = scan::scan(&roots, s.backports, s.stability_wait_secs);
         source_guard::apply_preferences(&mut r);
         let scan_ms = pass.elapsed().as_millis();
