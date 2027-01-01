@@ -105,7 +105,7 @@ impl ReaderPolicy {
             && self.usb_reader<=1 && self.adaptive<=1
             && matches!(self.lan_batch_mib,1|2|4) && matches!(self.lan_batch_windows,1|2|4|8|16|32)
             && self.usb2_reader<=1 && self.usb2_adaptive<=1 && (1..=4).contains(&self.usb2_lanes)
-            && (4..=32).contains(&self.usb2_batch_windows) && self.usb2_batch_windows%4==0
+            && matches!(self.usb2_batch_windows,1|2|4|8|12|16|20|24|28|32)
             && [self.usb2_min,self.usb2_initial,self.usb2_max].iter().all(|n|
                 matches!(*n,1048576|2097152|4194304|8388608|12582912|16777216|20971520|25165824|29360128|33554432))
             && self.usb2_min<=self.usb2_initial && self.usb2_initial<=self.usb2_max
@@ -113,7 +113,7 @@ impl ReaderPolicy {
             && (1..=100).contains(&self.usb2_fill) && self.usb2_gap_mib<=4096
             && [self.min,self.initial,self.max].iter().all(|n|
                 matches!(*n,1048576|2097152|4194304|8388608|12582912|16777216|20971520|25165824|29360128|33554432))
-            && (4..=32).contains(&self.usb_batch_windows) && self.usb_batch_windows%4==0
+            && matches!(self.usb_batch_windows,1|2|4|8|12|16|20|24|28|32)
             && self.min<=self.initial && self.initial<=self.max
             && self.grow_ms>=1 && self.grow_ms<self.shrink_ms && self.shrink_ms<=10000
             && (1..=100).contains(&self.fill) && self.gap_mib<=4096
@@ -292,6 +292,12 @@ mod tests {
         assert!(p.valid());
         assert_eq!(serde_json::to_value(p).unwrap(),v);
         let mut bad=v;
+        for n in [0,1,2,3,4,6,8,32,33] {
+            let mut short=bad.clone();
+            short["usb_batch_windows"]=json!(n);
+            short["usb2_batch_windows"]=json!(n);
+            assert_eq!(serde_json::from_value::<ReaderPolicy>(short).unwrap().valid(),matches!(n,1|2|4|8|32));
+        }
         bad["usb_batch_windows"]=json!(30);
         assert!(!serde_json::from_value::<ReaderPolicy>(bad.clone()).unwrap().valid());
         bad["usb_batch_windows"]=json!(32);

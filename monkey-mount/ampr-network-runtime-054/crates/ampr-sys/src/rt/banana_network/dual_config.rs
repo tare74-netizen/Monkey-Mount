@@ -85,10 +85,10 @@ impl DualConfig {
                 "ssd_lanes" => c.ssd_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "usb_reader" => c.usb_reader = flag()?,
                 "usb_lanes" => c.usb_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
-                "usb_batch_windows" => c.usb_batch_windows = u32::try_from(n).ok().filter(|v| (4..=32).contains(v) && *v % 4 == 0)?,
+                "usb_batch_windows" => c.usb_batch_windows = u32::try_from(n).ok().filter(|v| matches!(*v,1|2|4|8|12|16|20|24|28|32))?,
                 "usb2_reader" => c.usb2_reader = flag()?,
                 "usb2_lanes" => c.usb2_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
-                "usb2_batch_windows" => c.usb2_batch_windows = u32::try_from(n).ok().filter(|v| (4..=32).contains(v) && *v % 4 == 0)?,
+                "usb2_batch_windows" => c.usb2_batch_windows = u32::try_from(n).ok().filter(|v| matches!(*v,1|2|4|8|12|16|20|24|28|32))?,
                 "usb2_adaptive" => c.usb2.adaptive = flag()?,
                 "usb2_initial" => c.usb2.initial_bytes = u32::try_from(n).ok()?,
                 "usb2_min" => c.usb2.min_bytes = u32::try_from(n).ok()?,
@@ -244,6 +244,9 @@ mod tests {
     fn enlarged_usb_settings() {
         let c = DualConfig::parse(b"min=12582912\ninitial=25165824\nmax=33554432\nusb_batch_windows=24\n").unwrap();
         assert_eq!(c.usb_batch_windows,24);
+        let short=DualConfig::parse(b"usb_batch_windows=1\nusb2_batch_windows=2").unwrap();
+        assert_eq!((short.usb_batch_windows,short.usb2_batch_windows),(1,2));
+        assert!(DualConfig::parse(b"usb2_batch_windows=3").is_none());
         assert_eq!(c.usb.initial_bytes,24<<20);
         for bad in [&b"max=31457280"[..], b"usb_batch_windows=33", b"usb_batch_windows=6"] {
             assert!(DualConfig::parse(bad).is_none());

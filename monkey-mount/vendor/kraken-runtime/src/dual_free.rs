@@ -19,7 +19,7 @@ const KEYS: [(&str, u64, u64, u64); 38] = [
     ("lan_batch_windows", 1, 1, 32),
     ("usb2_reader", 1, 0, 1),
     ("usb2_lanes", 2, 1, 4),
-    ("usb2_batch_windows", 8, 4, 32),
+    ("usb2_batch_windows", 8, 1, 32),
     ("usb2_adaptive", 1, 0, 1),
     ("usb2_min", 1048576, 1048576, 33554432),
     ("usb2_initial", 2097152, 1048576, 33554432),
@@ -33,7 +33,7 @@ const KEYS: [(&str, u64, u64, u64); 38] = [
     ("ssd_lanes", 4, 1, 4),
     ("usb_reader", 0, 0, 1),
     ("usb_lanes", 1, 1, 4),
-    ("usb_batch_windows", 8, 4, 32),
+    ("usb_batch_windows", 8, 1, 32),
     ("adaptive", 1, 0, 1),
     ("initial", 2 << 20, 1 << 20, 32 << 20),
     ("min", 1 << 20, 1 << 20, 32 << 20),
@@ -85,13 +85,13 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
     if !["initial", "min", "max"].iter().all(|k| SIZES.contains(&get(k))) {
         return Err("USB sizes: 1, 2, and 4–32 MiB in steps of 4".into());
     }
-    if get("usb_batch_windows") % 4 != 0 { return Err("USB batch windows: 4–32 in steps of 4".into()); }
+    if !matches!(get("usb_batch_windows"),1|2|4|8|12|16|20|24|28|32) { return Err("USB batch windows: 1, 2 or multiples of 4 up to 32".into()); }
     if !matches!(get("lan_batch_mib"),1|2|4) || !matches!(get("lan_batch_windows"),1|2|4|8|16|32) {
         return Err("Invalid LAN batch".into());
     }
     if !["usb2_min","usb2_initial","usb2_max"].iter().all(|k| SIZES.contains(&get(k)))
         || get("usb2_min")>get("usb2_initial") || get("usb2_initial")>get("usb2_max")
-        || get("usb2_grow_ms")>=get("usb2_shrink_ms") || get("usb2_batch_windows")%4!=0 {
+        || get("usb2_grow_ms")>=get("usb2_shrink_ms") || !matches!(get("usb2_batch_windows"),1|2|4|8|12|16|20|24|28|32) {
         return Err("Invalid USB 2 batch settings".into());
     }
     if get("min") > get("initial") || get("initial") > get("max") {

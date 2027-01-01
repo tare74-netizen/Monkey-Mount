@@ -54,7 +54,7 @@ pub const CMD_ENGINE_TUNING: u8 = 10;
 pub const LEGACY_ENGINE_STATUS_LEN: usize = 6;
 pub const ENGINE_STATUS_LEN: usize = 8;
 pub const USB_BATCH_MIB: [u32; 10] = [1, 2, 4, 8, 12, 16, 20, 24, 28, 32];
-pub const USB_BATCH_WINDOWS: [u32; 8] = [4, 8, 12, 16, 20, 24, 28, 32];
+pub const USB_BATCH_WINDOWS: [u32; 10] = [4, 8, 12, 16, 20, 24, 28, 32, 1, 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineTuning {
@@ -87,7 +87,9 @@ impl EngineTuning {
         if max < 4 && self.batch_windows == 8 {
             return Some(base | (min << 10) | (initial << 12) | (max << 14));
         }
-        // 4-bit size indices, 3-bit window index. Bits 25..30 are reserved.
+        // Preserve all original indices. Bits 25..29 belong to LAN.
+        // Bit 30 with index 1 or 2 selects the matching short window count.
+        let win = if win < 8 { win } else { (1u64 << 8) | (win - 7) };
         Some(base | (min << 10) | (initial << 14) | (max << 18) | (win << 22) | (1 << 31))
     }
 
@@ -96,9 +98,12 @@ impl EngineTuning {
         let (min_mib, initial_mib, max_mib, batch_windows) = if n >> 16 == 0 {
             (1u32 << ((n >> 10) & 3), 1u32 << ((n >> 12) & 3), 1u32 << ((n >> 14) & 3), 8)
         } else {
-            if n >> 32 != 0 || n & (1 << 31) == 0 || n & 0x7e00_0000 != 0 { return None; }
+            if n >> 32 != 0 || n & (1 << 31) == 0 || n & 0x3e00_0000 != 0 { return None; }
             let size = |shift: u32| USB_BATCH_MIB.get(((n >> shift) & 15) as usize).copied();
-            (size(10)?, size(14)?, size(18)?, USB_BATCH_WINDOWS[((n >> 22) & 7) as usize])
+            let index = ((n >> 22) & 7) as usize;
+            let windows = if n & (1 << 30) == 0 { USB_BATCH_WINDOWS[index] }
+                else if matches!(index, 1 | 2) { index as u32 } else { return None };
+            (size(10)?, size(14)?, size(18)?, windows)
         };
         let v = Self {
             lan: lanes(0), ssd: lanes(2), usb: lanes(4),
@@ -2566,6 +2571,15 @@ mod multi_usb_tests {
         let a=EngineTuning{lan:2,ssd:1,usb:4,usb_reader:true,usb_filler:false,ssd_assist:false,
             adaptive:false,min_mib:4,initial_mib:24,max_mib:32,batch_windows:24};
         let b=EngineTuning{usb:3,initial_mib:12,max_mib:16,batch_windows:8,adaptive:true,..a};
+        for x in USB_BATCH_WINDOWS {
+            for y in USB_BATCH_WINDOWS {
+                for windows in [1,2,4,8,16,32] {
+                    let v=MultiTuning{usb:[EngineTuning{batch_windows:x,..a},EngineTuning{batch_windows:y,..b}],
+                        lan_batch_mib:4,lan_batch_windows:windows};
+                    assert_eq!(MultiTuning::decode(v.encode().unwrap()),Some(v));
+                }
+            }
+        }
         let m=MultiTuning{usb:[a,b],lan_batch_mib:4,lan_batch_windows:16};
         assert_eq!(MultiTuning::decode(m.encode().unwrap()),Some(m));
         let status=MultiStatus{requested:m,assigned:[2,4,3],capacity:10,present:3,healthy:3};

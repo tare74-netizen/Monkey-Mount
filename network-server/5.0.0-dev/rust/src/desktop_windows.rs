@@ -148,7 +148,7 @@ fn numeric_range(key:&str)->Option<(u64,u64)>{match key{
     "cache_limit_mib"=>Some((32,4096)),"workers"=>Some((1,8)),"ram_mib"=>Some((32,512)),
     "telemetry"=>Some((0,2)),"lanes"|"usb_lanes"|"usb2_lanes"=>Some((1,4)),
     "lan_batch_mib"=>Some((1,4)),"lan_batch_windows"=>Some((1,32)),
-    "usb_batch_windows"|"usb2_batch_windows"=>Some((4,32)),
+    "usb_batch_windows"|"usb2_batch_windows"=>Some((1,32)),
     "usb1_min_mib"|"usb1_initial_mib"|"usb1_max_mib"|"usb2_min_mib"|"usb2_initial_mib"|"usb2_max_mib"=>Some((1,32)),
     "telemetry_queue_capacity"=>Some((1,4096)),"ssd_min_mib"|"ssd_mib"|"ssd_max_mib"=>Some((64,40960)),
     _=>None,
@@ -156,7 +156,7 @@ fn numeric_range(key:&str)->Option<(u64,u64)>{match key{
 fn numeric_choices(key:&str)->Vec<String>{
     let restricted:Option<&[u64]>=match key{
         "lan_batch_mib"=>Some(&[1,2,4]),"lan_batch_windows"=>Some(&[1,2,4,8,16,32]),
-        "usb_batch_windows"|"usb2_batch_windows"=>Some(&[4,8,12,16,20,24,28,32]),
+        "usb_batch_windows"|"usb2_batch_windows"=>Some(&[1,2,4,8,12,16,20,24,28,32]),
         "usb1_min_mib"|"usb1_initial_mib"|"usb1_max_mib"|"usb2_min_mib"|"usb2_initial_mib"|"usb2_max_mib"=>Some(&[1,2,4,8,12,16,20,24,28,32]),_=>None};
     if let Some(v)=restricted{return v.iter().map(|n|n.to_string()).collect();}
     let Some((min,max))=numeric_range(key)else{return vec![]};
