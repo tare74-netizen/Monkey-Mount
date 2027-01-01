@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-/// Production registry accepts either explicitly validated wire version.
+/// Production registry accepts explicitly validated CONTROL wire versions.
 pub fn decode_report(payload: &[u8]) -> Option<SyncRequest<'_>> {
     decode_request(payload).or_else(|| decode_policy_request(payload).map(|(r, _)| r))
 }
@@ -54,6 +54,28 @@ struct Session {
     touched: Instant,
     highest_id: u64,
     pending: Option<Pending>,
+}
+
+/// Local management and peer-scoped console requests reach this parser.
+/// Every change is bound to the exact active report, not a title guess.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveSettingsRequest {
+    session: String,
+    archive: String,
+    root: String,
+    kind: String,
+    usb_reader: Option<bool>,
+    usb_filler: Option<bool>,
+    ssd_assist: Option<bool>,
+    lan_readers: Option<u32>,
+    ssd_readers: Option<u32>,
+    usb_readers: Option<u32>,
+    adaptive: Option<bool>,
+    min_mib: Option<u32>,
+    initial_mib: Option<u32>,
+    max_mib: Option<u32>,
+    batch_windows: Option<u32>,
 }
 
 #[derive(Default)]
@@ -325,22 +347,16 @@ impl SyncRegistry {
             return None;
         }
 
-        if matches!(request.action, BUILD_INSPECT | BUILD_SHRINK)
-            && report.active_mode != MODE_PREPARATION
-        {
-            return None;
-        }
-
-        if request.action != BUILD_CANCEL
-            && !matches!(report.active_mode, 2 | MODE_PREPARATION)
-        {
+        // Preparation writes belong exclusively to an idle Manager session.
+        // Allow legacy cancellation to release an outstanding reservation.
+        if request.action != BUILD_CANCEL && report.active_mode != MODE_PREPARATION {
             return None;
         }
 
         if matches!(request.action,
             BUILD_BEGIN | BUILD_INSPECT | BUILD_SHRINK)
             && (
-                !matches!(report.usb_state, 2 | USB_PREPARATION | crate::control_wire::USB_FILLER_READY)
+                report.usb_state != USB_PREPARATION
                 || report.build_done != 0
                 || report.build_total != 0
                 || state.pending.is_some_and(|p| p.expires > now)
@@ -354,10 +370,16 @@ impl SyncRegistry {
 
     /// Management snapshot only. Stale and unknown data stay explicit.
     pub fn snapshot(&self, now: Instant) -> serde_json::Value {
-        let retained = self.sessions.values()
-            .filter(|s| {
-                now.saturating_duration_since(s.touched) < RETENTION
-            });
+        self.snapshot_scoped(None, now)
+    }
+
+    fn snapshot_scoped(&self, peer: Option<IpAddr>, now: Instant) -> serde_json::Value {
+        let retained = self.sessions.iter()
+            .filter(|(k,s)| peer.is_none_or(|p| p == k.peer
+                && decode_engine_status(&s.payload).is_some()
+                && decode_report(&s.payload).is_some_and(|r| r.active_mode==2))
+                && now.saturating_duration_since(s.touched) < RETENTION)
+            .map(|(_,s)| s);
 
         let active_sessions = retained.clone()
             .filter(|s| {
@@ -365,7 +387,9 @@ impl SyncRegistry {
             })
             .count();
 
-        let latest = retained.max_by_key(|s| s.touched)
+        let latest = retained.filter(|s| peer.is_none()
+                || (active_sessions==1 && now.saturating_duration_since(s.touched)<ACTIVE_TIMEOUT))
+            .max_by_key(|s| s.touched)
             .and_then(|s| {
                 let r = decode_report(&s.payload)?;
                 let age = now.saturating_duration_since(s.touched);
@@ -397,7 +421,19 @@ impl SyncRegistry {
                     "ack_id": (r.ack_id != 0)
                         .then(|| r.ack_id.to_string()),
                     "ack_state": r.ack_state,
-                    "wire_version": if decode_policy_request(&s.payload).is_some() { "MCS2" } else { "MCS1" },
+                    "pending_id": s.pending.filter(|p| p.expires > now).map(|p| p.id.to_string()),
+                    "pending_command": s.pending.filter(|p| p.expires > now).map(|p| p.command),
+                    "wire_version": if decode_engine_status(&s.payload).is_some() {
+                        if s.payload.get(..4)==Some(&b"MCS5"[..]) {"MCS5"} else {"MCS3"}
+                    }
+                        else if decode_policy_request(&s.payload).is_some() { "MCS2" } else { "MCS1" },
+                    "engine": decode_engine_status(&s.payload).map(|v| serde_json::json!({
+                        "lan_readers":v.requested.lan, "ssd_readers":v.requested.ssd, "usb_readers":v.requested.usb,
+                        "usb_reader":v.requested.usb_reader, "usb_filler":v.requested.usb_filler, "ssd_assist":v.requested.ssd_assist,
+                        "adaptive":v.requested.adaptive, "min_mib":v.requested.min_mib,
+                        "initial_mib":v.requested.initial_mib, "max_mib":v.requested.max_mib, "batch_windows":v.requested.batch_windows,
+                        "lan_assigned":v.lan, "ssd_assigned":v.ssd, "usb_assigned":v.usb, "capacity":v.capacity
+                    })),
                     // Observed policy, never an acknowledgement of a stored revision.
                     "policy": decode_policy_request(&s.payload).map(|(_, p)| serde_json::json!({
                         "ssd_enabled": p.ssd_enabled,
@@ -420,6 +456,102 @@ impl SyncRegistry {
             "active_sessions": active_sessions,
             "latest": latest
         })
+    }
+
+    /// Queue a bounded, one-shot live command for the exact selected session.
+    /// No DATA I/O, implicit re-targeting, or cancellation of another command.
+    pub fn issue_live_settings(
+        &mut self, body: &[u8], now: Instant,
+    ) -> std::io::Result<serde_json::Value> {
+        self.issue_live_settings_scoped(body, None, now)
+    }
+
+    /// The console uses its existing CONTROL allowlist and can only inspect
+    /// or change its own active network session, never another peer's title.
+    pub fn engine_exchange(&mut self, peer: IpAddr, body: &[u8], now: Instant)
+        -> std::io::Result<serde_json::Value> {
+        if body == b"GET" { return Ok(self.snapshot_scoped(Some(peer),now)); }
+        self.issue_live_settings_scoped(body, Some(peer), now)
+    }
+
+    fn issue_live_settings_scoped(&mut self, body: &[u8], peer:Option<IpAddr>, now:Instant)
+        -> std::io::Result<serde_json::Value> {
+        use std::io::{Error, ErrorKind};
+        let invalid = || Error::new(ErrorKind::InvalidInput, "Invalid live settings");
+        let unavailable = || Error::new(ErrorKind::WouldBlock,
+            "Session changed, unsupported mode, or another command is pending");
+        if body.is_empty() || body.len() > 8192 { return Err(invalid()); }
+        let req: LiveSettingsRequest = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let session = req.session.parse::<u64>().map_err(|_| invalid())?;
+        if session == 0 || session.to_string() != req.session
+            || req.archive.len() != 32 || !req.archive.bytes().all(|c| c.is_ascii_hexdigit())
+            || req.root.is_empty() || req.root.len() > MAX_BODY {
+            return Err(invalid());
+        }
+        if peer.is_some() && req.kind != "engine_tuning" { return Err(invalid()); }
+        if req.usb_filler == Some(true) {
+            return Err(Error::new(ErrorKind::InvalidInput,"SSD filling is available only outside gameplay"));
+        }
+        let no_engine_fields = req.usb_readers.is_none() && req.adaptive.is_none()
+            && req.min_mib.is_none() && req.initial_mib.is_none() && req.max_mib.is_none() && req.batch_windows.is_none();
+        let (command, argument) = match req.kind.as_str() {
+            "engine_tuning" => (CMD_ENGINE_TUNING, EngineTuning {
+                lan:req.lan_readers.ok_or_else(invalid)?, ssd:req.ssd_readers.ok_or_else(invalid)?,
+                usb:req.usb_readers.ok_or_else(invalid)?, usb_reader:req.usb_reader.ok_or_else(invalid)?,
+                usb_filler:false, ssd_assist:req.ssd_assist.ok_or_else(invalid)?,
+                adaptive:req.adaptive.ok_or_else(invalid)?, min_mib:req.min_mib.ok_or_else(invalid)?,
+                initial_mib:req.initial_mib.ok_or_else(invalid)?, max_mib:req.max_mib.ok_or_else(invalid)?, batch_windows:req.batch_windows.unwrap_or(8),
+            }.encode().ok_or_else(invalid)?),
+            "source_roles" if no_engine_fields && req.lan_readers.is_none() && req.ssd_readers.is_none() => (
+                CMD_SOURCE_ROLES,
+                encode_source_roles(req.usb_reader.ok_or_else(invalid)?,
+                    false, req.ssd_assist.ok_or_else(invalid)?),
+            ),
+            "reader_limits" if no_engine_fields && req.usb_reader.is_none() && req.usb_filler.is_none()
+                && req.ssd_assist.is_none() => (
+                CMD_READER_LIMITS,
+                encode_reader_limits(req.lan_readers.ok_or_else(invalid)?,
+                    req.ssd_readers.ok_or_else(invalid)?).ok_or_else(invalid)?,
+            ),
+            _ => return Err(invalid()),
+        };
+
+        // Refuse ambiguous sessions and stale dashboard selections.
+        let mut matching = self.sessions.iter().filter(|(k, s)| {
+            peer.is_none_or(|p| p == k.peer)
+                && k.session.session == session && k.session.root.as_slice() == req.root.as_bytes()
+                && k.session.archive.iter().map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>().join("") == req.archive
+                && now.saturating_duration_since(s.touched) < ACTIVE_TIMEOUT
+        });
+        let (k, s) = matching.next().ok_or_else(unavailable)?;
+        if matching.next().is_some() { return Err(unavailable()); }
+        let (report, _) = decode_policy_request(&s.payload).ok_or_else(unavailable)?;
+        if command == CMD_ENGINE_TUNING {
+            let status = decode_engine_status(&s.payload).ok_or_else(unavailable)?;
+            let t = EngineTuning::decode(argument).ok_or_else(invalid)?;
+            if argument > u64::from(u16::MAX) && s.payload.get(..4) != Some(&b"MCS5"[..]) {
+                return Err(Error::new(ErrorKind::InvalidInput,"Expanded USB batching requires the newer runtime"));
+            }
+            let total = t.lan + if t.ssd_assist { t.ssd } else {0}
+                + if t.usb_reader {t.usb} else {0};
+            if total > u32::from(status.capacity) {
+                return Err(Error::new(ErrorKind::InvalidInput,"Requested readers exceed runtime capacity"));
+            }
+        }
+        if report.active_mode != 2 || s.pending.is_some_and(|p| p.expires > now)
+            || self.plan_session(k.peer, &k.session.archive, &k.session.root, now)
+                != Some(k.session.clone()) {
+            return Err(unavailable());
+        }
+        let key = k.clone();
+        let lease_ms = 3000;
+        let id = self.issue(&key, command, argument, lease_ms, now)
+            .ok_or_else(unavailable)?;
+        Ok(serde_json::json!({
+            "session": req.session, "command_id": id.to_string(),
+            "lease_ms": lease_ms, "queued": true
+        }))
     }
 
     /// Issue a logical target against exactly the report the planner used.
@@ -517,7 +649,7 @@ impl SyncRegistry {
         self.exchange(peer, payload, now).ok()
     }
 
-    /// Internal server API only. No client can issue a command.
+    /// Internal server API only. Requests must pass scoped admission before issuing.
     pub fn issue(
         &mut self,
         key: &SyncKey,
@@ -669,6 +801,86 @@ mod tests {
         assert_eq!(snap["latest"]["wire_version"], "MCS1");
         assert!(snap["latest"]["policy"].is_null());
         assert_eq!(engine.len(), 1);
+    }
+
+    #[test]
+    fn local_live_settings_are_session_bound_and_acknowledged() {
+        let now = Instant::now();
+        let mut engine = SyncRegistry::default();
+        let mut r = status();
+        let policy = PolicySnapshot {
+            ssd_enabled: true, update_during_game: true, automatic_mode: false,
+            cache_writable: false, lan_source: SOURCE_UNKNOWN,
+            usb_source: SOURCE_UNKNOWN, lan_lanes: 4, usb_adaptive: SETTING_UNKNOWN,
+            min_mib: 256, initial_mib: 256, max_mib: 32768,
+        };
+        let mut b = [0; MAX_BODY];
+        let n = r.encode_with_policy(&policy, &mut b).unwrap();
+        engine.exchange(peer(), &b[..n], now).unwrap();
+        let mut req = serde_json::json!({
+            "session":"11","archive":"07".repeat(16),"root":"fixture",
+            "kind":"reader_limits","lan_readers":4,"ssd_readers":0
+        });
+        let data = |v: &serde_json::Value| serde_json::to_vec(v).unwrap();
+        assert_eq!(engine.issue_live_settings(&data(&req), now).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput);
+        req["ssd_readers"] = serde_json::json!(2);
+        let id = engine.issue_live_settings(&data(&req), now).unwrap();
+        assert_eq!(id["command_id"], "1");
+        assert!(engine.issue_live_settings(&data(&req), now).is_err());
+        let reply = engine.exchange(peer(), &b[..n], now).unwrap();
+        assert_eq!(reply.command, CMD_READER_LIMITS);
+        assert_eq!(decode_reader_limits(reply.argument), Some((4,2)));
+        r.sequence += 1; r.ack_id = reply.command_id; r.ack_state = ACK_DONE;
+        let n = r.encode_with_policy(&policy, &mut b).unwrap();
+        assert_eq!(engine.exchange(peer(), &b[..n], now).unwrap().command, CMD_NONE);
+        assert_eq!(engine.snapshot(now)["latest"]["ack_state"], ACK_DONE);
+        req = serde_json::json!({
+            "session":"11","archive":"07".repeat(16),"root":"fixture",
+            "kind":"source_roles","usb_reader":true,"usb_filler":true,"ssd_assist":true
+        });
+        assert!(engine.issue_live_settings(&data(&req),now).is_err());
+        req["usb_filler"]=serde_json::json!(false);
+        let id = engine.issue_live_settings(&data(&req), now).unwrap();
+        assert_eq!(id["command_id"], "2");
+        assert_eq!(engine.exchange(peer(), &b[..n], now).unwrap().command, CMD_SOURCE_ROLES);
+        req["session"] = serde_json::json!("12");
+        assert!(engine.issue_live_settings(&data(&req), now).is_err());
+        req["session"] = serde_json::json!("11");
+        assert!(engine.issue_live_settings(&data(&req), now+ACTIVE_TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn engine_tuning_is_capacity_and_peer_scoped() {
+        let now=Instant::now();
+        let mut engine=SyncRegistry::default();
+        let r=status();
+        let p=PolicySnapshot { ssd_enabled:true, update_during_game:false, automatic_mode:false,
+            cache_writable:false, lan_source:SOURCE_UNKNOWN, usb_source:SOURCE_UNKNOWN,
+            lan_lanes:2, usb_adaptive:1, min_mib:256, initial_mib:256,max_mib:32768 };
+        let requested=EngineTuning {lan:2,ssd:2,usb:2,usb_reader:true,usb_filler:false,
+            ssd_assist:true,adaptive:true,min_mib:1,initial_mib:2,max_mib:32,batch_windows:24};
+        let e=EngineStatus {requested,lan:2,ssd:2,usb:2,capacity:8};
+        let mut b=[0;MAX_BODY];
+        let n=r.encode_with_engine(&p,&e,&mut b).unwrap();
+        engine.exchange(peer(),&b[..n],now).unwrap();
+        assert_eq!(engine.snapshot(now)["latest"]["wire_version"],"MCS5");
+        assert_eq!(engine.snapshot(now)["latest"]["engine"]["capacity"],8);
+        let other:IpAddr="192.0.2.123".parse().unwrap();
+        assert_eq!(engine.engine_exchange(other,b"GET",now).unwrap()["active_sessions"],0);
+        let mut req=serde_json::json!({"session":"11","archive":"07".repeat(16),"root":"fixture",
+            "kind":"engine_tuning","lan_readers":4,"ssd_readers":4,"usb_readers":4,
+            "usb_reader":true,"usb_filler":false,"ssd_assist":true,"adaptive":true,
+            "min_mib":12,"initial_mib":24,"max_mib":32,"batch_windows":28});
+        assert!(engine.issue_live_settings(&serde_json::to_vec(&req).unwrap(),now).is_err());
+        req["lan_readers"]=serde_json::json!(2); req["ssd_readers"]=serde_json::json!(2);
+        let body=serde_json::to_vec(&req).unwrap();
+        assert!(engine.engine_exchange(other,&body,now).is_err());
+        assert!(engine.engine_exchange(peer(),&body,now).is_ok());
+        let reply=engine.exchange(peer(),&b[..n],now).unwrap();
+        assert_eq!(reply.command,CMD_ENGINE_TUNING);
+        let t=EngineTuning::decode(reply.argument).unwrap();
+        assert_eq!((t.usb,t.min_mib,t.initial_mib,t.max_mib,t.batch_windows),(4,12,24,32,28));
     }
 
     #[test]
@@ -920,6 +1132,13 @@ mod tests {
         };
 
         assert!(registry.build_session(peer(), &inspect, now).is_none());
+        let mut begin=inspect;
+        begin.action=BUILD_BEGIN;
+        assert!(registry.build_session(peer(),&begin,now).is_none());
+        let mut renew=inspect;
+        renew.action=BUILD_RENEW;
+        renew.ticket=1;
+        assert!(registry.build_session(peer(),&renew,now).is_none());
     }
 
     #[test]

@@ -14,11 +14,13 @@ use std::{
 };
 
 const BLOCK: u64 = 256 * 1024;
+pub(crate) const MAX_BATCH_BLOCKS: usize = 64;
 const HEADER: usize = 24;
 const RECORD: usize = 16;
 const MAX_SLOTS: u32 = 163_840;
 const ROOT_BYTES: usize = 1024;
 const RESERVE: u64 = 256 * 1024 * 1024;
+#[cfg(test)]
 const MIN_FREE: u64 = RESERVE + BLOCK + RECORD as u64;
 
 type Stamp = [u64; 7];
@@ -47,18 +49,28 @@ fn stamp(m: &fs::Metadata) -> Stamp {
     ]
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+// Same IEEE CRC32 as the runtime/map format, with one table lookup per byte.
+const fn crc_table() -> [u32;256] {
+    let mut table=[0u32;256];
+    let mut i=0;
+    while i<256 {
+        let mut v=i as u32;
+        let mut bit=0;
+        while bit<8 {
+            v=(v>>1) ^ (0xedb8_8320 & 0u32.wrapping_sub(v&1));
+            bit+=1;
         }
+        table[i]=v;
+        i+=1;
     }
-
+    table
+}
+const CRC_TABLE:[u32;256]=crc_table();
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc=!0u32;
+    for &byte in bytes {
+        crc=(crc>>8) ^ CRC_TABLE[((crc^u32::from(byte))&255) as usize];
+    }
     !crc
 }
 
@@ -312,63 +324,70 @@ impl VerifiedReplica {
         (len != 0).then_some(len as u32)
     }
 
-    fn read_block(
-        &self,
-        volume: u16,
-        block: u32,
-        allowed: &dyn Fn() -> bool,
-    ) -> io::Result<Vec<u8>> {
+    fn open_volume(&self, volume:u16, allowed:&dyn Fn()->bool)
+        -> io::Result<(PathBuf,File,Stamp)> {
         check(allowed)?;
         directory(&self.root)?;
-
-        let len = self.length(volume, block)
-            .ok_or_else(|| error("Block outside verified replica"))?;
-
-        let expected = self.stamps[volume as usize];
-
-        let path = self.root.join(
-            format!("ampr_zstd-{volume:03}.pak"),
-        );
-
-        let source = open_regular(&path, false)?;
-
-        if stamp(&source.metadata()?) != expected {
+        let expected=*self.stamps.get(volume as usize)
+            .ok_or_else(|| error("Volume outside verified replica"))?;
+        let path=self.root.join(format!("ampr_zstd-{volume:03}.pak"));
+        let source=open_regular(&path,false)?;
+        if stamp(&source.metadata()?)!=expected || stamp(&fs::symlink_metadata(&path)?)!=expected {
             return Err(error("USB replica changed since verification"));
         }
-
-        let mut header = [0u8; 64];
-        source.read_exact_at(&mut header, 0)?;
-
-        let expected_crc = word(&header, 60);
+        let mut header=[0u8;64];
+        source.read_exact_at(&mut header,0)?;
+        let expected_crc=word(&header,60);
         header[60..64].fill(0);
-
-        if &header[..8] != b"AMPRZDT1"
-            || header[24..40] != self.archive
-            || word(&header, 16) != u32::from(volume)
-            || word(&header, 20) != self.stamps.len() as u32
-            || crc32(&header) != expected_crc
-        {
+        if &header[..8]!=b"AMPRZDT1" || header[24..40]!=self.archive
+            || word(&header,16)!=u32::from(volume)
+            || word(&header,20)!=self.stamps.len() as u32 || crc32(&header)!=expected_crc {
             return Err(error("USB replica header mismatch"));
         }
-
         check(allowed)?;
+        Ok((path,source,expected))
+    }
 
-        let mut bytes = vec![0; len as usize];
-
-        source.read_exact_at(
-            &mut bytes,
-            u64::from(block) * BLOCK,
-        )?;
-
-        if stamp(&source.metadata()?) != expected
-            || stamp(&fs::symlink_metadata(&path)?) != expected
-        {
+    fn read_from_volume(&self, volume:u16, block:u32,
+        opened:&(PathBuf,File,Stamp), allowed:&dyn Fn()->bool) -> io::Result<Vec<u8>> {
+        check(allowed)?;
+        directory(&self.root)?;
+        let (path,source,expected)=opened;
+        let len=self.length(volume,block).ok_or_else(||error("Block outside verified replica"))?;
+        // Never allow descriptor reuse to weaken the named-file or generation checks.
+        if stamp(&source.metadata()?)!=*expected || stamp(&fs::symlink_metadata(path)?)!=*expected {
+            return Err(error("USB replica changed before read"));
+        }
+        let mut bytes=vec![0;len as usize];
+        source.read_exact_at(&mut bytes,u64::from(block)*BLOCK)?;
+        if stamp(&source.metadata()?)!=*expected || stamp(&fs::symlink_metadata(path)?)!=*expected {
             return Err(error("USB replica changed during read"));
         }
-
         check(allowed)?;
         Ok(bytes)
     }
+
+    /// The server's order determines SSD slots. Sorting *only* the USB
+    /// read order reduces seeks without altering the selected blocks/map.
+    fn read_batch(&self,rows:&[(u16,u32)],sorted:bool,allowed:&dyn Fn()->bool)
+        ->io::Result<Vec<Vec<u8>>> {
+        if rows.is_empty() || rows.len()>MAX_BATCH_BLOCKS { return Err(error("Invalid SSD read batch")); }
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        if sorted { order.sort_unstable_by_key(|&i|rows[i]); }
+        let mut buffers: Vec<Option<Vec<u8>>> = (0..rows.len()).map(|_|None).collect();
+        let mut active: Option<(u16,(PathBuf,File,Stamp))> = None;
+        for i in order {
+            check(allowed)?;
+            let (volume,block)=rows[i];
+            if active.as_ref().is_none_or(|(v,_)|*v!=volume) {
+                active=Some((volume,self.open_volume(volume,allowed)?));
+            }
+            let (_,opened)=active.as_ref().ok_or_else(||error("Missing verified USB descriptor"))?;
+            buffers[i]=Some(self.read_from_volume(volume,block,opened,allowed)?);
+        }
+        buffers.into_iter().map(|b|b.ok_or_else(||error("Missing SSD batch data"))).collect()
+    }
+
 }
 
 // One durable record describing a single physical relocation.
@@ -1156,94 +1175,97 @@ impl Cache {
         room: Option<u64>,
         allowed: &dyn Fn() -> bool,
     ) -> io::Result<Record> {
-        check(allowed)?;
+        let records=self.append_batch_with_room(source,&[(volume,block)],slot,target_mib,room,false,allowed)?;
+        records.into_iter().next().ok_or_else(||error("Missing SSD append record"))
+    }
 
-        if self.poisoned
-            || self.archive != source.archive
-            || self.sizes.len() != source.stamps.len()
-            || self.sizes.iter().zip(&source.stamps)
-                .any(|(a, b)| *a != b[0])
-            || slot != self.used_blocks()
-            || target_mib == 0
-            || target_mib > MAX_SLOTS / 4
-            || slot >= target_mib * 4
-            || slot >= MAX_SLOTS
-            || self.keys.contains(&(volume, block))
-            || room.is_none_or(|n| n < MIN_FREE || n == u64::MAX)
-        {
-            return Err(error("SSD append not permitted"));
+    pub(crate) fn append_batch(&mut self,source:&VerifiedReplica,rows:&[(u16,u32)],
+        slot:u32,target_mib:u32,sorted:bool,allowed:&dyn Fn()->bool)->io::Result<Vec<Record>> {
+        let room=self.free_bytes();
+        self.append_batch_with_room(source,rows,slot,target_mib,room,sorted,allowed)
+    }
+
+    fn append_batch_with_room(&mut self,source:&VerifiedReplica,rows:&[(u16,u32)],
+        slot:u32,target_mib:u32,room:Option<u64>,sorted:bool,
+        allowed:&dyn Fn()->bool)->io::Result<Vec<Record>> {
+        check(allowed)?;
+        if rows.is_empty() || rows.len()>MAX_BATCH_BLOCKS { return Err(error("Invalid SSD batch size")); }
+        let end_slot=slot.checked_add(rows.len() as u32).ok_or_else(||error("SSD slot overflow"))?;
+        let required=RESERVE+(rows.len() as u64)*(BLOCK+RECORD as u64);
+        if self.poisoned || self.archive!=source.archive
+            || self.sizes.len()!=source.stamps.len()
+            || self.sizes.iter().zip(&source.stamps).any(|(a,b)|*a!=b[0])
+            || slot!=self.used_blocks() || target_mib==0 || target_mib>MAX_SLOTS/4
+            || end_slot>target_mib*4 || end_slot>MAX_SLOTS
+            || room.is_none_or(|n|n<required || n==u64::MAX) {
+            return Err(error("SSD batch append not permitted"));
+        }
+        let mut seen=BTreeSet::new();
+        for &(volume,block) in rows {
+            if source.length(volume,block).is_none() || self.keys.contains(&(volume,block))
+                || !seen.insert((volume,block)) {
+                return Err(error("Duplicate or invalid SSD batch block"));
+            }
         }
 
-        let bytes = source.read_block(volume, block, allowed)?;
-        let crc = crc32(&bytes);
-
+        // All read buffers are bounded by MAX_BATCH_BLOCKS*256KiB (16 MiB).
+        // Read order can differ from publication order, but slot identity cannot.
+        let buffers=source.read_batch(rows,sorted,allowed)?;
+        let mut records=Vec::with_capacity(rows.len());
+        let mut encoded=Vec::with_capacity(rows.len()*RECORD);
+        for (&(volume,block),bytes) in rows.iter().zip(&buffers) {
+            check(allowed)?;
+            let r=Record {volume,block,length:bytes.len() as u32,crc:crc32(bytes)};
+            encoded.extend_from_slice(&r.encode());
+            records.push(r);
+        }
         check(allowed)?;
 
-        let offset = u64::from(slot) * BLOCK;
-        let meta_at = HEADER as u64
-            + u64::from(slot) * RECORD as u64;
-
-        // Any failure after writing starts requires reopening and
-        // recovering the physical prefix before more writes.
-        self.poisoned = true;
-
-        // The unpublished append is exclusively owned by this writer.
-        // On cancellation or readback failure, restore the previous exact
-        // physical length before dropping the lock. A new game mount can
-        // therefore use the existing map without treating it as dirty.
-        let previous_end = self.records.last().map_or(0, |last| {
-            u64::from(slot - 1) * BLOCK + u64::from(last.length)
-        });
-        let written = (|| -> io::Result<()> {
-            self.data.write_all_at(&bytes, offset)?;
+        // Preserve the exact old prefix, including a short final block.
+        let previous_end=self.records.last().map_or(0,|last|
+            u64::from(slot-1)*BLOCK+u64::from(last.length));
+        let meta_at=HEADER as u64+u64::from(slot)*RECORD as u64;
+        self.poisoned=true;
+        let written=(||->io::Result<()> {
+            for (i,bytes) in buffers.iter().enumerate() {
+                check(allowed)?;
+                self.data.write_all_at(bytes,u64::from(slot+i as u32)*BLOCK)?;
+            }
+            // One durable data barrier for the whole batch. No map entry
+            // can reference a block before the data has been synced and verified.
             self.data.sync_all()?;
             check(allowed)?;
-
-            let mut verified = vec![0; bytes.len()];
-            self.data.read_exact_at(&mut verified, offset)?;
-            // Exact byte equality is stronger than repeating CRC32 on the
-            // same bytes. Retain the single source CRC in the published
-            // record; do not perform a redundant second CRC pass.
-            if verified != bytes {
-                return Err(error("SSD physical readback mismatch"));
+            let mut verified=vec![0;BLOCK as usize];
+            for (i,bytes) in buffers.iter().enumerate() {
+                check(allowed)?;
+                self.data.read_exact_at(&mut verified[..bytes.len()],u64::from(slot+i as u32)*BLOCK)?;
+                if verified[..bytes.len()]!=bytes[..] { return Err(error("SSD physical readback mismatch")); }
             }
             check(allowed)
         })();
-
-        if let Err(e) = written {
-            if let Err(rollback) = resize_synced(&self.data, previous_end) {
-                return Err(io::Error::new(rollback.kind(),
-                    format!("{e}; unpublished SSD data rollback failed: {rollback}")));
+        if let Err(e)=written {
+            if let Err(rollback)=resize_synced(&self.data,previous_end) {
+                return Err(io::Error::new(rollback.kind(),format!("{e}; unpublished SSD batch rollback failed: {rollback}")));
             }
             return Err(e);
         }
 
-        let record = Record {
-            volume,
-            block,
-            length: bytes.len() as u32,
-            crc,
-        };
-
-        // This is the publication boundary. Before it a cancelled append
-        // has restored the old prefix. Once publication starts, finish
-        // syncing the record before reporting success.
-        if let Err(e) = self.meta
-            .write_all_at(&record.encode(), meta_at)
-            .and_then(|_| self.meta.sync_all())
-        {
-            if resize_synced(&self.meta, meta_at).is_ok() {
-                let _ = resize_synced(&self.data, previous_end);
+        // Publication boundary: once metadata writes start, finish the durable
+        // barrier even if cancellation arrives. A crash may leave a valid
+        // complete prefix of the already-synced data; existing recovery trims
+        // any incomplete map record and the unreferenced physical tail.
+        if let Err(e)=self.meta.write_all_at(&encoded,meta_at).and_then(|_|self.meta.sync_all()) {
+            if resize_synced(&self.meta,meta_at).is_ok() {
+                let _=resize_synced(&self.data,previous_end);
             }
             return Err(e);
         }
-
-        self.records.push(record);
-        self.keys.insert((volume, block));
-        self.poisoned = false;
-
-        Ok(record)
+        self.records.extend(records.iter().copied());
+        self.keys.extend(rows.iter().copied());
+        self.poisoned=false;
+        Ok(records)
     }
+
 }
 
 #[cfg(test)]
@@ -1711,6 +1733,76 @@ mod tests {
         ).unwrap();
 
         assert_eq!(recovered.used_blocks(), 2);
+    }
+
+    #[test]
+    fn fast_crc_preserves_standard_and_existing_format() {
+        assert_eq!(crc32(b"123456789"),0xcbf43926);
+        assert_eq!(crc32(b""),0);
+    }
+
+    #[test]
+    fn sorted_batch_preserves_server_slot_order_and_recovers() {
+        let f=fixture();
+        let mut cache=Cache::open(&f.cache,&f.replica,&||true).unwrap();
+        let room=RESERVE+2*(BLOCK+RECORD as u64);
+        let rows=[(0,1),(0,0)];
+        let r=cache.append_batch_with_room(&f.replica,&rows,0,64,Some(room),true,&||true).unwrap();
+        assert_eq!(r.iter().map(|r|r.block).collect::<Vec<_>>(),vec![1,0]);
+        assert_eq!(cache.used_blocks(),2);
+        let data=fs::read(f.cache.join("banana-ssd.dat")).unwrap();
+        let original=fs::read(f.usb.join("ampr_zstd-000.pak")).unwrap();
+        assert_eq!(&data[..17],&original[BLOCK as usize..]);
+        assert_eq!(&data[BLOCK as usize..],&original[..BLOCK as usize]);
+        assert_eq!(data.len(),2*BLOCK as usize);
+        drop(cache);
+        let cache=Cache::open(&f.cache,&f.replica,&||true).unwrap();
+        assert_eq!(cache.records,r);
+    }
+
+    #[test]
+    fn interrupted_batch_map_recovers_only_complete_prefix() {
+        let f = fixture();
+        let mut cache = Cache::open(&f.cache, &f.replica, &|| true).unwrap();
+        let room = RESERVE + 2 * (BLOCK + RECORD as u64);
+        let records = cache.append_batch_with_room(&f.replica, &[(0, 0), (0, 1)],
+            0, 64, Some(room), true, &|| true).unwrap();
+        // Simulate interruption during the metadata write after durable data:
+        // a complete first map record and torn second record.
+        resize_synced(&cache.meta, (HEADER + RECORD + RECORD / 2) as u64).unwrap();
+        drop(cache);
+        let cache = Cache::open(&f.cache, &f.replica, &|| true).unwrap();
+        assert_eq!(cache.records, vec![records[0]]);
+        assert_eq!(cache.meta.metadata().unwrap().len(), (HEADER + RECORD) as u64);
+        assert_eq!(cache.data.metadata().unwrap().len(), BLOCK);
+    }
+
+    #[test]
+    fn batch_rejects_duplicate_and_insufficient_room_before_writing() {
+        let f=fixture();
+        let mut cache=Cache::open(&f.cache,&f.replica,&||true).unwrap();
+        let room=RESERVE+2*(BLOCK+RECORD as u64);
+        assert!(cache.append_batch_with_room(&f.replica,&[(0,0),(0,0)],0,64,Some(room),true,&||true).is_err());
+        assert!(cache.append_batch_with_room(&f.replica,&[(0,0),(0,1)],0,64,Some(room-1),true,&||true).is_err());
+        assert_eq!(cache.used_blocks(),0);
+        assert_eq!(cache.data.metadata().unwrap().len(),0);
+        assert_eq!(cache.meta.metadata().unwrap().len(),HEADER as u64);
+    }
+
+    #[test]
+    fn cancelled_batch_is_not_partially_published() {
+        let f=fixture();
+        let mut cache=Cache::open(&f.cache,&f.replica,&||true).unwrap();
+        let data=f.cache.join("banana-ssd.dat");
+        let allowed=||fs::metadata(&data).unwrap().len()==0;
+        let room=RESERVE+2*(BLOCK+RECORD as u64);
+        assert!(cache.append_batch_with_room(&f.replica,&[(0,0),(0,1)],0,64,Some(room),true,&allowed).is_err());
+        assert_eq!(cache.used_blocks(),0);
+        assert_eq!(cache.meta.metadata().unwrap().len(),HEADER as u64);
+        assert_eq!(cache.data.metadata().unwrap().len(),0);
+        drop(cache);
+        let cache=Cache::open(&f.cache,&f.replica,&||true).unwrap();
+        assert_eq!(cache.used_blocks(),0);
     }
 
     #[test]

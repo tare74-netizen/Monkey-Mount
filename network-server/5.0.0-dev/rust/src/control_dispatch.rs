@@ -11,9 +11,16 @@ pub enum ControlOperation {
     Inventory,
     Build,
     SsdSettings,
+    EngineSettings,
 }
 
 pub fn classify_control(request: &Request) -> Result<Option<ControlOperation>, u32> {
+    if request.op == crate::protocol::OP_ENGINE_SETTINGS {
+        return if request.offset==0 && request.length==0 && !request.payload.is_empty()
+            && request.payload.len() <= crate::control_wire::MAX_BODY {
+            Ok(Some(ControlOperation::EngineSettings))
+        } else { Err(crate::protocol::STATUS_INVALID) };
+    }
     if request.op == crate::protocol::OP_SSD_SETTINGS {
         return if request.offset == 0 && request.length == 0
             && !request.payload.is_empty()
@@ -214,6 +221,15 @@ impl ControlDispatcher {
         peer: std::net::IpAddr,
     ) -> Reply {
         match classify_control(&request) {
+            Ok(Some(ControlOperation::EngineSettings)) => {
+                let Ok(mut registry)=self.sync.try_lock() else { return Reply::error(STATUS_OVERFLOW); };
+                match registry.engine_exchange(peer,&request.payload,std::time::Instant::now())
+                    .and_then(|v| serde_json::to_vec(&v).map_err(std::io::Error::other)) {
+                    Ok(body) if body.len() <= crate::control_wire::MAX_BODY => Reply::ok(0,body),
+                    Ok(_) => Reply::error(STATUS_OVERFLOW),
+                    Err(e) => Reply::from_io(e),
+                }
+            }
             Ok(Some(ControlOperation::SsdSettings)) => {
                 let Some(store) = self.settings.as_ref() else { return Reply::error(STATUS_INVALID); };
                 match store.exchange(&request.payload)

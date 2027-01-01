@@ -67,6 +67,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 #view-drive #bn-search{width:100%;max-width:380px;padding:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;color:var(--text);margin:0 0 14px}
 #view-drive details summary{cursor:pointer;font-weight:700;padding:8px 0}
 #view-drive .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+#df-form h3,#ssd-title-form h3{margin:18px 0 8px}#engine-form select,#ssd-title-form select{width:100%;min-width:0;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
 #view-drive .form-grid label{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:12px}
 #view-drive .form-grid input:not([type=checkbox]){width:100%;min-width:0;padding:9px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:9px}
 #view-drive .form-grid input[type=checkbox]{align-self:flex-start;accent-color:var(--accent2)}
@@ -124,6 +125,40 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 #ov-grid label{display:grid;grid-template-columns:1fr minmax(115px,0.65fr) 1fr;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
 #ov-panel select:focus-visible{outline:2px solid var(--accent)}
 @media(max-width:600px){#ov-grid label{grid-template-columns:1fr 1fr}#ov-grid small{grid-column:1/-1}}
+
+/* Engine Tuning: one compact, responsive work area. */
+.tune-shell{width:100%;max-width:1080px;margin:0 auto;min-width:0}
+.tune-shell [hidden]{display:none!important}
+.tune-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:5px;border:1px solid var(--line,#343044);background:var(--panel,#171625);border-radius:12px;margin:0 0 16px}
+.tune-tabs button{flex:1 1 155px;min-width:0;border:1px solid transparent;border-radius:8px;padding:10px 12px;cursor:pointer;background:transparent;color:var(--muted);font:inherit;font-weight:650;text-align:center}
+.tune-tabs button[aria-pressed=true]{background:var(--panel2,#242035);color:var(--text);border-color:var(--accent,#a28bff)}
+.tune-shell .panel{padding:18px;margin:0 0 14px;min-width:0}
+.tune-shell .panel>summary{font-size:15px;font-weight:700;cursor:pointer;padding:0 0 10px}
+.tune-shell p{overflow-wrap:anywhere;line-height:1.55}
+.tune-shell .form-grid,.tune-shell .settings-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tune-shell .form-grid>label,.tune-shell .settings-grid>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;color:var(--muted)}
+.tune-shell input:not([type=checkbox]),.tune-shell select,.tune-shell textarea{width:100%;min-width:0;max-width:100%;background:var(--panel2,#242035);color:var(--text);border:1px solid var(--line,#343044);border-radius:8px;padding:8px;min-height:36px;font:inherit}
+.tune-shell .numeric-picker{min-width:0;max-width:100%}.tune-shell .numeric-picker select{flex:1 1 0;min-width:0;width:0}.tune-shell .numeric-picker button{flex:0 0 auto;padding:7px 10px;min-width:32px}
+.tune-shell h3{margin:18px 0 10px;font-size:14px}
+.tune-sources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 18px}
+.tune-source{min-width:0;border:1px solid var(--line,#343044);border-radius:12px;padding:14px;background:var(--panel2,#1d1b2c);display:flex;flex-direction:column;gap:12px}
+.tune-source h3{margin:0;font-size:16px;line-height:1.2}
+.tune-source.lan h3{color:#60cadd}.tune-source.usb h3{color:#68ce9a}.tune-source.ssd h3{color:#b397ef}
+.tune-source label:not(.tune-switch){display:flex;flex-direction:column;gap:5px;color:var(--muted);font-size:12px}
+.tune-fixed{font-size:12px;color:var(--muted);min-height:32px;display:flex;align-items:center}
+.tune-switch{display:flex!important;flex-direction:row!important;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;min-height:32px;color:var(--text)!important;font-size:12px!important}
+.tune-switch input[type=checkbox]{appearance:auto;width:20px;height:20px;min-width:20px;margin:0;padding:0;accent-color:#68ce9a;cursor:pointer}
+.tune-switch input+span:after{content:"OFF";color:var(--muted);font-size:11px;font-weight:750}
+.tune-switch input:checked+span:after{content:"ON";color:#68ce9a}
+.tune-switch input:disabled+span{opacity:.55}
+.tune-switch input:disabled{cursor:not-allowed}
+.tune-observed{border-left:3px solid #60cadd;padding:9px 12px;background:var(--panel2,#1d1b2c);border-radius:6px;margin:8px 0;font-size:13px}
+.tune-help{color:var(--muted);font-size:12px}
+.tune-shell .form-actions,.tune-shell .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tune-shell .form-actions button,.tune-shell .toolbar button{width:auto;max-width:100%}
+.tune-shell pre{overflow:auto;max-width:100%}
+@media(max-width:1000px){.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.tune-shell .tune-sources{grid-template-columns:1fr}.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:1fr}.tune-shell .panel{padding:13px}.tune-tabs button{flex-basis:125px}}
 </style>
 </head>
 <body>
@@ -144,6 +179,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <nav class="nav" aria-label="Main navigation">
 <button type="button" data-view="library" aria-current="page"><svg><use href="#i-grid"/></svg><span>Banana Drive</span></button>
 <button type="button" data-view="drive"><svg><use href="#i-disc"/></svg><span>Network settings</span></button>
+<button type="button" data-view="engine"><svg><use href="#i-sliders"/></svg><span>Engine Tuning</span></button>
 <button type="button" data-view="io">
 <svg><use href="#i-sliders"/></svg>
 <span>I/O Monitor</span></button>
@@ -168,23 +204,77 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <details class="panel" id="bn-home-management"><summary>Home diagnostics (manual)</summary><p class="detail-muted">Select a network library or installed title to see its current Home owner, all known sources and guarded source switching. No server content is deleted.</p><label for="bn-home-title">Title</label><select id="bn-home-title" class="native-select" aria-label="SourceGuard title"><option value="">Browse or refresh installed titles</option></select><div id="bn-home-sourceguard" class="sg-network sg-panel"><p class="detail-muted">No network title selected.</p></div><p class="detail-muted">To remove a network Home registration, use Remove Home registration in Installed network games. For a local registration, use Game library. Native / unknown entries stay protected.</p></details><div class="panel" aria-live="polite"><h2 id="bn-progress-title">Ready</h2><progress id="bn-progress" max="100" value="0"></progress><p id="bn-progress-file">Waiting for an operation.</p></div>
 <details class="panel"><summary>Server &amp; library settings</summary><form id="bn-form"><div class="form-grid">
 <label>Enable Network <input id="bn-enabled" type="checkbox"></label><label>Server IPv4 / LAN hostname <input id="bn-host" type="text" placeholder="fileserver.local"></label><label>BNP2 port <input id="bn-port" type="number" min="1" max="65535"></label></div><details><summary>Sources &amp; optional network settings</summary><p class="detail-muted">Blank source filter includes all advertised folders. Folder paths are configured on the server, not on the PS5.</p><div class="form-grid"><label>Server source filter (blank = all) <input id="bn-root" type="text"></label><label>Scan depth <input id="bn-scan_depth" type="number" min="1" max="10"></label><label>Socket timeout (seconds) <input id="bn-timeout_sec" type="number" min="1" max="60"></label><label>Max staging per game (MiB) <input id="bn-cache_limit_mib" type="number" min="32" max="4096"></label><label>Debug details <input id="bn-debug" type="checkbox"></label><label>Persistent log <input id="bn-logging" type="checkbox"></label><label>PS5 notifications <input id="bn-notifications" type="checkbox"></label></div>
-<h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>RAM cache preference (fixed AMPR pool for now) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>Prefetch preference (not applied yet) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check saved connection</button><button class="btn secondary" type="button" id="bn-settings-reload">Reload settings</button></div></form></details>
-<details class="panel"><summary>Storage, Learning &amp; Dual FREE settings</summary><form id="df-form"><div class="form-grid">
+<h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>PS5 RAM preference (not server cache; fixed pool) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>PS5 prefetch preference (not applied) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check saved connection</button><button class="btn secondary" type="button" id="bn-settings-reload">Reload settings</button></div></form></details>
+<details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
+<div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
+<section id="view-engine" class="view" aria-labelledby="engine-tuning-title"><div class="tune-shell"><div class="heading"><h1 id="engine-tuning-title">Engine Tuning</h1><p>Choose the current game, saved server policy or local fallback. Saving defaults does not change a running game.</p></div><div class="tune-tabs" role="group" aria-label="Settings scope"><button type="button" data-tune-tab="live" aria-controls="tune-live" aria-pressed="true">Live session</button><button type="button" data-tune-tab="policy" aria-controls="tune-policy" aria-pressed="false">Saved game policy</button><button type="button" data-tune-tab="fallback" aria-controls="tune-fallback" aria-pressed="false">PS5 local defaults</button></div><div id="tune-live" data-tune-pane="live"><details class="panel" id="engine-tuning-panel" open><summary>Active game · FREE readers</summary>
+<p id="engine-target">Waiting for an active FREE session.</p>
+<p class="tune-observed" id="engine-observed" role="status">No runtime report.</p>
+<form id="engine-form">
+<div class="tune-sources"><article class="tune-source lan"><h3>LAN</h3><span class="tune-fixed">Required for recovery</span><label>LAN readers <select name="lan_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article><article class="tune-source usb"><h3>USB</h3><label class="tune-switch"><span>Direct reader</span><input type="checkbox" name="usb_reader"><span aria-hidden="true"></span></label><label>USB readers <select name="usb_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article><article class="tune-source ssd"><h3>Internal SSD</h3><label class="tune-switch"><span>SSD Assist</span><input type="checkbox" name="ssd_assist"><span aria-hidden="true"></span></label><label>SSD readers <select name="ssd_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article></div><h3>USB batch settings</h3><label class="tune-switch"><span>Adaptive batching</span><input type="checkbox" name="adaptive"><span aria-hidden="true"></span></label><div class="form-grid">
+
+
+
+
+
+
+
+<label>USB minimum target <select name="min_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB initial / fixed target <select name="initial_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB maximum target <select name="max_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB batch windows <select name="batch_windows"><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></label>
+</div>
+<p id="engine-budget">Reader capacity unavailable.</p>
+<p class="muted">Changes apply between reads. LAN remains available for recovery. SSD must be provisioned and the USB source verified at mount. Batch targets and window counts cap contiguous merging; the existing shared pool and queued reads determine actual batch size. Only reading is available during gameplay. USB → internal SSD preparation runs when the console is idle. This panel changes the current reading session, not saved defaults.</p>
+<div class="form-actions"><button type="submit" class="btn primary" id="engine-apply" disabled>Apply to running game</button>
+<button type="button" class="btn secondary" id="engine-reload">Refresh live status</button></div>
+<p id="engine-message" role="status"></p>
+</form>
+</details></div><div id="tune-policy" data-tune-pane="policy" hidden><details class="panel" id="ssd-title-panel"><summary>Saved server title policy · next mount &amp; idle SSD</summary>
+<form id="ssd-title-form"><div class="form-grid">
+<label>Title policy <select name="title_id" class="native-select" required><option value="default">Default policy</option></select></label>
+<label>SSD Assist <input name="ssd" type="checkbox"></label>
+<label>Offline SSD batch maximum <select name="ssd_batch_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="16">16 MiB</option></select><small>Adaptive commit batching, 256 KiB map blocks unchanged.</small></label>
+<label>Sort USB reads by volume and offset <input name="ssd_sorted" type="checkbox"><small>Recommended for external HDDs; server-selected block set and SSD slot order remain unchanged.</small></label>
+<label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
+<label>Initial target (MiB) <input name="ssd_mib" type="number" min="64" max="40960" value="32768" required></label>
+<label>Maximum capacity (MiB) <input name="ssd_max_mib" type="number" min="64" max="40960" value="40960" required></label>
+</div><h3>Reader policy for the next mount</h3>
+<label><input name="reader_override" type="checkbox"> Save reader settings for this title / default policy</label>
+<p id="reader-policy-source" class="muted" role="status">Load policy first.</p>
+<div class="form-grid">
+<label>LAN readers <select name="r_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>Internal SSD readers <select name="r_ssd_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>USB direct source <input name="r_usb_reader" type="checkbox"></label>
+<label>USB readers <select name="r_usb_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>Adaptive USB batching <input name="r_adaptive" type="checkbox"></label>
+<label>USB minimum <select name="r_min"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB initial / fixed <select name="r_initial"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB maximum <select name="r_max"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB batch windows <select name="r_usb_batch_windows"><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></label>
+<label>Grow below (ms) <input name="r_grow_ms" type="number" min="1" max="10000" value="18"></label>
+<label>Shrink above (ms) <input name="r_shrink_ms" type="number" min="2" max="10000" value="30"></label>
+<label>Fill to grow (%) <input name="r_fill" type="number" min="1" max="100" value="75"></label>
+<label>Seek gap limit (MiB) <input name="r_gap_mib" type="number" min="0" max="4096" value="32"></label>
+</div><p class="muted">Unchecked: inherit the server default reader policy, or PS5 local fallback if none is saved. Actual readers depend on provisioned sources and the thread budget. Saving does not change a running session; use Live FREE for that.</p>
+<div class="form-actions">
+<button type="button" class="btn secondary" id="ssd-title-load">Load / refresh</button>
+<button type="submit" class="btn primary" id="ssd-title-save" disabled>Save title settings</button></div>
+<p id="ssd-title-message" role="status">SSD filling is offline only. Changed capacity/SSD Assist queues a Home refresh; batch maximum and USB read order apply on the next idle preparation slice.</p>
+</form></details></div><div id="tune-fallback" data-tune-pane="fallback" hidden><details class="panel"><summary>Local mount defaults &amp; offline fallback</summary><form id="df-form"><p class="detail-muted">Saved on this PS5. These defaults are staged on the next Home refresh, not applied to the running game. Server title policy takes precedence where configured.</p><h3>Learning &amp; monitoring</h3><div class="form-grid">
 <label>Learning mode
 <select name="telemetry" class="native-select">
 <option value="0">OFF</option>
 <option value="1">LEARN</option>
 <option value="2">DEEP LEARN</option>
 </select></label>
-<label>Local fallback SSD Assist (no server override)
+<label>I/O meter <input name="meter" type="checkbox"></label>
+</div><h3>FREE readers at next mount</h3><div class="form-grid"><label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>SSD readers <select name="ssd_lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>USB direct reader (mount default) <input name="usb_reader" type="checkbox"><small>One verified USB source joins the FREE queue. Independent of SSD filling.</small></label>
+<label>USB reader lanes (mount default) <select name="usb_lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+</div><h3>USB batch parameters at next mount</h3><div class="form-grid"><label>USB adaptive batching (mount default) <input name="adaptive" type="checkbox"></label>
+<label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label><label>USB batch windows <select name="usb_batch_windows" class="native-select"><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></label>
+<label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label></div><h3>Internal SSD fallback &amp; idle preparation</h3><p class="detail-muted">Writes to the internal cache run only while the console is idle. No USB destination and no writes during gameplay.</p><div class="form-grid"><label>Local fallback SSD Assist (no server override)
 <input name="ssd" type="checkbox"></label>
-<label>SSD Map Update
-<select name="ssd_update" class="native-select">
-<option value="0">Outside game (default)</option>
-<option value="1">During and outside game</option>
-</select>
-<small>Outside-game preparation runs while the console is idle. During game additionally permits live copying from USB into the SSD map.</small>
-</label>
 <label>SSD minimum capacity (MiB)
 <input name="ssd_min_mib" type="number"
 min="64" max="40960" step="1" value="20480">
@@ -198,26 +288,9 @@ min="64" max="40960" step="1" value="32768">
 min="64" max="40960" step="1" value="40960">
 <small>64 MiB - 40 GiB. Equal limits keep the target fixed. Physical eviction and shrinking take place outside the game.</small>
 </label>
-<label>FREE readers <input name="free" type="checkbox"></label><label>LAN readers <select name="lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>SSD readers <select name="ssd_lanes" class="native-select"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><label>I/O meter <input name="meter" type="checkbox"></label>
-<div hidden aria-hidden="true"><label>Legacy USB tuning <input name="adaptive" type="checkbox"></label>
-<label>USB start (MiB; fixed size when adaptive is off) <select name="initial" class="native-select df-size"></select></label><label>USB minimum (MiB) <select name="min" class="native-select df-size"></select></label><label>USB maximum (MiB) <select name="max" class="native-select df-size"></select></label>
-<label>Grow below (ms) <input name="grow_ms" type="number" min="1" max="10000"></label><label>Shrink above (ms) <input name="shrink_ms" type="number" min="2" max="10000"></label><label>Fill to grow (%) <input name="fill" type="number" min="1" max="100"></label><label>Seek gap limit (MiB) <input name="gap_mib" type="number" min="0" max="4096"></label></div>
-</div><div class="form-actions"><button type="submit" class="btn primary">Save storage &amp; reader settings</button><button type="button" class="btn secondary" id="df-settings-reload">Reload settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="home-refresh-status" class="detail-muted" role="status">Home refresh status not yet reported.</p><p id="df-status" class="detail-muted">Local fallback settings apply to the next Home mount. A saved server SSD policy overrides these SSD preferences.</p></form></details>
-<details class="panel" id="ssd-title-panel"><summary>Server-synced SSD settings</summary>
-<form id="ssd-title-form"><div class="form-grid">
-<label>Title policy <select name="title_id" class="native-select" required><option value="default">Default policy</option></select></label>
-<label>SSD Assist <input name="ssd" type="checkbox"></label>
-<label>During-game USB filling <input name="ssd_update" type="checkbox"></label>
-<label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
-<label>Initial target (MiB) <input name="ssd_mib" type="number" min="64" max="40960" value="32768" required></label>
-<label>Maximum capacity (MiB) <input name="ssd_max_mib" type="number" min="64" max="40960" value="40960" required></label>
-</div><div class="form-actions">
-<button type="button" class="btn secondary" id="ssd-title-load">Load / refresh</button>
-<button type="submit" class="btn primary" id="ssd-title-save" disabled>Save title settings</button></div>
-<p id="ssd-title-message" role="status">Load saved settings. A changed installed-title policy queues a Home refresh; the game must be closed first.</p>
-</form></details>
-<details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
-<div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
+<label>Offline SSD batch maximum <select name="ssd_batch_mib" class="native-select"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="16">16 MiB</option></select><small>Adaptive commit batching, 256 KiB map blocks unchanged.</small></label>
+<label>Sort USB reads by volume and offset <input name="ssd_sorted" type="checkbox"><small>Recommended for external HDDs; server-selected block set and SSD slot order remain unchanged.</small></label>
+</div><div class="form-actions"><button type="submit" class="btn primary">Save local mount defaults</button><button type="button" class="btn secondary" id="df-settings-reload">Reload settings</button></div><p id="df-prepare-status" class="detail-muted" role="status">SSD preparation status not yet reported.</p><p id="home-refresh-status" class="detail-muted" role="status">Home refresh status not yet reported.</p><p id="df-status" class="detail-muted">Reader and capacity defaults apply to the next Home mount. Offline batching applies to the next preparation slice. Saved server reader / SSD policy overrides these local preferences.</p></form></details></div></div></section>
 <section id="view-io" class="view"
 aria-labelledby="io-title">
 <div class="heading">
@@ -265,9 +338,9 @@ aria-labelledby="io-title">
 <div class="panel">
 <h2>Storage &amp; Learning</h2>
 <p>Configure SSD Assist, capacity and learning mode
-in Network settings.</p>
+in Engine Tuning.</p>
 <button type="button" class="btn secondary"
-data-view="drive">Open settings</button>
+data-view="engine">Open Engine Tuning</button>
 </div>
 </section>
 <section id="view-advanced" class="view" aria-labelledby="settings-title">
@@ -392,7 +465,7 @@ data-view="drive">Open settings</button>
 'use strict';
 const $=id=>document.getElementById(id);
 const ui={menu:null,metadata:null,modules:[],moduleError:null,global:null,selection:null,view:'library',busy:false,toastTimer:null,last:'Ready.',lastError:false};
-const names={library:'BANANA DRIVE',drive:'NETWORK SETTINGS',advanced:'KRAKEN ENGINE SETTINGS',modules:'RUNTIME MODULES',system:'SYSTEM & DIAGNOSTICS',about:'ABOUT & CREDITS'};
+const names={library:'BANANA DRIVE',drive:'NETWORK SETTINGS',engine:'ENGINE TUNING',advanced:'KRAKEN ENGINE SETTINGS',modules:'RUNTIME MODULES',system:'SYSTEM & DIAGNOSTICS',about:'ABOUT & CREDITS'};
 const formatLabels={external_home:'Existing Home game',debug_pkg:'PKG / FPKG',lih_delta:'LIH patch',exfat:'exFAT',ufs_image:'UFS image',pfs_image:'PFS image',pfsc_container:'FF / PFSC',folder:'Game folder',unknown:'Unknown'};
 const fieldDefs=[['ampr','AMPR'],['fakelib','FakeLib'],['playgo','PlayGo stub'],['dlc','DLC emulation'],['cache','Cache policy']];
 const modes=['auto','off','on'],cacheModes=['auto','keep','rebuild'];
@@ -539,10 +612,10 @@ function report(message,error=false){ui.last=message;ui.lastError=error;const bo
 function updateStatus(){const native=isNative(),meta=ui.metadata||{};const state=native?'PS5 runtime connected':meta.mode==='host'?'Host browser only':'Runtime not verified';$('engine-state').textContent=state;$('engine-dot').className='dot'+(native?' good':'');$('engine-note').textContent=native?'Kraken handles PKG/FPKG automatically; folder games are detected only until manually requested. No FF/LVD.':'Kraken runtime connection required.';$('platform-badge').replaceChildren(icon('shield'),node('span',null,native?'PS5 connected':'Host / native unavailable'));$('system-env').textContent=meta.mode==='host'?'Linux host':native?'PS5 native':'Not verified';$('system-explain').textContent=meta.detail||'Capability confirmation required';}
 function setView(view){
 if(!names.io)names.io='I/O MONITOR';
-if(!names[view]||rc3Saving||rc3Operation)return;if(ui.view==='drive'&&view!=='drive'){if(bnBusy||dfSaving)return;if(bnSettingsDirty()||dfSettingsDirty()){if(!confirm('Discard unsaved Banana Drive settings?'))return;if(rc3Config)bnApply(rc3Config);if(dfSaved)dfApply(dfSaved);}}if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;
+if(!names[view]||rc3Saving||rc3Operation)return;if(ui.view==='drive'&&view!=='drive'){if(bnBusy)return;if(bnSettingsDirty()){if(!confirm('Discard unsaved network settings?'))return;if(rc3Config)bnApply(rc3Config);}}if(ui.view==='engine'&&view!=='engine'){if(dfSaving)return;if(dfSettingsDirty()){if(!confirm('Discard unsaved local engine defaults?'))return;if(dfSaved)dfApply(dfSaved);}}if(rc3Dirty&&view!==ui.view&&!confirm('Discard unsaved game settings?'))return;if(view!==ui.view)rc3Dirty=false;if(!names[view])return;ui.view=view;
 if(view==='io')void ioLoad();
 else ioStop();
-for(const el of document.querySelectorAll('.view'))el.classList.toggle('active',el.id==='view-'+view);for(const el of document.querySelectorAll('[data-view]')){if(el.closest('.nav'))el.setAttribute('aria-current',el.getAttribute('data-view')===view?'page':'false');}$('breadcrumb').textContent=names[view];if(view==='drive'){void bnLoad();if(bnLoaded)bnHomeOptions();}if(view==='library')renderLibrary();if(view==='advanced')void loadKrakenEngineSettings();if(view==='system')void loadMonkeyRuntimeTools();if(view==='modules')void loadModules();window.scrollTo(0,0);}
+for(const el of document.querySelectorAll('.view'))el.classList.toggle('active',el.id==='view-'+view);for(const el of document.querySelectorAll('[data-view]')){if(el.closest('.nav'))el.setAttribute('aria-current',el.getAttribute('data-view')===view?'page':'false');}$('breadcrumb').textContent=names[view];if(view==='drive'||view==='engine'){void bnLoad();if(bnLoaded)bnHomeOptions();}if(view==='library')renderLibrary();if(view==='advanced')void loadKrakenEngineSettings();if(view==='system')void loadMonkeyRuntimeTools();if(view==='modules')void loadModules();window.scrollTo(0,0);}
 // Group verified Title IDs; keep unknown IDs and individual source paths distinct.
 let rc3Key=null,rc3Group=null,rc3Dirty=false,rc3Saving=false,rc3ProfileToken=0,rc3Config=null,rc3CatalogScope=null;
 const rc3Profiles=new Map();
@@ -766,7 +839,7 @@ function rc3ReadMode(e){
  const choice=rc3ReadChoices.get(rc3ReadKey(e));
  return choice==='single'||choice==='split'?choice:rc3PreparedReadMode(e)==='split'?'split':'single';
 }
-function rc3ReadModeLabel(mode){return mode==='split'?'Dual FREE · LAN + SSD':'Single · LAN';}
+function rc3ReadModeLabel(mode){return mode==='split'?'Dual FREE · LAN + optional USB / SSD':'Single · LAN';}
 function splitPicker(e,actions,disabled=false){
  if(e.kind!=='network'||e.game?.format!=='zstd'||e.installedOnly)return null;
  const key=rc3ReadKey(e),label=node('label','detail-muted','Read mode for next mount'),select=node('select','native-select');
@@ -786,7 +859,7 @@ function splitPicker(e,actions,disabled=false){
  };
  label.append(select);
  const prepared=rc3PreparedReadMode(e);
- actions.append(label,node('p','detail-muted',(prepared==='single'||prepared==='split'?'Prepared mount: '+rc3ReadModeLabel(prepared)+'. ':'')+'Close the game and mount to apply. Dual FREE requires a verified matching USB copy.'));
+ actions.append(label,node('p','detail-muted',(prepared==='single'||prepared==='split'?'Prepared mount: '+rc3ReadModeLabel(prepared)+'. ':'')+'Close the game and mount to apply. USB reading needs a verified matching USB copy; LAN remains available.'));
  return select;
 }
 let rc3Operation=false;
@@ -1322,7 +1395,7 @@ function numericSelect(input,lo,hi){
  input.replaceWith(row);return select;
 }
 for(const input of document.querySelectorAll('#bn-form input[type="number"],#df-form input[type="number"],#ssd-title-form input[type="number"]')){
- if(input.id==='bn-port'||input.closest('[hidden]'))continue;
+ if(input.id==='bn-port'||(input.closest('[hidden]')&&!input.closest('[data-tune-pane]')))continue;
  const lo=Number(input.min),hi=Number(input.max);if(Number.isInteger(lo)&&Number.isInteger(hi)&&lo<=hi)numericSelect(input,lo,hi);
 }
 
@@ -1355,7 +1428,14 @@ function bnFeedback(message,error=false){
 function bnStatus(v){$('bn-result').textContent=typeof v==='string'?v:JSON.stringify(v,null,2);}
 function bnApply(v){bnDriveEpoch++;if(rc3Scope(v)!==rc3Scope(rc3Config)){bnCatalogKnown=false;bnGames=[];rc3CatalogScope=null;rc3Profiles.clear();$('bn-count').textContent='—';$('bn-folders').replaceChildren(node('p',null,'Source settings changed. Refresh the catalog.'));bnRenderGames();rc3NetworkStatus(v.enabled?'Source settings changed. Refresh library.':'Network disabled. Local library available.');}rc3Config=v;for(const k of bnKeys){const e=$('bn-'+k);if(e.type==='checkbox')e.checked=v[k]===true;else if(e.dataset.numeric==='1')numericSet(e,v[k]);else e.value=v[k]??'';}}
 function bnRead(){const v={};for(const k of bnKeys){const e=$('bn-'+k);v[k]=e.type==='checkbox'?e.checked:(e.type==='number'||e.dataset.numeric==='1')?Number(e.value):e.value.trim();}return v;}
-async function bnReq(op,data){return krakenRequest(data===undefined?'GET':'POST','/api/banana-network/'+op,data);}
+let settingsExchange=Promise.resolve();
+async function bnReq(op,data){
+ const run=()=>krakenRequest(data===undefined?'GET':'POST','/api/banana-network/'+op,data);
+ if(op!=='engine-settings'&&op!=='ssd-settings')return run();
+ const next=settingsExchange.then(run,run);
+ settingsExchange=next.catch(()=>{});
+ return next;
+}
 async function queueHomeRefresh(title,strict=false,source=null){
  if(!/^PPSA[0-9]{5}$/.test(title))throw Error('Select an installed network title');
  const payload={title_id:title,require_server_policy:strict};if(source)payload.expected_source={path:source.path,host:source.host,port:Number(source.port)};
@@ -1371,7 +1451,7 @@ async function homeRefreshFeedback(){
  }catch(e){el.textContent='Home refresh status unavailable: '+e.message;}
 }
 let homeRefreshPolling=false;
-setInterval(async()=>{if(ui.view!=='drive'||document.hidden||homeRefreshPolling)return;homeRefreshPolling=true;try{await homeRefreshFeedback();}finally{homeRefreshPolling=false;}},2500);
+setInterval(async()=>{if(!['drive','engine'].includes(ui.view)||document.hidden||homeRefreshPolling)return;homeRefreshPolling=true;try{await homeRefreshFeedback();}finally{homeRefreshPolling=false;}},2500);
 
 function bnProgress(v){const labels={idle:'Ready',starting:'Starting',ownership_check:'Checking Title ID and Home ownership',catalog:'Reading server catalog',verify_cache:'Checking local SSD cache',cache_reused:'Existing cache verified',copy:'Copying startup files to SSD',validate_archives:'Verifying remote archive headers and index',publish_cache:'Saving verified cache',runtime_overlay:'Preparing isolated network AMPR',home_registration:'Mounting and registering in Home',verify_home:'Checking Home entry',clear_old_cache:'Clearing unused cache generations',complete:'Operation completed',failed:'Operation failed'};const bar=$('bn-progress');$('bn-progress-title').textContent=labels[v.phase]||v.phase||'Working';const total=Number(v.total)||0,done=Number(v.done)||0;if(v.active&&!total){bar.removeAttribute('value');}else{bar.value=v.phase==='complete'?100:total?Math.min(100,done/total*100):0;}const mib=n=>(n/1048576).toFixed(1)+' MiB';$('bn-progress-file').textContent=[v.file,total?mib(done)+' / '+mib(total):'',v.phase==='copy'&&done&&v.started_ms?((done/1048576)/Math.max(0.001,(Date.now()-v.started_ms)/1000)).toFixed(1)+' MiB/s (operation average)':'',v.message].filter(Boolean).join(' · ')||' ';}
 async function bnReadProgress(){
@@ -1438,25 +1518,41 @@ const bnLabels={available:'Available',network:'Network Home owner',native:'Conso
 function bnOwnership(game){const o=game.ownership||{state:'unknown'};const el=document.createElement('span');el.title='Ownership at last catalog or installed-list refresh; open SourceGuard for current shared Home evidence.';el.className='bn-state '+(o.state==='available'||(o.state==='network'&&o.mount==='mounted')?'good':'warn');el.textContent='Last list: '+(bnLabels[o.state]||o.state)+(o.running?' · Running':'')+(o.mount?' · Mount: '+o.mount:'');return el;}
 function bnText(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 function bnButton(text,fn,primary=false){const b=document.createElement('button');b.type='button';b.className='btn '+(primary?'primary':'secondary');b.textContent=text;b.onclick=fn;return b;}
-const dfSizes=['initial','min','max'],dfFlags=['free','adaptive','meter'];
-for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8]){const o=document.createElement('option');o.value=String(m*1048576);o.textContent=m+' MiB';s.append(o);}
+const dfSizes=['initial','min','max'],dfFlags=['free','adaptive','meter','usb_reader','ssd_sorted'];
+for(const s of document.querySelectorAll('.df-size'))for(const m of [1,2,4,8,12,16,20,24,28,32]){const o=document.createElement('option');o.value=String(m*1048576);o.textContent=m+' MiB';s.append(o);}
 let dfSaved=null,dfSaving=false,dfDriveEpoch=0;
-const dfVisibleKeys=['telemetry','ssd','ssd_update','ssd_mib','ssd_min_mib','ssd_max_mib','free','lanes','ssd_lanes','meter'];
+const dfVisibleKeys=['telemetry','ssd','ssd_batch_mib','ssd_sorted','ssd_mib','ssd_min_mib','ssd_max_mib','free','lanes','ssd_lanes','usb_reader','usb_lanes','usb_batch_windows','meter','adaptive','initial','min','max','grow_ms','shrink_ms','fill','gap_mib'];
 function dfRead(){
  const f=$('df-form').elements,v={};
- for(const k of dfVisibleKeys){const e=f.namedItem(k);v[k]=e.type==='checkbox'?(e.checked?1:0):Number(e.value);}
+ for(const k of dfVisibleKeys){const e=f.namedItem(k);v[k]=e.type==='checkbox'?(e.checked?1:0):e.value.trim()===''?NaN:Number(e.value);}
  return v;
 }
 function dfSettingsDirty(){if(!dfSaved)return false;const draft=dfRead();return dfVisibleKeys.some(k=>draft[k]!==dfSaved[k]);}
-function dfApply(v){dfSaved=v;const f=$('df-form').elements;
+function dfApply(v){v={...v,usb_batch_windows:v.usb_batch_windows??8};dfSaved=v;const f=$('df-form').elements;
 f.namedItem('telemetry').value=String(v.telemetry??0);
 f.namedItem('ssd').checked=Number(v.ssd??0)===1;
-f.namedItem('ssd_update').value=String(Number(v.ssd_update??0)===1?1:0);
+f.namedItem('ssd_batch_mib').value=String(v.ssd_batch_mib??4);
 numericSet(f.namedItem('ssd_mib'),v.ssd_mib??32768);
 numericSet(f.namedItem('ssd_min_mib'),v.ssd_min_mib??v.ssd_mib??20480);
 numericSet(f.namedItem('ssd_max_mib'),v.ssd_max_mib??v.ssd_mib??40960);
 f.namedItem('ssd_lanes').value=String(v.ssd_lanes??4);
-for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;for(const k of ['lanes','grow_ms','shrink_ms','fill','gap_mib',...dfSizes])f.namedItem(k).value=String(v[k]);}
+f.namedItem('usb_lanes').value=String(v.usb_lanes??1);
+f.namedItem('usb_batch_windows').value=String(v.usb_batch_windows);
+for(const k of dfFlags)f.namedItem(k).checked=v[k]===1;
+for(const k of ['lanes',...dfSizes])f.namedItem(k).value=String(v[k]);
+for(const k of ['grow_ms','shrink_ms','fill','gap_mib'])numericSet(f.namedItem(k),v[k]);
+}
+function dfValidate(v){
+ for(const k of dfVisibleKeys){
+  if(!Number.isSafeInteger(v[k]))throw Error('Missing or invalid '+k+' — reload settings.');
+  const e=$('df-form').elements.namedItem(k);
+  if(e.dataset.numeric==='1'&&(v[k]<Number(e.dataset.min)||v[k]>Number(e.dataset.max)))throw Error(k+' is outside its allowed range.');
+ }
+ if(v.grow_ms<1||v.shrink_ms<=v.grow_ms||v.shrink_ms>10000)throw Error('Grow must be below shrink (1–10000 ms).');
+ if(![4,8,12,16,20,24,28,32].includes(v.usb_batch_windows))throw Error('USB batch windows: 4–32 in steps of 4.');
+ if(v.min>v.initial||v.initial>v.max)throw Error('USB targets must satisfy minimum ≤ initial ≤ maximum.');
+ if(v.ssd_min_mib>v.ssd_mib||v.ssd_mib>v.ssd_max_mib)throw Error('SSD capacity must satisfy minimum ≤ initial ≤ maximum.');
+}
 async function dfLoad(){
  if(dfSaving)return;dfSaving=true;const epoch=++dfDriveEpoch;
  const controls=Array.from($('df-form').querySelectorAll('input,select,button')).map(e=>[e,e.disabled]);controls.forEach(([e])=>e.disabled=true);
@@ -1469,20 +1565,21 @@ $('df-form').onsubmit=async e=>{
  const controls=Array.from($('df-form').querySelectorAll('input,select,button')).map(e=>[e,e.disabled]);
  const draft=dfRead(),base=dfSaved;controls.forEach(([e])=>e.disabled=true);
  try{
+  dfValidate(draft);
   const latest=await bnReq('dual-free');
   const patch=drivePatch(dfVisibleKeys,base,draft,latest);
   const saved=Object.keys(patch).length?await bnReq('dual-free',patch):latest;
-  dfApply(saved);$('df-status').textContent='Saved. Applies after Refresh Home mount / Install to Home.';
+  dfApply(saved);$('df-status').textContent='Saved local defaults. Refresh Home after closing the game; use Live FREE for changes during gameplay.';
  }catch(err){$('df-status').textContent='Not saved: '+String(err.message||err);}
  finally{dfSaving=false;dfDriveEpoch++;controls.forEach(([e,was])=>e.disabled=was);}
 };
 void dfLoad();
 let driveSettingsPolling=false;
 setInterval(async()=>{
- if(document.hidden||ui.view!=='drive'||driveSettingsPolling||bnBusy||dfSaving||ui.busy)return;
+ if(document.hidden||!['drive','engine'].includes(ui.view)||driveSettingsPolling||bnBusy||dfSaving||ui.busy)return;
  driveSettingsPolling=true;
  try{
-  if(!bnSettingsDirty()){
+  if(ui.view==='drive'&&!bnSettingsDirty()){
    const epoch=bnDriveEpoch;
    const latest=await bnReq('settings');
    if(epoch===bnDriveEpoch&&!bnBusy&&!bnSettingsDirty()){
@@ -1490,7 +1587,7 @@ setInterval(async()=>{
     bnLoaded=true;
    }
   }
-  if(!dfSettingsDirty()&&!dfSaving){
+  if(ui.view==='engine'&&!dfSettingsDirty()&&!dfSaving){
    const epoch=dfDriveEpoch;
    const latest=await bnReq('dual-free');
    if(epoch===dfDriveEpoch&&!dfSaving&&!dfSettingsDirty()&&(!dfSaved||dfVisibleKeys.some(k=>latest[k]!==dfSaved[k])))dfApply(latest);
@@ -1498,7 +1595,7 @@ setInterval(async()=>{
  }catch(_){}finally{driveSettingsPolling=false;}
 },2000);
 
-let dfPrepBusy=false;
+let dfPrepBusy=false,dfPrepPrevious=null;
 
 async function dfPrepRefresh(){
  if(dfPrepBusy)return;
@@ -1508,12 +1605,18 @@ async function dfPrepRefresh(){
   const el=$('df-prepare-status');
   if(!el)return;
   if(p.active){
+   const now=performance.now(),count=Number(p.active.copied||0);
+   const prev=dfPrepPrevious;
+   const rate=prev&&prev.title===p.active.title_id&&count>=prev.count&&now>prev.time
+     ?((count-prev.count)*.25*1000/(now-prev.time)).toFixed(1)+' MiB/s committed (approx.)':'';
+   dfPrepPrevious={title:p.active.title_id,count,time:now};
    el.textContent='SSD preparing '+p.active.title_id+
-    ' · '+Number(p.active.copied||0)+' copied'+
+    ' · '+count+' copied'+(rate?' · '+rate:'')+
     (typeof p.active.removed_blocks==='number'?
       ' · '+p.active.removed_blocks+' removed':'')+
     ' · '+Number(p.pending||0)+' queued';
   }else if(p.last){
+   dfPrepPrevious=null;
    el.textContent='SSD '+p.last.title_id+' · '+p.last.state+
     ' · '+Number(p.last.copied||0)+' copied'+
     (typeof p.last.removed_blocks==='number'?
@@ -1521,6 +1624,7 @@ async function dfPrepRefresh(){
     String(p.last.detail||'')+
     (p.pending?' · '+p.pending+' queued':'');
   }else{
+   dfPrepPrevious=null;
    el.textContent='SSD preparation idle · '+
     Number(p.pending||0)+' queued';
   }
@@ -1533,7 +1637,7 @@ async function dfPrepRefresh(){
 }
 
 setInterval(()=>{
- if(ui.view==='drive')void dfPrepRefresh();
+ if(ui.view==='engine')void dfPrepRefresh();
 },2000);
 
 
@@ -1622,7 +1726,7 @@ async function ioPoll(epoch){
     $('io-reads').textContent=sum(reads)??'—';
     $('io-errors').textContent=sum(errors)??'—';
     const mode=({1:'Single',2:'Dual FREE'})[sample.active_mode]||'Unknown';
-    const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready'})[sample.usb_state]||'Unknown';
+    const usb=({1:'Unavailable / failed',2:'Reader',3:'Parked / off',4:'Map Builder',6:'SSD Filler Ready'})[sample.usb_state]||'Unknown';
     const gate=typeof sample.ssd_gate==='string'
       ?' · SSD '+sample.ssd_gate.replace(/_/g,' '):'';
     $('io-active').textContent='Runtime: '+mode+' · USB '+usb+gate;
@@ -1768,63 +1872,228 @@ async function bnGameSettings(game){
  $('ov-reload').onclick=()=>{if(!dirty||confirm('Discard unsaved overrides?'))void sync(false);};
 })();
 
+
+// MCS3/MCS5 is the authoritative report. Do not copy stale settings into a new session.
+const enginePanel = (() => {
+ const panel=document.getElementById('engine-tuning-panel'), form=document.getElementById('engine-form');
+ const el=id=>document.getElementById(id), f=form.elements;
+ const nums=['lan_readers','ssd_readers','usb_readers','min_mib','initial_mib','max_mib','batch_windows'];
+ const flags=['ssd_assist','usb_reader','adaptive'];
+ const keys=[...nums,...flags];
+ let target=null, observed=null, pending=null, sending=false, dirty=false, busy=false, stale=true;
+ function read(){
+   const v={};for(const k of nums)v[k]=Number(f[k].value);
+   for(const k of flags)v[k]=f[k].checked;return v;
+ }
+ function load(v){
+   for(const k of nums)f[k].value=String(k==='batch_windows'?(v[k]??8):v[k]);
+   for(const k of flags)f[k].checked=v[k]===true;
+   dirty=false;
+ }
+ function controls(){
+   const v=read(), total=v.lan_readers+(v.ssd_assist?v.ssd_readers:0)+(v.usb_reader?v.usb_readers:0);
+   const capacity=observed?.capacity;
+   const valid=Number.isInteger(capacity)&&total<=capacity&&[v.lan_readers,v.ssd_readers,v.usb_readers].every(x=>Number.isInteger(x)&&x>=1&&x<=4)&&
+     [v.min_mib,v.initial_mib,v.max_mib].every(x=>(target?.expanded?[1,2,4,8,12,16,20,24,28,32]:[1,2,4,8]).includes(x))&&(target?.expanded?[4,8,12,16,20,24,28,32].includes(v.batch_windows):v.batch_windows===8)&&v.min_mib<=v.initial_mib&&v.initial_mib<=v.max_mib;
+   el('engine-budget').textContent=capacity==null?'Reader capacity unavailable.':
+      'Requested active slots: '+total+' / '+capacity+(total>capacity?' — reduce reader counts.':v.min_mib>v.initial_mib||v.initial_mib>v.max_mib?' — check batch target order.':'');
+   const blocked=stale||!target||sending||!!pending||busy;
+   for(const k of keys)f[k].disabled=blocked;
+   f.ssd_readers.disabled=blocked||!v.ssd_assist;
+   f.usb_readers.disabled=blocked||!v.usb_reader;
+   f.batch_windows.disabled=blocked||!target?.expanded;
+   for(const name of ['min_mib','initial_mib','max_mib'])
+     for(const option of f[name].options)option.disabled=!!target&&!target.expanded&&Number(option.value)>8;
+   el('engine-apply').disabled=blocked||!valid||!dirty;
+ }
+ function unavailable(reason){
+   stale=true;
+   // Transport/heartbeat loss is not evidence that the game changed.
+   // Preserve the draft, pending ID and last successful assignment.
+   el('engine-target').textContent=target?'Live status temporarily unavailable · last session '+target.session:'Waiting for an active FREE session.';
+   el('engine-observed').textContent=reason+' Changes paused until a fresh report.';
+   controls();
+ }
+ function render(registry){
+   if(registry?.available!==true){unavailable('CONTROL status unavailable.');return;}
+   const r=registry.latest,e=r?.engine;
+   const eligible=r?.active===true&&r.active_mode===2&&['MCS3','MCS5'].includes(r.wire_version)&&
+     e&&Number.isInteger(e.capacity)&&typeof r.session==='string'&&typeof r.archive==='string'&&typeof r.root==='string';
+   if(!eligible){unavailable('No current FREE reader assignment.');return;}
+   const key=JSON.stringify([r.session,r.archive,r.root]);
+   if(key!==(target?.key??null)){
+     el('engine-message').textContent=pending||sending?'Session changed; previous command outcome is unknown.':'';
+     pending=null;dirty=false;
+     target={key,session:r.session,archive:r.archive,root:r.root,expanded:r.wire_version==='MCS5'};
+   }
+   stale=false;observed={...e,batch_windows:e.batch_windows??8};busy=r.pending_id!=null;
+   el('engine-target').textContent='Active session '+r.session+' · '+r.root;
+   const usb=e.usb_assigned>0?'reader':!e.usb_reader?'off':r.usb_state===1?'unavailable / failed':'requested, no assigned reader';
+   el('engine-observed').textContent='LAN '+e.lan_assigned+' / '+e.lan_readers+
+     ' · USB '+e.usb_assigned+' / '+(e.usb_reader?e.usb_readers:0)+' ('+usb+')'+
+     ' · SSD '+e.ssd_assigned+' / '+(e.ssd_assist?e.ssd_readers:0)+
+     ' · USB target '+e.initial_mib+' MiB / '+(e.batch_windows??8)+' windows ('+(e.adaptive?'adaptive':'fixed')+')'+
+     (e.usb_filler?' · Legacy live filling reported — refresh runtime':'');
+   if(pending&&r.ack_id===pending.id&&[3,4,5,6].includes(r.ack_state)){
+     el('engine-message').textContent='Command #'+pending.id+' '+({3:'applied',4:'rejected',5:'failed',6:'cancelled'})[r.ack_state]+'.'+
+       (r.ack_state===4?' Check source availability, mount provisioning and reader capacity.':'');
+     if(r.ack_state===3){
+       const matches=keys.every(k=>observed[k]===pending.requested[k]);
+       if(!matches)el('engine-message').textContent='Command #'+pending.id+' acknowledged, but reported settings differ. Review runtime status.';
+       else if(!e.ssd_assist&&e.ssd_assigned>0||!e.usb_reader&&e.usb_assigned>0)
+         el('engine-message').textContent='Command #'+pending.id+' applied; disabled reader slots have not yet drained.';
+       load(e);
+     }
+     pending=null;
+   }else if(pending&&performance.now()>pending.deadline){
+     el('engine-message').textContent='No terminal acknowledgement. Review the observed runtime settings before retrying.';
+     pending=null;
+   }
+   if(!dirty&&!sending&&!pending)load(e);
+   controls();
+ }
+ form.addEventListener('change',()=>{dirty=true;controls();});
+ form.addEventListener('submit',async ev=>{
+   ev.preventDefault();if(stale||!target||!dirty||sending||pending||busy||el('engine-apply').disabled)return;
+   const t=target,v=read();sending=true;controls();
+   el('engine-message').textContent='Sending settings…';
+   try{
+     const answer=await requestEngineSettings({session:t.session,archive:t.archive,root:t.root,kind:'engine_tuning',usb_filler:false,...v});
+     if(target?.key!==t.key||answer.session!==t.session||answer.queued!==true)
+       throw Error('Session changed; command outcome unknown.');
+     pending={id:answer.command_id,deadline:performance.now()+8000,requested:v};
+     el('engine-message').textContent='Queued #'+answer.command_id+' — waiting for runtime.';
+   }catch(e){if(target?.key===t.key){
+     el('engine-message').textContent='Command response uncertain: '+String(e.message||e);
+     unavailable('Waiting for a fresh report after the command.');
+   }}
+   finally{sending=false;controls();}
+ });
+ controls();
+ return { render, unavailable, panel, awaitingAck:()=>sending||pending!==null };
+})();
+
+function requestEngineSettings(req){return bnReq('engine-settings',req);}
+(()=>{
+ let polling=false,lastPoll=-Infinity,wasVisible=false;
+ async function poll(force=false){
+   const visible=ui.view==='engine'&&enginePanel.panel.open&&!document.hidden;
+   if(!visible){wasVisible=false;return;}
+   const entered=!wasVisible;wasVisible=true;
+   if(polling)return;
+   const now=performance.now(),interval=enginePanel.awaitingAck()?1000:5000;
+   // OP17 GET only reads status. Poll quickly only after Apply; otherwise
+   // use a slow visible-panel refresh so other editors stay synchronized.
+   if(!force&&!entered&&now-lastPoll<interval)return;
+   polling=true;lastPoll=now;
+   try{enginePanel.render(await bnReq('engine-settings'));}
+   catch(e){enginePanel.unavailable(String(e.message||e));}
+   finally{polling=false;}
+ }
+ enginePanel.panel.addEventListener('toggle',()=>void poll(true));
+ document.getElementById('engine-reload').addEventListener('click',()=>void poll(true));
+ window.addEventListener('focus',()=>void poll(true));
+ setInterval(()=>void poll(),1000);
+})();
+
 // SSD title settings: shared server revisions, never overwrite unsaved edits.
 (()=>{
  const form=document.getElementById('ssd-title-form'),panel=document.getElementById('ssd-title-panel');
  const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
  const load=document.getElementById('ssd-title-load'),f=form.elements;
- const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
+ const fields=['ssd_min_mib','ssd_mib','ssd_max_mib','ssd_batch_mib'],flags=['ssd','ssd_sorted'];
+ const readerNums=['lanes','ssd_lanes','usb_lanes','usb_batch_windows','min','initial','max','grow_ms','shrink_ms','fill','gap_mib'];
+ const readerFlags=['usb_reader','adaptive'],readerKeys=[...readerNums,...readerFlags];
+ const readerDefaults={lanes:2,ssd_lanes:2,usb_reader:0,usb_lanes:2,usb_batch_windows:8,adaptive:1,
+   min:1048576,initial:2097152,max:8388608,grow_ms:18,shrink_ms:30,fill:75,gap_mib:32};
+ const rf=k=>f.namedItem('r_'+k),override=f.namedItem('reader_override');
+ let readerSupported=false;
  let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0,seenPolicy=null;
+ function readerSignature(p){return p?readerKeys.map(k=>p[k]??null):null;}
+ function readerControls(){
+  override.disabled=busy||!readerSupported||revision===null;
+  for(const k of readerKeys)rf(k).disabled=override.disabled||!override.checked;
+ }
+ function loadReader(v){
+  readerSupported=v.reader_policy_supported===true;
+  const own=v.settings?.reader, inherited=v.defaults?.reader;
+  const settings=own||inherited||v.effective?.reader||readerDefaults;
+  override.checked=!!own;
+  for(const k of readerNums)numericSet(rf(k),settings[k]??readerDefaults[k]);
+  for(const k of readerFlags)rf(k).checked=settings[k]===1;
+  document.getElementById('reader-policy-source').textContent=!readerSupported?
+    'Reader policy not supported by this server version. SSD settings are still available.':
+    own?'Saved server reader override.':inherited?'Inherited server reader defaults.':
+    v.effective?.reader?'PS5 local reader fallback (no server override).':'No saved reader policy; draft values shown.';
+  readerControls();
+ }
+ function readReader(){
+  if(!override.checked)return null;
+  const p={};for(const k of readerNums)p[k]=String(rf(k).value).trim()===''?NaN:Number(rf(k).value);
+  for(const k of readerFlags)p[k]=rf(k).checked?1:0;
+  if(readerNums.some(k=>!Number.isSafeInteger(p[k]))||
+    ['lanes','ssd_lanes','usb_lanes'].some(k=>p[k]<1||p[k]>4)||
+    ['min','initial','max'].some(k=>![1048576,2097152,4194304,8388608,12582912,16777216,20971520,25165824,29360128,33554432].includes(p[k]))||
+    ![4,8,12,16,20,24,28,32].includes(p.usb_batch_windows)||p.min>p.initial||p.initial>p.max||p.grow_ms<1||p.grow_ms>=p.shrink_ms||p.shrink_ms>10000||
+    p.fill<1||p.fill>100||p.gap_mib<0||p.gap_mib>4096)throw Error('Reader values out of range; check USB target/latency order.');
+  if(p.usb_batch_windows===8)delete p.usb_batch_windows;
+  return p;
+ }
  const exchange=payload=>bnReq('ssd-settings',payload);
  function signature(v){
   const policy=v.settings||v.defaults||v.effective||null;
   const source=v.settings?'title':v.defaults?'default':v.effective?'fallback':'draft';
-  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null)]);
+  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null),
+    readerSignature(v.settings?.reader),readerSignature(v.settings?.reader||v.defaults?.reader||v.effective?.reader)]);
  }
  function sync(v){
   const policy=v.settings||v.defaults;
-  const p=policy||v.effective||{ssd:0,ssd_update:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
-  for(const k of fields)numericSet(f.namedItem(k),p[k]);
-  for(const k of flags)f.namedItem(k).checked=p[k]===1;
-  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;
+  const p=policy||v.effective||{ssd:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960,ssd_batch_mib:4,ssd_sorted:1};
+  for(const k of fields)numericSet(f.namedItem(k),p[k]??(k==='ssd_batch_mib'?4:null));
+  for(const k of flags)f.namedItem(k).checked=(p[k]??(k==='ssd_sorted'?1:0))===1;
+  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;loadReader(v);
   const source=v.settings?'Saved server policy loaded.':
     v.defaults?'Inherited server default policy.':
     v.effective?'No server policy. Showing the PS5 local fallback preferences.':
     'No server policy. These are draft values; the PS5 local fallback is unknown. Save to establish a server policy.';
   message.textContent=(v.conflict?'Changed elsewhere. Review before saving. ':'')+
-    source+' Running settings are not confirmed here. A saved policy needs a verified Home refresh.';
+    source+' Reader policy, capacity and SSD Assist require Home refresh; offline tuning is read on the next idle preparation slice.';
  }
  async function request(action){
   const title=f.namedItem('title_id').value.trim();
   if(busy||!form.reportValidity()|| (action==='set'&&(title!==loadedTitle||revision===null)))return;
   const req={title_id:title,action};
   if(action==='set'){
-   const settings={};for(const k of fields)settings[k]=Number(f.namedItem(k).value);
+   const settings={ssd_update:0};for(const k of fields)settings[k]=Number(f.namedItem(k).value);
    for(const k of flags)settings[k]=f.namedItem(k).checked?1:0;
    if(settings.ssd_min_mib>settings.ssd_mib||settings.ssd_mib>settings.ssd_max_mib){
     message.textContent='Minimum must be <= target <= maximum.';return;
    }
+   if(readerSupported){
+    try{settings.reader=readReader();}catch(e){message.textContent=e.message;return;}
+   }
    Object.assign(req,{revision,settings});
   }
   ++epoch;busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
-  for(const k of [...fields,...flags])f.namedItem(k).disabled=true;
+  for(const k of [...fields,...flags])f.namedItem(k).disabled=true;readerControls();
   try{
-   const before=seenPolicy===null?null:JSON.stringify(JSON.parse(seenPolicy).slice(2));
+   const mountPart=sig=>{if(sig===null)return null;const p=JSON.parse(sig);return JSON.stringify([p[2],p[3],p[4],p[6],p.at(-1),p.at(-2)]);};
+   const before=mountPart(seenPolicy);
    const result=await exchange(req);sync(result);
-   const after=JSON.stringify(JSON.parse(seenPolicy).slice(2));
+   const after=mountPart(seenPolicy);
    if(action==='set'&&result.conflict===false&&result.title_id===title&&before!==after){
     if(title==='default')message.textContent+=' Default saved; refresh only the titles you want to update.';
     else if(result.settings){try{await queueHomeRefresh(title,true);message.textContent+=' Home refresh queued; waits for the console to be idle.';}catch(err){message.textContent+=' Policy saved; Home refresh not queued: '+err.message;}}
    }
   }
   catch(e){revision=null;message.textContent='SSD settings unavailable: '+String(e.message||e);}
-  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
+  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;readerControls();}
  }
  // Read only the saved revision while this panel is visible. This is
  // not an acknowledgement from the running game. Never overwrite edits
  // or race a manual request with an older background response.
  async function refreshSaved(){
-  if(!panel.open||document.hidden||busy||quietBusy||dirty||revision===null
+  if(ui.view!=='engine'||!panel.open||document.hidden||busy||quietBusy||dirty||revision===null
     ||f.namedItem('title_id').value.trim()!==loadedTitle)return;
   const title=loadedTitle,token=epoch;
   quietBusy=true;
@@ -1836,8 +2105,9 @@ async function bnGameSettings(game){
   }catch(e){/* Existing manual status remains; no false runtime acknowledgement. */}
   finally{quietBusy=false;}
  }
- setInterval(()=>void refreshSaved(),1000);
- load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved SSD settings?'))void request('get');});
+ setInterval(()=>void refreshSaved(),5000);
+ override.addEventListener('change',()=>{dirty=true;readerControls();});readerControls();
+ load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved title settings?'))void request('get');});
  form.addEventListener('submit',e=>{e.preventDefault();void request('set');});
  form.addEventListener('input',e=>{++epoch;if(e.target===f.namedItem('title_id')){save.disabled=true;return;}dirty=true;});
  form.addEventListener('change',e=>{if(e.target!==f.namedItem('title_id')||busy)return;
@@ -1845,7 +2115,24 @@ async function bnGameSettings(game){
   dirty=false;void request('get');
  });
  panel.addEventListener('toggle',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
- window.addEventListener('focus',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
+ window.addEventListener('focus',()=>{if(ui.view==='engine'&&panel.open&&!busy&&!dirty)void request('get');});
+})();
+</script>
+
+<script>
+(()=> {
+ const root=document.querySelector('.tune-shell');
+ const buttons=[...root.querySelectorAll('[data-tune-tab]')];
+ const panes=[...root.querySelectorAll('[data-tune-pane]')];
+ function select(key){
+   for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.tuneTab===key));
+   for(const pane of panes){
+     const visible=pane.dataset.tunePane===key;
+     pane.hidden=!visible;
+     for(const panel of pane.querySelectorAll('details.panel'))panel.open=visible&&!panel.hidden;
+   }
+ }
+ for(const b of buttons)b.addEventListener('click',()=>select(b.dataset.tuneTab));
 })();
 </script>
 </body></html>

@@ -3,7 +3,7 @@
 use super::ssd_map::{
     Map, Record, StartupAccess, BLOCK, HEADER, MAX_SLOTS, RECORD,
 };
-use super::{dual_config, read_usb_locked_for_dual, sys};
+use super::{dual_config, read_usb_for_filler, ssd_assist_requested, usb_filler_requested, sys};
 use crate::rt::pack::zstd::ZstdIndex;
 use ampr_format::{Error, Result};
 use crate::rt::ssd_copy::{CopyIo, CopyJob, CopyMailbox, copy_verified};
@@ -353,42 +353,109 @@ pub(crate) fn read(volume: u16, offset: u64, out: &mut [u8]) -> bool {
 type Fstatfs =
     unsafe extern "C" fn(c_int, *mut core::ffi::c_void) -> c_int;
 
-/// Measure the actual filesystem backing an open physical file.
-/// No fallback to a different drive and no estimated free-space value.
-fn filesystem_available(fd: c_int, fstatfs: Fstatfs) -> Option<u64> {
-    if fd < 0 {
-        return None;
-    }
+// The PS5 SDK's libkernel stubs export _fstatfs, not the SDK libc
+// wrapper fstatfs. Try the native export first; keep the older aliases
+// as optional fallbacks. NIDs computed with generate_payload_exports.py.
+static FSTATFS_SDK_NAME: sys::LazySym = sys::LazySym::new(c"_fstatfs");
+static FSTATFS_SDK_NID: sys::LazySym = sys::LazySym::new(c"17Mfe1B3X6U");
+static FSTATFS_NAME: sys::LazySym = sys::LazySym::new(c"fstatfs");
+static FSTATFS_NID: sys::LazySym = sys::LazySym::new(c"+rWFNYiNaEM");
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceSymbol {
+    SdkName,
+    SdkNid,
+    Name,
+    Nid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceFile {
+    Data,
+    Meta,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceFailure {
+    Call(i32),
+    InvalidOutput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceDiagnostic {
+    Disabled,
+    CacheNotOpen,
+    SymbolUnavailable,
+    Failed(SpaceSymbol, SpaceFile, SpaceFailure),
+    Ready(SpaceSymbol),
+}
+
+/// Measure the filesystem backing the actual open physical file.
+/// No fallback to a different drive and no estimated free-space value.
+fn filesystem_available(
+    fd: c_int,
+    fstatfs: Fstatfs,
+) -> core::result::Result<u64, SpaceFailure> {
     let mut buffer = crate::rt::ssd_space::StatfsBuffer::new();
 
     if unsafe { fstatfs(fd, buffer.as_mut_ptr()) } != 0 {
-        return None;
+        return Err(SpaceFailure::Call(sys::errno()));
     }
 
-    buffer.available_bytes()
+    buffer.available_bytes().ok_or(SpaceFailure::InvalidOutput)
 }
 
-/// Both files must have known writable filesystem space.
-/// Normally they share a filesystem. Taking the smaller measurement
-/// also remains conservative if their backing filesystems differ.
-fn control_free_bytes(data: c_int, meta: c_int) -> Option<u64> {
-    let fstatfs = unsafe { sys::resolve_kernel::<Fstatfs>(c"fstatfs") }?;
+/// Both physical files must have a valid measurement. Retain the lower
+/// available-space value even when their backing filesystems differ.
+fn measure_space(
+    data: c_int,
+    meta: c_int,
+    fstatfs: Fstatfs,
+    symbol: SpaceSymbol,
+) -> core::result::Result<u64, SpaceDiagnostic> {
+    let data_free = filesystem_available(data, fstatfs)
+        .map_err(|error| SpaceDiagnostic::Failed(symbol, SpaceFile::Data, error))?;
+    let meta_free = filesystem_available(meta, fstatfs)
+        .map_err(|error| SpaceDiagnostic::Failed(symbol, SpaceFile::Meta, error))?;
+    Ok(data_free.min(meta_free))
+}
 
-    let data_free = filesystem_available(data, fstatfs)?;
-    let meta_free = filesystem_available(meta, fstatfs)?;
+fn control_free_bytes(data: c_int, meta: c_int) -> (Option<u64>, SpaceDiagnostic) {
+    let mut diagnostic = SpaceDiagnostic::SymbolUnavailable;
+    let mut seen = [0usize; 4];
+    let mut count = 0usize;
 
-    Some(data_free.min(meta_free))
+    for (entry, symbol) in [
+        (&FSTATFS_SDK_NAME, SpaceSymbol::SdkName),
+        (&FSTATFS_SDK_NID, SpaceSymbol::SdkNid),
+        (&FSTATFS_NAME, SpaceSymbol::Name),
+        (&FSTATFS_NID, SpaceSymbol::Nid),
+    ] {
+        let Some(f) = (unsafe { entry.get::<Fstatfs>() }) else { continue };
+        let address = f as usize;
+        if seen[..count].contains(&address) {
+            continue;
+        }
+        seen[count] = address;
+        count += 1;
+
+        match measure_space(data, meta, f, symbol) {
+            Ok(bytes) => return (Some(bytes), SpaceDiagnostic::Ready(symbol)),
+            Err(error) => diagnostic = error,
+        }
+    }
+
+    (None, diagnostic)
 }
 
 /// CONTROL-only state. Never called by the DATA readers.
 /// Report configured bounds and the current runtime target.
 /// Physical map resizing and record eviction remain disabled.
-pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
+pub(crate) fn control_status() -> (u32, u32, u32, u32, u64, SpaceDiagnostic) {
     use ampr_format::control_wire::{UNKNOWN_U32, UNKNOWN_U64};
 
-    if !dual_config().ssd {
-        return (UNKNOWN_U32, 0, 0, 0, UNKNOWN_U64);
+    if !ssd_assist_requested() {
+        return (UNKNOWN_U32, 0, 0, 0, UNKNOWN_U64, SpaceDiagnostic::Disabled);
     }
 
     let data = DATA.load(Ordering::Acquire);
@@ -401,20 +468,22 @@ pub(crate) fn control_status() -> (u32, u32, u32, u32, u64) {
             UNKNOWN_U32,
             UNKNOWN_U32,
             UNKNOWN_U64,
+            SpaceDiagnostic::CacheNotOpen,
         );
     }
 
     let (min, _, max) = dual_config().ssd_bounds();
     let target = target_mib();
     let map_limit = MAX_SLOTS / 4;
-    let free_bytes = control_free_bytes(data, meta).unwrap_or(UNKNOWN_U64);
+    let (free_bytes, diagnostic) = control_free_bytes(data, meta);
 
     (
         MAP.count(),
         min.min(map_limit),
         target.min(map_limit),
         max.min(map_limit),
-        free_bytes,
+        free_bytes.unwrap_or(UNKNOWN_U64),
+        diagnostic,
     )
 }
 
@@ -424,7 +493,7 @@ pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
         return false;
     };
 
-    if requested == 0 || !dual_config().ssd {
+    if requested == 0 || !ssd_assist_requested() {
         return false;
     }
 
@@ -434,7 +503,7 @@ pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
     }
 
     // Re-measure immediately rather than trusting a cached server value.
-    let (used, min, current, max, free) = control_status();
+    let (used, min, current, max, free, _) = control_status();
 
     if !ampr_format::control_wire::capacity_target_allowed(
         used, min, current, max, free, requested,
@@ -453,7 +522,9 @@ pub(crate) fn apply_capacity(argument: u64, deadline_ns: u64) -> bool {
 
 /// CONTROL owns reservation state; the worker owns physical disk writes.
 pub(crate) fn control_worker_ready() -> bool {
-    COPY.ready()
+    usb_filler_requested()
+        && super::usb_source_present()
+        && COPY.ready()
         && DATA.load(Ordering::Acquire) >= 0
         && META.load(Ordering::Acquire) >= 0
         && !WRITES_DISABLED.load(Ordering::Acquire)
@@ -468,14 +539,13 @@ pub(crate) fn control_worker_active() -> bool {
 }
 
 pub(crate) fn control_submit(job: CopyJob, deadline: u64) -> bool {
-    dual_config().ssd
-        && dual_config().ssd_update_during_game
+    usb_filler_requested()
         && control_worker_ready()
         && COPY.submit(job, deadline)
 }
 
 pub(crate) fn control_renew_copy(deadline: u64) -> bool {
-    COPY.renew(deadline)
+    usb_filler_requested() && COPY.renew(deadline)
 }
 
 pub(crate) fn control_cancel_copy() {
@@ -486,24 +556,25 @@ pub(crate) fn control_take_copy_result() -> Option<bool> {
     COPY.take_result()
 }
 
-struct PhysicalCopy {
+struct PhysicalCopy<'a> {
+    allowed: &'a dyn Fn() -> bool,
     data: c_int,
     meta: c_int,
     job: CopyJob,
     length: u32,
 }
 
-impl CopyIo for PhysicalCopy {
+impl CopyIo for PhysicalCopy<'_> {
     fn read_source(
         &mut self,
         offset: u64,
         out: &mut [u8],
     ) -> Result<()> {
         // Builder reads are deliberately excluded from telemetry learning.
-        read_usb_locked_for_dual(
+        read_usb_for_filler(
             self.job.volume,
             u64::from(self.job.block) * BLOCK + offset,
-            out,
+            out, self.allowed,
         )
     }
 
@@ -589,7 +660,7 @@ fn copy_job(
         return Err(Error::Io);
     }
 
-    let (used, _, target, max, free) = control_status();
+    let (used, _, target, max, free, _) = control_status();
 
     if used != job.slot
         || target != job.target_mib
@@ -622,6 +693,7 @@ fn copy_job(
     }
 
     let mut io = PhysicalCopy {
+        allowed,
         data,
         meta,
         job,
@@ -638,8 +710,8 @@ fn copy_job(
     )
 }
 
-/// Independent physical copy worker. USB is already reserved exclusively
-/// for filling in FREE; it never pauses or parks a game-data reader.
+/// Independent physical copy worker. It shares the verified USB device
+/// with an optional direct reader; each bounded copy chunk yields to foreground I/O.
 /// Publication precedes a best-effort scheduler wake, not vice versa.
 pub(crate) fn run_copy_worker(
     index: &ZstdIndex,
@@ -664,6 +736,7 @@ pub(crate) fn run_copy_worker(
 
         let allowed = || {
             !stop()
+                && usb_filler_requested()
                 && COPY.allowed(sys::monotonic_ns())
                 && !WRITES_DISABLED.load(Ordering::Acquire)
         };

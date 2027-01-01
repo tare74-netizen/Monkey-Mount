@@ -1,4 +1,5 @@
 const MIB: u32 = 1024 * 1024;
+const TARGETS: [u32; 10] = [MIB, 2*MIB, 4*MIB, 8*MIB, 12*MIB, 16*MIB, 20*MIB, 24*MIB, 28*MIB, 32*MIB];
 
 #[derive(Clone, Copy)]
 pub struct FreeSettings {
@@ -31,7 +32,7 @@ impl FreeSettings {
     pub fn valid(&self) -> bool {
         [self.min_bytes, self.initial_bytes, self.max_bytes]
             .iter()
-            .all(|v| matches!(*v, 1048576 | 2097152 | 4194304 | 8388608))
+            .all(|v| TARGETS.contains(v))
             && self.min_bytes <= self.initial_bytes
             && self.initial_bytes <= self.max_bytes
             && self.grow_ns > 0
@@ -92,15 +93,17 @@ impl UsbAdaptive {
         }
 
         if elapsed_ns > self.settings.shrink_ns {
-            self.limit = (self.limit / 2)
-                .max(self.settings.min_bytes);
+            self.limit = TARGETS.iter().rev().copied()
+                .find(|&n| n <= self.limit / 2 && n >= self.settings.min_bytes)
+                .unwrap_or(self.settings.min_bytes);
         } else if elapsed_ns < self.settings.grow_ns
             && u64::from(bytes) * 100
                 >= u64::from(self.limit)
                     * u64::from(self.settings.fill_percent)
         {
-            self.limit = self.limit.saturating_mul(2)
-                .min(self.settings.max_bytes);
+            self.limit = TARGETS.iter().rev().copied()
+                .find(|&n| n <= self.limit.saturating_mul(2).min(self.settings.max_bytes))
+                .unwrap_or(self.settings.min_bytes);
         }
     }
 }
@@ -162,6 +165,25 @@ mod tests {
         a.completed(0, 0, 2 * MIB, 10_000_000);
         a.before_read(1, 0);
         assert_eq!(a.limit(), 2 * MIB);
+    }
+
+    #[test]
+    fn enlarged_targets_step_and_bound() {
+        let settings = FreeSettings { initial_bytes: 8*MIB, max_bytes:32*MIB, ..FreeSettings::default() };
+        let mut a = UsbAdaptive::new(settings).unwrap();
+        for n in [16,32] {
+            a.completed(0,0,a.limit(),10_000_000);
+            assert_eq!(a.limit(),n*MIB);
+        }
+        a.completed(0,0,a.limit(),31_000_000);
+        assert_eq!(a.limit(),16*MIB);
+        let mut a = UsbAdaptive::new(FreeSettings { initial_bytes:24*MIB, ..settings }).unwrap();
+        a.completed(0,0,a.limit(),31_000_000);
+        assert_eq!(a.limit(),12*MIB);
+        let fixed = FreeSettings { initial_bytes:24*MIB, adaptive:false, ..settings };
+        assert_eq!(UsbAdaptive::new(fixed).unwrap().limit(),24*MIB);
+        let bad = FreeSettings { max_bytes:30*MIB, ..settings };
+        assert!(UsbAdaptive::new(bad).is_none());
     }
 
     #[test]

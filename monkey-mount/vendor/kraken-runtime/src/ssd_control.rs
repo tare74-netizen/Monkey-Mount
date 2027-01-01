@@ -17,10 +17,16 @@ use std::{
 
 const CONTROL_PORT: u16 = 18775;
 const OP_SSD_SETTINGS: u32 = 16;
+const OP_ENGINE_SETTINGS: u32 = 17;
 const HEARTBEAT: Duration = Duration::from_secs(1);
 const MAX_REPORT_AGE: Duration = Duration::from_secs(4);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 const FREE_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
+
+// OP16/17 short Manager exchanges must not race each other for the only
+// remaining CONTROL permit while the game owns its persistent connection.
+// This mutex is never used by DATA or held by the long-running idle worker.
+static SETTINGS_EXCHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn error(message: &str) -> io::Error {
     io::Error::other(message)
@@ -111,6 +117,7 @@ impl TcpControl {
 pub(crate) fn settings_exchange(endpoint: SocketAddrV4, request: &serde_json::Value)
     -> io::Result<serde_json::Value>
 {
+    let _guard = SETTINGS_EXCHANGE.lock().map_err(|_| error("Settings exchange lock poisoned"))?;
     let mut transport = TcpControl::connect(endpoint)?;
     let body = serde_json::to_vec(request).map_err(io::Error::other)?;
     if body.len() > 1024 { return Err(error("SSD settings too large")); }
@@ -121,6 +128,36 @@ pub(crate) fn settings_exchange(endpoint: SocketAddrV4, request: &serde_json::Va
         || !response["conflict"].is_boolean()
     { return Err(error("Invalid SSD settings response")); }
     Ok(response)
+}
+
+pub(crate) fn engine_exchange(endpoint: SocketAddrV4, request: Option<&serde_json::Value>)
+    -> io::Result<serde_json::Value> {
+    let _guard = SETTINGS_EXCHANGE.lock().map_err(|_| error("Settings exchange lock poisoned"))?;
+    let body=match request {
+        Some(value) => serde_json::to_vec(value).map_err(io::Error::other)?,
+        None => b"GET".to_vec(),
+    };
+    let exchange = || TcpControl::connect(endpoint)?.request(OP_ENGINE_SETTINGS, &body);
+    // A GET is read-only. One bounded retry tolerates a just-released
+    // admission slot. Never replay a command after an uncertain response.
+    let reply=match exchange() {
+        Err(e) if request.is_none() && matches!(e.kind(),
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted |
+            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof) => {
+            std::thread::sleep(Duration::from_millis(150));
+            exchange()?
+        }
+        result => result?,
+    };
+    let v:serde_json::Value=serde_json::from_slice(&reply).map_err(io::Error::other)?;
+    if let Some(req)=request {
+        if v["queued"] != true || v["session"] != req["session"] || !v["command_id"].is_string() {
+            return Err(error("Invalid engine command response"));
+        }
+    } else if v["available"] != true || !v["active_sessions"].is_u64() {
+        return Err(error("Invalid engine status response"));
+    }
+    Ok(v)
 }
 
 impl Exchange for TcpControl {
@@ -136,6 +173,7 @@ impl Exchange for TcpControl {
                     | cw::OP_SSD_INVENTORY
                     | cw::OP_SSD_BUILD
                     | OP_SSD_SETTINGS
+                    | OP_ENGINE_SETTINGS
             )
             || body.is_empty()
             || body.len() > cw::MAX_BODY
@@ -232,6 +270,28 @@ pub(crate) struct PreparationReport {
     pub(crate) inventory_synced: bool,
 }
 
+/// Session-local tuning; the selected maximum is a ceiling, not a promise
+/// to make a slow USB read outlive its CONTROL lease.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OfflineOptions {
+    pub(crate) batch_mib:u32,
+    pub(crate) sorted:bool,
+}
+impl Default for OfflineOptions {
+    fn default()->Self { Self {batch_mib:4,sorted:true} }
+}
+impl OfflineOptions {
+    fn blocks(self)->Option<usize> {
+        matches!(self.batch_mib,1|2|4|8|16).then(|| (self.batch_mib as usize)*4)
+    }
+}
+
+fn next_batch(current:usize, maximum:usize, elapsed:Duration)->usize {
+    if elapsed>Duration::from_millis(750) { (current/2).max(1) }
+    else if elapsed<Duration::from_millis(250) { current.saturating_mul(2).min(maximum) }
+    else { current }
+}
+
 trait Storage {
     fn evict(
         &mut self,
@@ -259,11 +319,21 @@ trait Storage {
         target_mib: u32,
         allowed: &dyn Fn() -> bool,
     ) -> io::Result<()>;
+
+    fn batch_limit(&self)->usize { 1 }
+    fn copy_batch(&mut self,rows:&[(u16,u32)],slot:u32,target_mib:u32,
+        allowed:&dyn Fn()->bool)->io::Result<()> {
+        for (i,&(volume,block)) in rows.iter().enumerate() {
+            self.copy(volume,block,slot+i as u32,target_mib,allowed)?;
+        }
+        Ok(())
+    }
 }
 
 struct Physical<'a> {
     cache: Cache,
     source: &'a VerifiedReplica,
+    options: OfflineOptions,
     published: &'a dyn Fn(),
     evicted: &'a dyn Fn(),
 }
@@ -326,6 +396,17 @@ impl Storage for Physical<'_> {
         // Only a verified, synced physical record advances progress.
         (self.published)();
 
+        Ok(())
+    }
+
+    fn batch_limit(&self)->usize {
+        self.options.blocks().unwrap_or(1)
+    }
+    fn copy_batch(&mut self,rows:&[(u16,u32)],slot:u32,target_mib:u32,
+        allowed:&dyn Fn()->bool)->io::Result<()> {
+        let records=self.cache.append_batch(self.source,rows,slot,target_mib,self.options.sorted,allowed)?;
+        // Advance progress only after the durable metadata barrier succeeds.
+        for _ in records { (self.published)(); }
         Ok(())
     }
 }
@@ -856,6 +937,10 @@ impl<X: Exchange> Client<'_, X> {
             }
 
             let mut done = 0u32;
+            let maximum=disk.batch_limit().clamp(1,crate::ssd_prepare::MAX_BATCH_BLOCKS);
+            // Start conservatively on slow/removable media. Grow up to
+            // the selected maximum based on actual end-to-end batch time.
+            let mut batch=1usize;
 
             while done < ticket.total {
                 check(allowed)?;
@@ -892,57 +977,35 @@ impl<X: Exchange> Client<'_, X> {
                     return Err(error("Build page lease expired"));
                 }
 
-                for row in page.rows.chunks_exact(cw::BUILD_ROW_BYTES) {
+                // Validate the entire server page before copying any part of it.
+                let rows: Vec<(u16,u32)> = page.rows.chunks_exact(cw::BUILD_ROW_BYTES)
+                    .map(|row|cw::decode_build_row(row).ok_or_else(||error("Invalid reserved block")))
+                    .collect::<io::Result<_>>()?;
+                let mut at=0usize;
+                while at<rows.len() {
                     check(allowed)?;
-
-                    if !ticket.live() {
-                        return Err(error("Build lease expired"));
+                    if !ticket.live() { return Err(error("Build lease expired")); }
+                    if self.last_sync.is_none_or(|t|t.elapsed()>=HEARTBEAT) {
+                        self.renew(disk,&mut ticket,allowed)?;
                     }
-
-                    if self.last_sync.is_none_or(|t| {
-                        t.elapsed() >= HEARTBEAT
-                    }) {
-                        self.renew(disk, &mut ticket, allowed)?;
-                    }
-
-                    let (volume, block) = cw::decode_build_row(row)
-                        .ok_or_else(|| error("Invalid reserved block"))?;
-
-                    let slot = ticket.base.checked_add(done)
-                        .ok_or_else(|| error("SSD slot overflow"))?;
-
-                    if disk.used() != slot {
-                        return Err(error("Unexpected physical slot"));
-                    }
-
-                    let deadline = ticket.deadline;
-
-                    let report_deadline = self.last_sync
-                        .and_then(|t| t.checked_add(MAX_REPORT_AGE))
-                        .ok_or_else(|| error("Missing fresh heartbeat"))?;
-
-                    let copy_allowed = || {
-                        allowed()
-                            && Instant::now() < deadline
-                            && Instant::now() < report_deadline
-                    };
-
-                    // Physical implementation includes:
-                    // USB identity, real free-space measurement,
-                    // source read, SSD sync, readback and publication.
-                    disk.copy(
-                        volume,
-                        block,
-                        slot,
-                        ticket.target,
-                        &copy_allowed,
-                    )?;
-
-                    if disk.used() != slot + 1 {
-                        return Err(error("Block was not published"));
-                    }
-
-                    done += 1;
+                    // If the physical capacity has changed since reservation,
+                    // keep the batch small enough for the remaining real room.
+                    let free=disk.free().ok_or_else(||error("Actual SSD capacity unknown"))?;
+                    let room=free.saturating_sub(FREE_RESERVE_BYTES)/(262144+16);
+                    if room==0 { return Err(error("SSD batch has no physical room")); }
+                    let n=batch.min(rows.len()-at).min(room.min(crate::ssd_prepare::MAX_BATCH_BLOCKS as u64) as usize);
+                    let slot=ticket.base.checked_add(done).ok_or_else(||error("SSD slot overflow"))?;
+                    if disk.used()!=slot { return Err(error("Unexpected physical slot")); }
+                    let deadline=ticket.deadline;
+                    let report_deadline=self.last_sync.and_then(|t|t.checked_add(MAX_REPORT_AGE))
+                        .ok_or_else(||error("Missing fresh heartbeat"))?;
+                    let copy_allowed=||allowed() && Instant::now()<deadline && Instant::now()<report_deadline;
+                    let started=Instant::now();
+                    disk.copy_batch(&rows[at..at+n],slot,ticket.target,&copy_allowed)?;
+                    if disk.used()!=slot+n as u32 { return Err(error("Batch was not published")); }
+                    done+=n as u32;
+                    at+=n;
+                    batch=next_batch(batch,maximum,started.elapsed());
                 }
             }
 
@@ -1032,14 +1095,15 @@ pub(crate) fn prepare(
     app0: &Path,
     source: &VerifiedReplica,
     bounds: Bounds,
+    options: OfflineOptions,
     allowed: &dyn Fn() -> bool,
     published: &dyn Fn(),
     evicted: &dyn Fn(),
 ) -> io::Result<PreparationReport> {
     check(allowed)?;
 
-    if !bounds.valid() {
-        return Err(error("Invalid SSD capacity bounds"));
+    if !bounds.valid() || options.blocks().is_none() {
+        return Err(error("Invalid SSD capacity or batch settings"));
     }
 
     let transport = TcpControl::connect(endpoint)?;
@@ -1049,6 +1113,7 @@ pub(crate) fn prepare(
     let mut disk = Physical {
         cache: Cache::open(app0, source, allowed)?,
         source,
+        options,
         published,
         evicted,
     };
@@ -1074,6 +1139,17 @@ mod tests {
         net::TcpListener,
         rc::Rc,
     };
+
+    #[test]
+    fn adaptive_batch_limit_tracks_elapsed_time() {
+        assert_eq!(OfflineOptions::default().blocks(),Some(16));
+        assert_eq!(next_batch(4,16,Duration::from_millis(90)),8);
+        assert_eq!(next_batch(16,16,Duration::from_millis(90)),16);
+        assert_eq!(next_batch(16,16,Duration::from_millis(900)),8);
+        assert_eq!(next_batch(1,16,Duration::from_millis(900)),1);
+        assert_eq!(next_batch(8,16,Duration::from_millis(500)),8);
+        assert!(OfflineOptions{batch_mib:3,sorted:true}.blocks().is_none());
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Fault {

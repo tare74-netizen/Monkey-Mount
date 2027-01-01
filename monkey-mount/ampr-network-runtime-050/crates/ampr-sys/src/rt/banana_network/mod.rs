@@ -329,7 +329,8 @@ fn usb_read_one(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn read_usb_vectored_for_dual(volume:u16,offset:u64,iov:&mut[SceKernelIovec])->Result<()> {
     type F=unsafe extern "C" fn(c_int,*const SceKernelIovec,c_int,i64)->isize;
-    let _io=USB_IO.lock();
+    // Each LOCAL_SLOTS descriptor has its own lock. Foreground reads must
+    // not serialize behind the filler or each other on a global I/O mutex.
     let len=iov.iter().map(|v|v.iov_len as u64).sum();
     usb_read(volume,offset,len,&mut |fd|{
         let preadv=unsafe{sys::kernel_slot::<F>(sys::hook::preadv).or_else(||sys::resolve_kernel::<F>(c"preadv"))};
@@ -365,7 +366,7 @@ pub(crate) fn dual_config()->DualConfig {
         let mut c=DualConfig::defaults();
         let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.conf".as_ptr(),0,0)};
         if fd>=0 {
-            let mut b=[0u8;256];
+            let mut b=[0u8;512];
             let n=unsafe{sys::real_physical_pread(fd,b.as_mut_ptr().cast(),b.len(),0)};
             unsafe{sys::real_physical_close(fd);}
             if n>0 && (n as usize)<b.len() { if let Some(p)=DualConfig::parse(&b[..n as usize]){c=p;} }
@@ -442,9 +443,10 @@ pub(crate) fn read_usb_locked_for_dual(volume: u16, offset: u64, out: &mut [u8])
 }
 
 pub(crate) fn read_dual(volume:u16,offset:u64,out:&mut[u8])->Result<()> {
-    // Network mounts must never use USB as a game-data fallback.
+    // Inline mode remains LAN/SSD. The dedicated FREE USB worker claims its
+    // own windows, never as an implicit fallback inside a LAN reader.
     #[cfg(all(not(test), target_os = "freebsd"))]
-    if ssd::read(volume,offset,out) { return Ok(()); }
+    if ssd_assist_requested() && ssd::read(volume,offset,out) { return Ok(()); }
     read_zstd(volume,offset,out)
 }
 
@@ -613,6 +615,31 @@ fn usb_diagnostic_log(cfg:&Config, d:&telemetry::UsbDiagnostic) {
     }
 }
 
+// CONTROL's large wire buffers have a single owner and fixed storage.
+// Moving them out of the worker stack keeps the 16 KiB guard-page budget.
+// No DATA reader or other worker can access this scratch area.
+#[cfg(all(not(test), target_os = "freebsd"))]
+struct TelemetryScratch {
+    events: [telemetry::Event; telemetry::BATCH],
+    body: [u8; telemetry::BODY_MAX],
+    build_reply: [u8; ampr_format::control_wire::BUILD_REPLY_MAX],
+    inventory_rows: [u8; ampr_format::control_wire::INVENTORY_ROWS
+        * ampr_format::control_wire::INVENTORY_RECORD],
+}
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+static TELEMETRY_SCRATCH_OWNER: Mutex = Mutex::new();
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+static TELEMETRY_SCRATCH: SyncCell<TelemetryScratch> =
+    SyncCell::new(TelemetryScratch {
+        events: [telemetry::Event::EMPTY; telemetry::BATCH],
+        body: [0; telemetry::BODY_MAX],
+        build_reply: [0; ampr_format::control_wire::BUILD_REPLY_MAX],
+        inventory_rows: [0; ampr_format::control_wire::INVENTORY_ROWS
+            * ampr_format::control_wire::INVENTORY_RECORD],
+    });
+
 /// Dedicated CONTROL sender. DATA connections are unchanged.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) fn telemetry_run(
@@ -644,21 +671,26 @@ pub(crate) fn telemetry_run(
         return;
     }
 
-    let mut events =
-        [telemetry::Event::EMPTY; telemetry::BATCH];
-
-    let mut body = [0u8; telemetry::BODY_MAX];
+    // Hold the private owner for the entire sender lifetime. An
+    // unexpected duplicate sender exits rather than aliasing the buffers.
+    let Some(_scratch_owner) = TELEMETRY_SCRATCH_OWNER.try_lock() else {
+        return;
+    };
+    let TelemetryScratch { events, body, build_reply, inventory_rows } =
+        unsafe { &mut *TELEMETRY_SCRATCH.get() };
+    // Reset the byte buffers in place once per sender session.
+    // Event slots are overwritten before being included in a batch.
+    body.fill(0);
+    build_reply.fill(0);
+    inventory_rows.fill(0);
     let mut reply_body = [0u8; cw::REPLY_LEN];
 
     let mut cursor = cw::ClientCursor::default();
 
     let mut build: Option<PreparedBuild> = None;
-    let mut build_reply = [0u8; cw::BUILD_REPLY_MAX];
     let mut next_build = 0u64;
 
     let mut inventory = cw::InventoryCursor::default();
-    let mut inventory_rows =
-        [0u8; cw::INVENTORY_ROWS * cw::INVENTORY_RECORD];
 
     let mut next_inventory = 0u64;
 
@@ -672,7 +704,9 @@ pub(crate) fn telemetry_run(
     let mut id = 0u32;
 
     let mut next_sync = 0u64;
+    let mut previous_space_diagnostic = None;
     let mut policy_wire = true;
+    let mut engine_wire = true;
     let mut reconnect_at = 0u64;
     let mut telemetry_retry_at = 0u64;
     let mut next_wait_sample = 0u64;
@@ -710,7 +744,7 @@ pub(crate) fn telemetry_run(
             if !b.live(now)
                 || mode != 2
                 || !matches!(usb, cw::USB_FILLER_READY | 4)
-                || !dual_config().ssd_update_during_game
+                || !usb_filler_requested()
                 || !ssd::control_worker_ready()
             {
                 b.cancel();
@@ -759,10 +793,9 @@ pub(crate) fn telemetry_run(
                 let (active_mode, usb_state) = status();
                 // Report actual local prerequisites, without authorizing
                 // any new SSD work. Rust remains the sole decision maker.
-                let policy = dual_config();
-                let ssd_gate = if !policy.ssd {
+                let ssd_gate = if !ssd_assist_requested() {
                     cw::SSD_GATE_DISABLED
-                } else if !policy.ssd_update_during_game {
+                } else if !usb_filler_requested() {
                     cw::SSD_GATE_OUTSIDE_GAME
                 } else if build.is_some() {
                     cw::SSD_GATE_RESERVED
@@ -812,8 +845,23 @@ pub(crate) fn telemetry_run(
             let (ack_id, ack_state) = cursor.ack();
             let (active_mode, usb_state) = status();
 
-            let (used_blocks, min_mib, target_mib, max_mib, free_bytes) =
+            let (used_blocks, min_mib, target_mib, max_mib, free_bytes, space_diagnostic) =
                 ssd::control_status();
+
+            // Log only a measurement-state transition on CONTROL.
+            // No extra filesystem probe and no logging in the DATA readers.
+            if previous_space_diagnostic != Some(space_diagnostic) {
+                previous_space_diagnostic = Some(space_diagnostic);
+                use core::fmt::Write;
+                let mut line = LogLine { buf: [0; 192], len: 0 };
+                let _ = writeln!(
+                    line,
+                    "SSD SPACE DIAG {:?} free_bytes={:?}",
+                    space_diagnostic,
+                    (free_bytes != cw::UNKNOWN_U64).then_some(free_bytes),
+                );
+                log_inner(cfg, &line.buf[..line.len], true);
+            }
 
             // Report the same captured publication count in both
             // used_blocks and build_done. No speculative progress.
@@ -851,30 +899,35 @@ pub(crate) fn telemetry_run(
             // Neither a ready worker nor a staged locator proves a USB read.
             let configured = dual_config();
             let (policy_min, policy_initial, policy_max) = configured.ssd_bounds();
+            let engine = super::pack::dual_readers::engine_status();
             let policy = cw::PolicySnapshot {
-                ssd_enabled: configured.ssd,
-                update_during_game: configured.ssd && configured.ssd_update_during_game,
+                ssd_enabled: ssd_assist_requested(),
+                update_during_game: usb_filler_requested(),
                 automatic_mode: false, // LAN+SSD FREE has no live Single/Dual switch.
-                cache_writable: configured.ssd && ssd::control_worker_ready(),
+                cache_writable: ssd_assist_requested() && ssd::control_worker_ready(),
                 lan_source: cw::SOURCE_UNKNOWN,
                 usb_source: if usb_state == 1 { cw::SOURCE_UNAVAILABLE } else { cw::SOURCE_UNKNOWN },
-                lan_lanes: super::pack::dual_readers::
-                    requested_reader_limits().0 as u8,
-                usb_adaptive: cw::SETTING_UNKNOWN, // not a game reader in this model
+                lan_lanes: engine.requested.lan as u8,
+                usb_adaptive: if engine.requested.usb_reader { u8::from(engine.requested.adaptive) } else { cw::SETTING_UNKNOWN },
                 min_mib: policy_min,
                 initial_mib: policy_initial,
                 max_mib: policy_max,
             };
-            let encoded = if policy_wire {
-                match request.encode_with_policy(&policy, &mut body) {
+            let extended = if engine_wire && policy_wire {
+                let n = request.encode_with_engine(&policy, &engine, &mut *body);
+                if n.is_none() { engine_wire=false; }
+                n
+            } else { None };
+            let encoded = if extended.is_some() { extended } else if policy_wire {
+                match request.encode_with_policy(&policy, &mut *body) {
                     Some(n) => Some(n),
                     None => {
                         policy_wire = false;
-                        request.encode(&mut body)
+                        request.encode(&mut *body)
                     }
                 }
             } else {
-                request.encode(&mut body)
+                request.encode(&mut *body)
             };
             let Some(n) = encoded else {
                 break;
@@ -902,7 +955,10 @@ pub(crate) fn telemetry_run(
 
                 // A legacy server rejects MCS2. Retry MCS1 on the
                 // next heartbeat, preserving the existing cancellation path.
-                if response.is_none() && policy_wire {
+                if response.is_none() && engine_wire {
+                    engine_wire = false;
+                    next_sync = 0;
+                } else if response.is_none() && policy_wire {
                     policy_wire = false;
                     next_sync = 0;
                 }
@@ -913,6 +969,34 @@ pub(crate) fn telemetry_run(
                     ).ok_or(Error::Invalid)?;
 
                     if !cursor.observe_with(session, &reply, |command, argument| {
+
+
+                        if command == cw::CMD_ENGINE_TUNING {
+                            if !engine_wire || sent_at == 0 || stop() { return cw::ACK_REJECTED; }
+                            let now = sys::monotonic_ns();
+                            if now == 0 || now >= sent_at.saturating_add(u64::from(reply.lease_ms)*1_000_000) {
+                                return cw::ACK_REJECTED;
+                            }
+                            let Some(tuning)=cw::EngineTuning::decode(argument) else { return cw::ACK_REJECTED; };
+                            return if super::pack::dual_readers::apply_engine_tuning(tuning) {
+                                cw::ACK_DONE
+                            } else { cw::ACK_REJECTED };
+                        }
+                        if command == cw::CMD_SOURCE_ROLES {
+                            if sent_at == 0 || stop() { return cw::ACK_REJECTED; }
+                            let now = sys::monotonic_ns();
+                            if now == 0 || now >= sent_at.saturating_add(u64::from(reply.lease_ms) * 1_000_000) {
+                                return cw::ACK_REJECTED;
+                            }
+                            let Some((reader, filler, assist)) = cw::decode_source_roles(argument) else {
+                                return cw::ACK_REJECTED;
+                            };
+                            return if super::pack::dual_readers::apply_source_roles(reader, filler, assist) {
+                                cw::ACK_DONE
+                            } else {
+                                cw::ACK_REJECTED
+                            };
+                        }
 
                         // Reader limits are independent of Learning
                         // and SSD preparation commands.
@@ -1031,11 +1115,13 @@ pub(crate) fn telemetry_run(
                         let (mode, usb) = status();
 
                         if (reply.command != cw::CMD_NONE
-                            && reply.command != cw::CMD_READER_LIMITS)
+                            && reply.command != cw::CMD_READER_LIMITS
+                            && reply.command != cw::CMD_SOURCE_ROLES
+                            && reply.command != cw::CMD_ENGINE_TUNING)
                             || !b.live(now)
                             || mode != 2
                             || !matches!(usb, cw::USB_FILLER_READY | 4)
-                            || !dual_config().ssd_update_during_game
+                            || !usb_filler_requested()
                             || !ssd::control_worker_ready()
                             || target_mib != b.target
                             || b.progress(used_blocks).is_none()
@@ -1056,7 +1142,7 @@ pub(crate) fn telemetry_run(
                                     request_build(
                                         cw::BUILD_CANCEL, b.ticket, 0
                                     ),
-                                    &mut build_reply,
+                                    &mut *build_reply,
                                 )? {
                                     if !b.matches(&r, cw::BUILD_CANCEL) {
                                         return Err(Error::Invalid);
@@ -1085,7 +1171,7 @@ pub(crate) fn telemetry_run(
                                 c,
                                 &mut id,
                                 request_build(action, b.ticket, 0),
-                                &mut build_reply,
+                                &mut *build_reply,
                             )?;
 
                             let now = sys::monotonic_ns();
@@ -1135,7 +1221,7 @@ pub(crate) fn telemetry_run(
                             && usb_state == cw::USB_FILLER_READY
                             && status() == (2, cw::USB_FILLER_READY)
                             && dual_config().ssd
-                            && dual_config().ssd_update_during_game
+                            && usb_filler_requested()
                             && ssd::control_worker_ready()
                             && ssd::control_worker_idle()
                             && used_blocks <= cw::INVENTORY_MAX_BLOCKS
@@ -1149,7 +1235,7 @@ pub(crate) fn telemetry_run(
                                 c,
                                 &mut id,
                                 request_build(cw::BUILD_BEGIN, 0, 0),
-                                &mut build_reply,
+                                &mut *build_reply,
                             )? {
                                 build = PreparedBuild::begin(
                                     &r,
@@ -1185,7 +1271,7 @@ pub(crate) fn telemetry_run(
                                         request_build(
                                             cw::BUILD_PAGE, b.ticket, start
                                         ),
-                                        &mut build_reply,
+                                        &mut *build_reply,
                                     )?;
 
                                     let accepted = response.is_some_and(
@@ -1247,7 +1333,7 @@ pub(crate) fn telemetry_run(
 
                 let result = (|| -> Result<Option<(u32, u32)>> {
                     let n = ssd::control_inventory_page(
-                        start, total, &mut inventory_rows,
+                        start, total, &mut *inventory_rows,
                     ).ok_or(Error::Invalid)?;
 
                     let page = cw::InventoryPage {
@@ -1260,7 +1346,7 @@ pub(crate) fn telemetry_run(
                         records: &inventory_rows[..n],
                     };
 
-                    let len = page.encode(&mut body)
+                    let len = page.encode(&mut *body)
                         .ok_or(Error::Invalid)?;
 
                     let Some(c) = conn.as_mut() else {
@@ -1326,7 +1412,7 @@ pub(crate) fn telemetry_run(
             let now = sys::monotonic_ns();
 
             if !b.live(now)
-                || !dual_config().ssd_update_during_game
+                || !usb_filler_requested()
                 || !ssd::control_worker_ready()
                 || status().0 != 2
                 || stop()
@@ -1380,7 +1466,7 @@ pub(crate) fn telemetry_run(
         if stream_mode.is_none() {
             if let Some(c) = conn.as_mut() {
                 let opened = (|| -> Result<bool> {
-                    let Some(n) = telemetry::raw_open(&mut body, &archive, session, root)
+                    let Some(n) = telemetry::raw_open(&mut *body, &archive, session, root)
                     else { return Ok(false) };
                     // Try MTS2 first. Older servers reject it without binding
                     // a stream; then use their original MTS1 (or OP9).
@@ -1534,7 +1620,7 @@ pub(crate) fn telemetry_run(
         }
 
         let Some(len) = telemetry::encode(
-            &mut body,
+            &mut *body,
             &archive,
             session,
             TELEMETRY.dropped(),
@@ -1555,7 +1641,7 @@ pub(crate) fn telemetry_run(
         let event_len = len;
         let len = if dual_config().telemetry == 2 {
             telemetry::append_meter(
-                &mut body,
+                &mut *body,
                 len,
                 &meter_snapshot(),
             ).unwrap_or(len)
@@ -1581,7 +1667,7 @@ pub(crate) fn telemetry_run(
                 super::pack::data_wait_snapshot(measurement_mode)
             {
                 if let Some(extended) = telemetry::append_wait(
-                    &mut body,
+                    &mut *body,
                     len,
                     len != event_len,
                     &sample,
@@ -1655,3 +1741,97 @@ pub(crate) fn telemetry_run(
 }
 
 pub(crate) mod reader_limits;
+
+pub(crate) mod source_policy;
+static SOURCE_POLICY: source_policy::SourcePolicy = source_policy::SourcePolicy::new();
+static SOURCE_POLICY_INIT: Once = Once::new();
+
+pub(crate) fn source_settings() -> source_policy::SourceSettings {
+    SOURCE_POLICY_INIT.call_once(|| {
+        let cfg = dual_config();
+        let mut settings = source_policy::SourceSettings::from_legacy(
+            cfg.ssd, false,
+        );
+        settings.usb[0].reader = cfg.usb_reader;
+        settings.usb[0].lanes = cfg.usb_lanes as u8;
+        let _ = SOURCE_POLICY.set(settings);
+    });
+    SOURCE_POLICY.get()
+}
+
+/// Caller serializes live admission changes under PACK_M.
+/// An SSD cache cannot be created or staged by a live command.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn set_source_tuning(reader: bool, filler: bool, assist: bool, lanes:u8) -> bool {
+    if filler || (assist && !dual_config().ssd) {
+        return false;
+    }
+    let mut settings = source_settings();
+    settings.usb[0].reader = reader;
+    settings.usb[0].lanes = lanes;
+    settings.usb[0].filler = false;
+    settings.ssd_assist = assist;
+    SOURCE_POLICY.set(settings)
+}
+
+pub(crate) fn ssd_assist_requested() -> bool {
+    source_settings().ssd_assist
+}
+
+/// Only the idle Manager is authorized to write SSD cache additions.
+/// Retain the old CONTROL path for safe refusal of legacy requests.
+pub(crate) fn usb_filler_requested() -> bool { false }
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn usb_source_present() -> bool {
+    super::pack::zstd::zstd_index().and_then(local_plan).is_some()
+}
+
+static USB_DIRECT_FAILED: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn usb_direct_healthy() -> bool {
+    USB_DIRECT_FAILED.load(Ordering::Acquire) == 0
+}
+
+pub(crate) fn disable_usb_direct_reader() {
+    USB_DIRECT_FAILED.store(1, Ordering::Release);
+}
+
+// Direct data requests outrank background fill on the same physical USB.
+// A physical fill read already holding USB_IO finishes its bounded chunk.
+static USB_DIRECT_PENDING: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) struct UsbReadPriority;
+#[cfg(all(not(test), target_os = "freebsd"))]
+impl UsbReadPriority {
+    pub(crate) fn new() -> Self {
+        USB_DIRECT_PENDING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+#[cfg(all(not(test), target_os = "freebsd"))]
+impl Drop for UsbReadPriority {
+    fn drop(&mut self) {
+        USB_DIRECT_PENDING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) fn read_usb_for_filler(
+    volume: u16, offset: u64, out: &mut [u8], allowed: &dyn Fn() -> bool,
+) -> Result<()> {
+    while allowed() && usb_filler_requested() {
+        if USB_DIRECT_PENDING.load(Ordering::Acquire) == 0 {
+            if let Some(_io) = USB_IO.try_lock() {
+                if USB_DIRECT_PENDING.load(Ordering::Acquire) == 0
+                    && allowed() && usb_filler_requested()
+                {
+                    return usb_read_one(volume, offset, out);
+                }
+            }
+        }
+        // Never hold USB_IO or PACK_M while waiting for direct readers.
+        unsafe { sys::sceKernelUsleep(1000) };
+    }
+    Err(Error::Io)
+}

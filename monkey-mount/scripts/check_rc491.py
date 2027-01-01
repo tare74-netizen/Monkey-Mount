@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check all five LAN+SSD FREE readers before building RC49.1."""
+"""Check all five LAN+SSD+USB FREE readers before building RC49.1."""
 from pathlib import Path
 import subprocess
 
@@ -41,12 +41,14 @@ for i, folder in enumerate(["ampr-network-runtime-050","ampr-network-runtime-051
     check(b'ssd::read(' in direct and b'read_zstd(' in direct and b'usb_read' not in direct,
           folder+' LAN/SSD fallback')
     check('fn dual_drain_one_lan(' in fd and 'fn dual_drain_one_ssd(' in fd
-          and 'dual_drain_one_ssd' in workers and 'dual_drain_one_usb' not in workers,
+          and 'dual_drain_one_ssd' in workers and 'dual_drain_one_usb' in workers
+          and 'fn dual_drain_one_usb(' in fd and 'usb_reader_enabled' in workers,
           folder+' FREE reader workers')
     check('claim_dual_ssd_locked' in schedule and 'ssd::reader_can_read' in schedule
-          and 'fn reader_can_read(' in ssd and 'ensure_ssd_copy_worker' in workers
-          and b'USB_FILLER_READY' in reader,
-          folder+' SSD resident claims and USB filler')
+          and 'fn reader_can_read(' in ssd and 'ensure_ssd_copy_worker' not in workers
+          and 'ampr_ssd_copy' not in workers
+          and b'fn usb_filler_requested() -> bool { false }' in reader,
+          folder+' SSD resident claims and offline-only preparation')
     check(b'ROUTES.take(' not in reader and b'banana-dual.stats' in reader
           and 'current.saturating_add(4)' in virtual, folder+' FREE shared pool logic')
     check('dual-meter' in ui and 'dual_meter(tid)' in (src/'web.rs').read_text(), 'meter wiring')

@@ -26,6 +26,7 @@ pub const OP_TELEMETRY: u32 = 9;
 pub const OP_SSD_PLAN: u32 = 10;
 // Settings only; never a DATA operation.
 pub const OP_SSD_SETTINGS: u32 = 16;
+pub const OP_ENGINE_SETTINGS: u32 = 17;
 pub use crate::control_wire::{OP_CONTROL_SYNC, OP_SSD_INVENTORY, OP_SSD_BUILD};
 
 pub const STATUS_OK: u32 = 0;
@@ -79,7 +80,7 @@ impl Request {
     }
 
     pub fn is_control(&self) -> bool {
-        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN | OP_CONTROL_SYNC | OP_SSD_INVENTORY | OP_SSD_BUILD | OP_SSD_SETTINGS | crate::control_stream::OP_STREAM_OPEN | crate::control_stream::OP_STREAM_RECORD)
+        matches!(self.op, OP_TELEMETRY | OP_SSD_PLAN | OP_CONTROL_SYNC | OP_SSD_INVENTORY | OP_SSD_BUILD | OP_SSD_SETTINGS | OP_ENGINE_SETTINGS | crate::control_stream::OP_STREAM_OPEN | crate::control_stream::OP_STREAM_RECORD)
     }
 }
 
@@ -137,7 +138,7 @@ mod tests {
 
     #[test]
     fn control_operations() {
-        for op in [OP_TELEMETRY, OP_SSD_PLAN, OP_CONTROL_SYNC, OP_SSD_INVENTORY, OP_SSD_BUILD, OP_SSD_SETTINGS] {
+        for op in [OP_TELEMETRY, OP_SSD_PLAN, OP_CONTROL_SYNC, OP_SSD_INVENTORY, OP_SSD_BUILD, OP_SSD_SETTINGS, OP_ENGINE_SETTINGS] {
             let r = Request::read_from(&mut Cursor::new(frame(op, 0, 0))).unwrap();
             assert!(r.is_control());
         }

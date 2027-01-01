@@ -7,12 +7,15 @@ pub struct DualConfig {
     pub free: bool,
     pub lan_lanes: u32,
     pub ssd_lanes: u32,
+    pub usb_reader: bool,
+    pub usb_lanes: u32,
+    pub usb_batch_windows: u32,
     pub meter: bool,
     /// Read metadata to the Network Server: 0 off, 1 LEARN, 2 DEEP LEARN.
     pub telemetry: u8,
     /// Serve the SSD block map when enabled.
     pub ssd: bool,
-    /// Explicit opt-in. Default false means outside-game updates only.
+    /// Legacy configuration bit retained for compatibility; always false.
     pub ssd_update_during_game: bool,
     /// Initial target; retains the legacy capacity setting name.
     pub ssd_mib: u32,
@@ -27,7 +30,7 @@ impl DualConfig {
         self.meter || self.telemetry == 2
     }
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, ssd_lanes: 4, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
+        Self { free: true, lan_lanes: 4, ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default() }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -56,10 +59,13 @@ impl DualConfig {
                 "free" => c.free = flag()?,
                 "lanes" => c.lan_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
                 "ssd_lanes" => c.ssd_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
+                "usb_reader" => c.usb_reader = flag()?,
+                "usb_lanes" => c.usb_lanes = u32::try_from(n).ok().filter(|v| (1..=4).contains(v))?,
+                "usb_batch_windows" => c.usb_batch_windows = u32::try_from(n).ok().filter(|v| (4..=32).contains(v) && *v % 4 == 0)?,
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
-                "ssd_update" => c.ssd_update_during_game = flag()?,
+                "ssd_update" => { let _ = flag()?; c.ssd_update_during_game = false; },
                 "ssd_mib" => {
                     explicit_target = true;
                     c.ssd_mib = u32::try_from(n).ok().filter(|v| (64..=40960).contains(v))?;
@@ -102,6 +108,12 @@ mod tests {
         let d = DualConfig::defaults();
         assert_eq!(d.lan_lanes, 4);
         assert_eq!(d.ssd_lanes, 4);
+        assert!(!d.usb_reader);
+        assert_eq!(d.usb_lanes, 1);
+        assert_eq!(DualConfig::parse(b"usb_lanes=4").unwrap().usb_lanes, 4);
+        assert!(DualConfig::parse(b"usb_lanes=5").is_none());
+        assert!(DualConfig::parse(b"usb_reader=1").unwrap().usb_reader);
+        assert!(DualConfig::parse(b"usb_reader=2").is_none());
 
         for lan in 1..=4 {
             for ssd in 1..=4 {
@@ -159,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn ssd_update_requires_explicit_opt_in() {
+    fn legacy_live_ssd_update_is_accepted_but_never_enabled() {
         let legacy = DualConfig::parse(b"ssd=1\nssd_mib=1024\n").unwrap();
 
         assert!(!legacy.ssd_update_during_game);
@@ -170,9 +182,19 @@ mod tests {
 
         let during = DualConfig::parse(b"ssd=1\nssd_update=1\n").unwrap();
 
-        assert!(during.ssd_update_during_game);
+        assert!(!during.ssd_update_during_game);
 
         assert!(DualConfig::parse(b"ssd_update=2\n").is_none());
+    }
+
+    #[test]
+    fn enlarged_usb_settings() {
+        let c = DualConfig::parse(b"min=12582912\ninitial=25165824\nmax=33554432\nusb_batch_windows=24\n").unwrap();
+        assert_eq!(c.usb_batch_windows,24);
+        assert_eq!(c.usb.initial_bytes,24<<20);
+        for bad in [&b"max=31457280"[..], b"usb_batch_windows=33", b"usb_batch_windows=6"] {
+            assert!(DualConfig::parse(bad).is_none());
+        }
     }
 
     #[test]

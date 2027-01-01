@@ -17,6 +17,7 @@ const MAX_BODY: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Snapshot = dyn Fn() -> io::Result<Value> + Send + Sync + 'static;
+pub type LiveRegistry = std::sync::Mutex<crate::control_sync::SyncRegistry>;
 
 fn respond(stream: &mut TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
     write!(
@@ -173,6 +174,7 @@ fn handle(
     settings: Option<&ManagementSettings>,
     library: Option<&LibraryManagement>,
     ssd_settings: Option<&crate::ssd_settings::Store>,
+    live_registry: Option<&LiveRegistry>,
 ) -> io::Result<()> {
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
 
@@ -371,7 +373,7 @@ fn handle(
     }
 
     if parts[0] == "POST"
-        && matches!(parts[1], "/api/settings" | "/api/browse-folders" | "/api/ssd-settings")
+        && matches!(parts[1], "/api/settings" | "/api/browse-folders" | "/api/ssd-settings" | "/api/runtime-settings")
     {
         let Some(settings) = settings else {
             return respond(
@@ -455,6 +457,28 @@ fn handle(
                 return respond(stream, "400 Bad Request", br#"{"error":"invalid JSON"}"#);
             }
         };
+
+        if parts[1] == "/api/runtime-settings" {
+            if !stream.peer_addr()?.ip().is_loopback() {
+                return respond(stream, "403 Forbidden", br#"{"error":"local management required"}"#);
+            }
+            let Some(registry) = live_registry else {
+                return respond(stream, "503 Service Unavailable", br#"{"error":"CONTROL unavailable"}"#);
+            };
+            let Ok(mut registry) = registry.try_lock() else {
+                return respond(stream, "409 Conflict", br#"{"error":"CONTROL busy; retry"}"#);
+            };
+            let result = registry.issue_live_settings(&body, Instant::now());
+            drop(registry);
+            return match result {
+                Ok(value) => respond(stream, "202 Accepted", &serde_json::to_vec(&value).map_err(io::Error::other)?),
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput =>
+                    respond(stream, "400 Bad Request", br#"{"error":"invalid live settings"}"#),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock =>
+                    respond(stream, "409 Conflict", br#"{"error":"session changed, unsupported mode or command pending"}"#),
+                Err(_) => respond(stream, "503 Service Unavailable", br#"{"error":"CONTROL unavailable"}"#),
+            };
+        }
 
         if parts[1] == "/api/ssd-settings" {
             let Some(store) = ssd_settings else {
@@ -640,7 +664,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, None, None, None)
+        Self::start_internal(port, snapshot, None, None, None, None)
     }
 
     pub fn start_with_settings<F>(
@@ -651,7 +675,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings), None, None)
+        Self::start_internal(port, snapshot, Some(settings), None, None, None)
     }
 
     pub fn start_with_library<F>(
@@ -663,7 +687,7 @@ impl ManagementHttp {
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings), Some(library), None)
+        Self::start_internal(port, snapshot, Some(settings), Some(library), None, None)
     }
 
     pub fn start_with_library_and_ssd_settings<F>(
@@ -672,7 +696,18 @@ impl ManagementHttp {
     ) -> io::Result<Self>
     where F: Fn() -> io::Result<Value> + Send + Sync + 'static,
     {
-        Self::start_internal(port, snapshot, Some(settings), Some(library), Some(ssd_settings))
+        Self::start_internal(port, snapshot, Some(settings), Some(library), Some(ssd_settings), None)
+    }
+
+    pub fn start_with_runtime_controls<F>(
+        port: u16, snapshot: F, settings: Arc<ManagementSettings>,
+        library: Arc<LibraryManagement>, ssd_settings: Arc<crate::ssd_settings::Store>,
+        live_registry: Option<Arc<LiveRegistry>>,
+    ) -> io::Result<Self>
+    where F: Fn() -> io::Result<Value> + Send + Sync + 'static,
+    {
+        Self::start_internal(port, snapshot, Some(settings), Some(library),
+            Some(ssd_settings), live_registry)
     }
 
     fn start_internal<F>(
@@ -681,6 +716,7 @@ impl ManagementHttp {
         settings: Option<Arc<ManagementSettings>>,
         library: Option<Arc<LibraryManagement>>,
         ssd_settings: Option<Arc<crate::ssd_settings::Store>>,
+        live_registry: Option<Arc<LiveRegistry>>,
     ) -> io::Result<Self>
     where
         F: Fn() -> io::Result<Value> + Send + Sync + 'static,
@@ -712,6 +748,7 @@ impl ManagementHttp {
                                 settings.as_deref(),
                                 library.as_deref(),
                                 ssd_settings.as_deref(),
+                                live_registry.as_deref(),
                             );
                         }
 
@@ -936,6 +973,10 @@ mod settings_http_tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_live(None)
+        }
+
+        fn with_live(live: Option<Arc<LiveRegistry>>) -> Self {
             let dir = loop {
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
                 let dir = std::env::temp_dir()
@@ -955,7 +996,7 @@ mod settings_http_tests {
 
             let pending = Arc::clone(&settings);
 
-            let server = ManagementHttp::start_with_settings(
+            let server = ManagementHttp::start_internal(
                 0,
                 move || {
                     let saved = pending.snapshot()?;
@@ -964,7 +1005,8 @@ mod settings_http_tests {
                         "settings": saved
                     }))
                 },
-                Arc::clone(&settings),
+                Some(Arc::clone(&settings)),
+                None, None, live,
             )
             .unwrap();
 
@@ -1014,6 +1056,45 @@ mod settings_http_tests {
             let _ = self.server.stop();
             let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn live_settings_http_requires_management_header_and_queues_exact_session() {
+        use crate::control_wire::*;
+        let registry=Arc::new(LiveRegistry::new(crate::control_sync::SyncRegistry::default()));
+        let r=SyncRequest {
+            archive:[7;16], session:11, sequence:1, ack_id:0, ack_state:ACK_NONE,
+            active_mode:2, usb_state:2, learning_mode:1, used_blocks:0,
+            min_mib:256, target_mib:256, max_mib:32768, free_bytes:UNKNOWN_U64,
+            build_done:0, build_total:0, root:b"fixture",
+        };
+        let policy=PolicySnapshot {
+            ssd_enabled:true, update_during_game:true, automatic_mode:false,
+            cache_writable:false, lan_source:SOURCE_UNKNOWN, usb_source:SOURCE_UNKNOWN,
+            lan_lanes:4, usb_adaptive:SETTING_UNKNOWN, min_mib:256, initial_mib:256, max_mib:32768,
+        };
+        let mut bytes=[0;MAX_BODY];
+        let n=r.encode_with_policy(&policy,&mut bytes).unwrap();
+        let peer="127.0.0.1".parse().unwrap();
+        registry.lock().unwrap().exchange(peer,&bytes[..n],Instant::now()).unwrap();
+        let f=Fixture::with_live(Some(Arc::clone(&registry)));
+        let body=serde_json::to_vec(&serde_json::json!({
+            "session":"11","archive":"07".repeat(16),"root":"fixture",
+            "kind":"source_roles","usb_reader":true,"usb_filler":false,"ssd_assist":true
+        })).unwrap();
+        let request=|header: &str| {
+            let mut req=format!(
+                "POST /api/runtime-settings HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{header}Content-Length: {}\r\n\r\n",body.len()
+            ).into_bytes();
+            req.extend_from_slice(&body);
+            f.request(&req)
+        };
+        assert!(request("").starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(request("X-Monkey-Management: 1\r\n").starts_with("HTTP/1.1 202 Accepted"));
+        assert!(request("X-Monkey-Management: 1\r\n").starts_with("HTTP/1.1 409 Conflict"));
+        let reply=registry.lock().unwrap().exchange(peer,&bytes[..n],Instant::now()).unwrap();
+        assert_eq!(reply.command,CMD_SOURCE_ROLES);
+        assert_eq!(decode_source_roles(reply.argument),Some((true,false,true)));
     }
 
     fn browse_request(

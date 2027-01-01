@@ -42,6 +42,159 @@ pub const CMD_DUAL: u8 = 5;
 pub const CMD_LEARNING: u8 = 6;
 pub const CMD_SSD_CAPACITY: u8 = 7;
 
+pub const CMD_READER_LIMITS: u8 = 8;
+
+// Independent roles for the already verified USB source and provisioned SSD.
+pub const CMD_SOURCE_ROLES: u8 = 9;
+
+// MCS3 appends a six-byte reader plan; MCS5 expands it to eight bytes.
+// Both keep the MCS2 policy unchanged.
+// CMD10 changes roles, limits and USB batch targets as one transaction.
+pub const CMD_ENGINE_TUNING: u8 = 10;
+pub const LEGACY_ENGINE_STATUS_LEN: usize = 6;
+pub const ENGINE_STATUS_LEN: usize = 8;
+pub const USB_BATCH_MIB: [u32; 10] = [1, 2, 4, 8, 12, 16, 20, 24, 28, 32];
+pub const USB_BATCH_WINDOWS: [u32; 8] = [4, 8, 12, 16, 20, 24, 28, 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineTuning {
+    pub lan: u32,
+    pub ssd: u32,
+    pub usb: u32,
+    pub usb_reader: bool,
+    pub usb_filler: bool,
+    pub ssd_assist: bool,
+    pub adaptive: bool,
+    pub min_mib: u32,
+    pub initial_mib: u32,
+    pub max_mib: u32,
+    pub batch_windows: u32,
+}
+
+impl EngineTuning {
+    pub fn encode(self) -> Option<u64> {
+        if ![self.lan, self.ssd, self.usb].iter().all(|v| (1..=4).contains(v))
+            || self.min_mib > self.initial_mib || self.initial_mib > self.max_mib {
+            return None;
+        }
+        let idx = |v| USB_BATCH_MIB.iter().position(|&n| n == v).map(|i| i as u64);
+        let win = USB_BATCH_WINDOWS.iter().position(|&n| n == self.batch_windows)? as u64;
+        let (min, initial, max) = (idx(self.min_mib)?, idx(self.initial_mib)?, idx(self.max_mib)?);
+        let base = u64::from(self.lan - 1) | (u64::from(self.ssd - 1) << 2)
+            | (u64::from(self.usb - 1) << 4)
+            | ((self.usb_reader as u64) << 6) | ((self.usb_filler as u64) << 7)
+            | ((self.ssd_assist as u64) << 8) | ((self.adaptive as u64) << 9);
+        if max < 4 && self.batch_windows == 8 {
+            return Some(base | (min << 10) | (initial << 12) | (max << 14));
+        }
+        // 4-bit size indices, 3-bit window index. Bits 25..30 are reserved.
+        Some(base | (min << 10) | (initial << 14) | (max << 18) | (win << 22) | (1 << 31))
+    }
+
+    pub fn decode(n: u64) -> Option<Self> {
+        let lanes = |shift: u32| ((n >> shift) & 3) as u32 + 1;
+        let (min_mib, initial_mib, max_mib, batch_windows) = if n >> 16 == 0 {
+            (1u32 << ((n >> 10) & 3), 1u32 << ((n >> 12) & 3), 1u32 << ((n >> 14) & 3), 8)
+        } else {
+            if n >> 32 != 0 || n & (1 << 31) == 0 || n & 0x7e00_0000 != 0 { return None; }
+            let size = |shift: u32| USB_BATCH_MIB.get(((n >> shift) & 15) as usize).copied();
+            (size(10)?, size(14)?, size(18)?, USB_BATCH_WINDOWS[((n >> 22) & 7) as usize])
+        };
+        let v = Self {
+            lan: lanes(0), ssd: lanes(2), usb: lanes(4),
+            usb_reader: n & (1 << 6) != 0, usb_filler: n & (1 << 7) != 0,
+            ssd_assist: n & (1 << 8) != 0, adaptive: n & (1 << 9) != 0,
+            min_mib, initial_mib, max_mib, batch_windows,
+        };
+        // One canonical encoding per assignment. Reserved / invalid values fail.
+        (v.encode()? == n).then_some(v)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineStatus {
+    pub requested: EngineTuning,
+    pub lan: u8,
+    pub ssd: u8,
+    pub usb: u8,
+    pub capacity: u8,
+}
+
+impl EngineStatus {
+    fn encode(self) -> Option<[u8; ENGINE_STATUS_LEN]> {
+        let v = self.requested;
+        if self.capacity > 10 || u32::from(self.lan) > v.lan
+            || u32::from(self.ssd) > v.ssd || u32::from(self.usb) > v.usb
+            || (self.capacity != 0 && self.lan == 0)
+            || (!v.ssd_assist && self.ssd != 0) || (!v.usb_reader && self.usb != 0)
+            || u32::from(self.lan) + u32::from(self.ssd) + u32::from(self.usb) > u32::from(self.capacity)
+        { return None; }
+        let n = (v.encode()? as u32).to_be_bytes();
+        Some([n[0], n[1], n[2], n[3], self.lan, self.ssd, self.usb, self.capacity])
+    }
+    fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != ENGINE_STATUS_LEN { return None; }
+        let v = Self { requested: EngineTuning::decode(u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])))?,
+            lan: b[4], ssd: b[5], usb: b[6], capacity: b[7] };
+        v.encode()?;
+        Some(v)
+    }
+}
+
+fn engine_status_len(magic: &[u8]) -> Option<usize> {
+    match magic {
+        b"MCS3" => Some(LEGACY_ENGINE_STATUS_LEN),
+        b"MCS5" => Some(ENGINE_STATUS_LEN),
+        _ => None,
+    }
+}
+fn decode_engine_tail(magic: &[u8], b: &[u8]) -> Option<EngineStatus> {
+    match magic {
+        b"MCS5" => EngineStatus::decode(b),
+        b"MCS3" if b.len() == LEGACY_ENGINE_STATUS_LEN => {
+            EngineStatus::decode(&[0, 0, b[0], b[1], b[2], b[3], b[4], b[5]])
+        }
+        _ => None,
+    }
+}
+pub fn decode_engine_status(b: &[u8]) -> Option<EngineStatus> {
+    let magic = b.get(..4)?;
+    let len = engine_status_len(magic)?;
+    decode_policy_request(b)?;
+    decode_engine_tail(magic, b.get(b.len().checked_sub(len)?..)?)
+}
+
+pub fn encode_source_roles(usb_reader: bool, usb_filler: bool, ssd_assist: bool) -> u64 {
+    u64::from(usb_reader) | (u64::from(usb_filler) << 1) | (u64::from(ssd_assist) << 2)
+}
+
+pub fn decode_source_roles(argument: u64) -> Option<(bool, bool, bool)> {
+    if argument > 7 { return None; }
+    Some((argument & 1 != 0, argument & 2 != 0, argument & 4 != 0))
+}
+
+
+
+pub fn encode_reader_limits(lan: u32, ssd: u32) -> Option<u64> {
+    if !(1..=4).contains(&lan) || !(1..=4).contains(&ssd) {
+        return None;
+    }
+    Some((u64::from(lan) << 8) | u64::from(ssd))
+}
+
+pub fn decode_reader_limits(argument: u64) -> Option<(u32, u32)> {
+    if argument > 0xffff {
+        return None;
+    }
+
+    let lan = (argument >> 8) as u32;
+    let ssd = (argument & 0xff) as u32;
+
+    encode_reader_limits(lan, ssd)?;
+    Some((lan, ssd))
+}
+
+
 pub const ACK_NONE: u8 = 0;
 pub const ACK_ACCEPTED: u8 = 1;
 pub const ACK_RUNNING: u8 = 2;
@@ -236,6 +389,17 @@ impl PolicySnapshot {
 }
 
 impl SyncRequest<'_> {
+
+    pub fn encode_with_engine(&self, policy: &PolicySnapshot, status: &EngineStatus, out: &mut [u8]) -> Option<usize> {
+        let status = status.encode()?;
+        let n = self.encode_with_policy(policy, out)?;
+        let end = n.checked_add(ENGINE_STATUS_LEN)?;
+        if end > MAX_BODY { return None; }
+        out.get_mut(n..end)?.copy_from_slice(&status);
+        out[..4].copy_from_slice(b"MCS5");
+        Some(end)
+    }
+
     /// Explicit MCS2 encoding. Existing MCS1 remains unchanged.
     pub fn encode_with_policy(
         &self,
@@ -361,10 +525,21 @@ pub fn decode_policy_request(
         return None;
     }
 
-    let n = b.len().checked_sub(POLICY_LEN)?;
-
-    let report = decode_request_body(b.get(..n)?, b"MCS2")?;
-    let policy = PolicySnapshot::decode(b.get(n..)?)?;
+    let magic: &[u8; 4] = b.get(..4)?.try_into().ok()?;
+    let extended = engine_status_len(magic);
+    if extended.is_none() && magic != b"MCS2" { return None; }
+    let policy_end = b.len().checked_sub(extended.unwrap_or(0))?;
+    let n = policy_end.checked_sub(POLICY_LEN)?;
+    let report = decode_request_body(b.get(..n)?, magic)?;
+    let policy = PolicySnapshot::decode(b.get(n..policy_end)?)?;
+    if extended.is_some() {
+        let v = decode_engine_tail(magic, b.get(policy_end..)?)?.requested;
+        if policy.lan_lanes != v.lan as u8 || policy.ssd_enabled != v.ssd_assist
+            || policy.update_during_game != (v.ssd_assist && v.usb_filler)
+            || policy.usb_adaptive != if v.usb_reader {u8::from(v.adaptive)} else {SETTING_UNKNOWN} {
+            return None;
+        }
+    }
 
     Some((report, policy))
 }
@@ -454,6 +629,9 @@ impl SyncReply {
             CMD_CANCEL_BUILD | CMD_RETURN_USB
                 | CMD_SINGLE | CMD_DUAL => self.argument == 0,
             CMD_LEARNING => self.argument <= 2,
+            CMD_READER_LIMITS => decode_reader_limits(self.argument).is_some(),
+            CMD_SOURCE_ROLES => decode_source_roles(self.argument).is_some(),
+            CMD_ENGINE_TUNING => EngineTuning::decode(self.argument).is_some(),
             CMD_SSD_CAPACITY => {
                 self.argument < u64::from(UNKNOWN_U32)
             }
@@ -775,6 +953,32 @@ mod tests {
         assert_eq!(decode_request(&b[..n]), Some(r));
         r.active_mode = 1;
         assert!(r.encode(&mut b).is_none());
+    }
+
+    #[test]
+    fn policy_v3_round_trip_and_rejects_bad_extension() {
+        let r = policy_v2_status();
+        let p = policy_v2_fixture();
+        let requested = EngineTuning {lan:u32::from(p.lan_lanes),ssd:2,usb:2,
+            usb_reader:p.usb_adaptive!=SETTING_UNKNOWN,usb_filler:p.update_during_game,
+            ssd_assist:p.ssd_enabled,adaptive:p.usb_adaptive==1,
+            min_mib:1,initial_mib:2,max_mib:32,batch_windows:24};
+        let e=EngineStatus {requested,lan:p.lan_lanes,ssd:0,usb:0,capacity:4};
+        let mut b=[0;MAX_BODY];
+        let n=r.encode_with_engine(&p,&e,&mut b).unwrap();
+        assert_eq!(&b[..4],b"MCS5");
+        assert_eq!(decode_policy_request(&b[..n]),Some((r,p)));
+        assert_eq!(decode_engine_status(&b[..n]),Some(e));
+        assert!(decode_request(&b[..n]).is_none());
+        for len in 0..n { assert!(decode_policy_request(&b[..len]).is_none()); }
+        b[n-1]=11;
+        assert!(decode_engine_status(&b[..n]).is_none());
+        let old = EngineTuning { max_mib:8, batch_windows:8, ..requested };
+        let word = (old.encode().unwrap() as u16).to_be_bytes();
+        let base = r.encode_with_policy(&p, &mut b).unwrap();
+        b[..4].copy_from_slice(b"MCS3");
+        b[base..base+6].copy_from_slice(&[word[0], word[1], e.lan, e.ssd, e.usb, e.capacity]);
+        assert_eq!(decode_engine_status(&b[..base+6]),Some(EngineStatus { requested:old, ..e }));
     }
 
     #[test]
@@ -2192,5 +2396,56 @@ mod io_counter_tests {
         assert_eq!(c.snapshot(), None);
         c.reset();
         assert_eq!(c.snapshot(), Some(IoCounters::default()));
+    }
+}
+
+#[cfg(test)]
+mod source_roles_tests {
+    use super::*;
+    #[test]
+    fn all_roles_round_trip() {
+        for argument in 0..=7 {
+            let (r, f, s) = decode_source_roles(argument).unwrap();
+            assert_eq!(encode_source_roles(r, f, s), argument);
+            let reply = SyncReply {
+                session: 11, sequence: 1, command_id: 1, lease_ms: 3000,
+                command: CMD_SOURCE_ROLES, argument,
+            };
+            assert_eq!(decode_reply(&reply.encode().unwrap()), Some(reply));
+        }
+        for argument in [8, 255, u64::MAX] {
+            assert!(decode_source_roles(argument).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod engine_tuning_tests {
+    use super::*;
+    #[test]
+    fn all_valid_reader_counts_and_sizes_roundtrip() {
+        for lan in 1..=4 { for ssd in 1..=4 { for usb in 1..=4 {
+            for min in USB_BATCH_MIB { for initial in USB_BATCH_MIB { for max in USB_BATCH_MIB { for batch_windows in USB_BATCH_WINDOWS {
+                let v = EngineTuning { lan, ssd, usb, usb_reader: true, usb_filler: false,
+                    ssd_assist: true, adaptive: true, min_mib:min, initial_mib:initial, max_mib:max, batch_windows };
+                if min <= initial && initial <= max {
+                    assert_eq!(EngineTuning::decode(v.encode().unwrap()), Some(v));
+                } else { assert!(v.encode().is_none()); }
+            }}}}
+        }}}
+        assert!(EngineTuning::decode(1 << 16).is_none());
+        assert!(EngineTuning::decode(1 << 31 | 1 << 30).is_none());
+        assert!(EngineTuning::decode(1 << 31 | 15 << 10).is_none());
+    }
+    #[test]
+    fn status_rejects_impossible_assignment() {
+        let requested = EngineTuning::decode(0xffff).unwrap();
+        let mut status = EngineStatus { requested, lan:4, ssd:3, usb:3, capacity:10 };
+        assert_eq!(EngineStatus::decode(&status.encode().unwrap()), Some(status));
+        status.usb=4;
+        assert!(status.encode().is_none());
+        status.usb=3;
+        status.lan=0;
+        assert!(status.encode().is_none());
     }
 }

@@ -431,7 +431,7 @@ pub(crate) unsafe fn dual_ssd_head_locked(state: *mut PackState) -> Option<usize
     }
 }
 
-/// Caller must hold PACK_M. Claim 3 now belongs to the SSD reader.
+/// Caller must hold PACK_M. Claim 3 denotes an exclusive local SSD or USB reservation.
 #[cfg(all(not(test), target_os = "freebsd"))]
 pub(crate) unsafe fn claim_dual_ssd_locked(state: *mut PackState) -> Option<u32> {
     unsafe {

@@ -3674,8 +3674,9 @@ mod tests {
             sequence: 1,
             ack_id: 0,
             ack_state: 0,
-            active_mode: 2,
-            usb_state: 2,
+            // Reservations are only available in the idle Manager.
+            active_mode: MODE_PREPARATION,
+            usb_state: USB_PREPARATION,
             learning_mode: 0,
             used_blocks: 1,
             min_mib: 64,

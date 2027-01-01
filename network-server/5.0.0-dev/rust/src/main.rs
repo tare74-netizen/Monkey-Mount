@@ -333,6 +333,8 @@ fn run() -> io::Result<()> {
             .as_ref()
             .map(|service| Arc::clone(&service.telemetry));
 
+        let control_admission = control.as_ref()
+            .map(|service| service.runtime.connection_control());
         let sync = control
             .as_ref()
             .map(|service| Arc::clone(&service.sync));
@@ -357,7 +359,8 @@ fn run() -> io::Result<()> {
             serde_json::json!({"available": false}),
         ));
 
-        match ManagementHttp::start_with_library_and_ssd_settings(
+        let live_registry = sync.clone();
+        match ManagementHttp::start_with_runtime_controls(
             management_state::MANAGEMENT_PORT,
             move || {
                 let (live, learning, client_io) = match telemetry.as_ref() {
@@ -443,12 +446,18 @@ fn run() -> io::Result<()> {
                         serde_json::json!({"available": false})
                     });
                 state["control_available"] = serde_json::json!(pending.control_available());
+                state["control_admission"] = control_admission.as_ref().map(|limit| {
+                    let stats = limit.stats();
+                    serde_json::json!({"available":true,"active":stats.active,
+                        "limit":stats.limit,"rejected":stats.rejected})
+                }).unwrap_or_else(|| serde_json::json!({"available":false}));
 
                 Ok(state)
             },
             settings,
             library,
             ssd_settings,
+            live_registry,
         ) {
             Ok(service) => Some(service),
             Err(error) => {

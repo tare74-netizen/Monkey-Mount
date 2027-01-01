@@ -11,16 +11,19 @@ static GENERATION: std::sync::atomic::AtomicU64 =
 pub(crate) fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
-const SIZES: [u64; 4] = [1 << 20, 2 << 20, 4 << 20, 8 << 20];
+const SIZES: [u64; 10] = [1 << 20, 2 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 20 << 20, 24 << 20, 28 << 20, 32 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 18] = [
+const KEYS: [(&str, u64, u64, u64); 23] = [
     ("free", 1, 0, 1),
     ("lanes", 4, 1, 4),
     ("ssd_lanes", 4, 1, 4),
+    ("usb_reader", 0, 0, 1),
+    ("usb_lanes", 1, 1, 4),
+    ("usb_batch_windows", 8, 4, 32),
     ("adaptive", 1, 0, 1),
-    ("initial", 2 << 20, 1 << 20, 8 << 20),
-    ("min", 1 << 20, 1 << 20, 8 << 20),
-    ("max", 8 << 20, 1 << 20, 8 << 20),
+    ("initial", 2 << 20, 1 << 20, 32 << 20),
+    ("min", 1 << 20, 1 << 20, 32 << 20),
+    ("max", 8 << 20, 1 << 20, 32 << 20),
     ("grow_ms", 18, 1, 10_000),
     ("shrink_ms", 30, 2, 10_000),
     ("fill", 75, 1, 100),
@@ -30,8 +33,11 @@ const KEYS: [(&str, u64, u64, u64); 18] = [
     ("telemetry", 0, 0, 2),
     // SSD assist and its configured capacity range.
     ("ssd", 0, 0, 1),
-    // 0: outside game only; 1: also permit game-time map updates.
+    // Legacy persisted value accepts 0/1 but is normalized to zero.
     ("ssd_update", 0, 0, 1),
+    // Manager-only offline preparation settings; never staged into a runtime.
+    ("ssd_batch_mib", 4, 1, 16),
+    ("ssd_sorted", 1, 0, 1),
     ("ssd_mib", 32768, 64, 40960),
     ("ssd_min_mib", 20480, 64, 40960),
     ("ssd_max_mib", 40960, 64, 40960),
@@ -56,12 +62,14 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         if n < low || n > high {
             return Err(format!("{key}: allowed {low}-{high}"));
         }
-        all.insert(key.to_owned(), json!(n));
+        all.insert(key.to_owned(), json!(if key=="ssd_update" {0} else {n}));
     }
     let get = |k: &str| all[k].as_u64().unwrap_or(0);
+    if !matches!(get("ssd_batch_mib"),1|2|4|8|16) { return Err("Offline SSD batch: 1, 2, 4, 8 or 16 MiB".into()); }
     if !["initial", "min", "max"].iter().all(|k| SIZES.contains(&get(k))) {
-        return Err("USB sizes: 1, 2, 4 or 8 MiB".into());
+        return Err("USB sizes: 1, 2, and 4–32 MiB in steps of 4".into());
     }
+    if get("usb_batch_windows") % 4 != 0 { return Err("USB batch windows: 4–32 in steps of 4".into()); }
     if get("min") > get("initial") || get("initial") > get("max") {
         return Err("USB sizes must satisfy min <= initial <= max".into());
     }
@@ -82,11 +90,10 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
             "ssd_lanes" => get("ssd") != 0 && get(k) != 4,
-            // Persistent settings retain the preference when SSD is off.
-            // Legacy/default staged configurations omit the new key.
-            "ssd_update" => {
-                get("ssd") != 0 && get(k) == 1
-            }
+            "usb_reader" => get(k) != 0,
+            "usb_lanes" => get("usb_reader") != 0 && get(k) != 1,
+            "usb_batch_windows" => get(k) != 8,
+            "ssd_update" | "ssd_batch_mib" | "ssd_sorted" => false,
             "ssd_min_mib" | "ssd_max_mib" => {
                 get("ssd") != 0
                     && get("ssd_min_mib") != get("ssd_max_mib")
@@ -131,24 +138,66 @@ pub(crate) fn get() -> io::Result<Value> {
     Ok(values(&persistent_text()))
 }
 
-const SSD_FIELDS: [&str; 5] = [
-    "ssd", "ssd_update", "ssd_min_mib", "ssd_mib", "ssd_max_mib"
+const SSD_FIELDS: [&str; 7] = [
+    "ssd", "ssd_update", "ssd_min_mib", "ssd_mib", "ssd_max_mib",
+    "ssd_batch_mib", "ssd_sorted"
+];
+
+const READER_FIELDS: [&str; 13] = [
+    "lanes","ssd_lanes","usb_reader","usb_lanes","usb_batch_windows","adaptive","min","initial","max",
+    "grow_ms","shrink_ms","fill","gap_mib"
 ];
 
 fn effective_settings(response: &Value) -> io::Result<Value> {
-    let mut local = get()?;
+    merge_server_policy(get()?, response)
+}
+
+fn merge_server_policy(mut local: Value, response: &Value) -> io::Result<Value> {
     let selected = if response["settings"].is_null() { &response["defaults"] }
         else { &response["settings"] };
     if !selected.is_null() {
         for key in SSD_FIELDS {
+            // Older servers omit the new offline-only tunables.
+            if matches!(key,"ssd_batch_mib"|"ssd_sorted") && selected[key].is_null() { continue; }
             if !selected[key].is_u64() {
                 return Err(io::Error::other("Incomplete SSD title policy"));
             }
             local[key] = selected[key].clone();
         }
     }
-    render_mode(&local, true).map_err(io::Error::other)?;
-    Ok(local)
+    // A title-level SSD-only policy does not mask the server's default
+    // reader policy. If neither exists, retain the saved local defaults.
+    let reader = if response["settings"]["reader"].is_null() {
+        &response["defaults"]["reader"]
+    } else {
+        &response["settings"]["reader"]
+    };
+    if !reader.is_null() {
+        for key in READER_FIELDS {
+            if key=="usb_batch_windows" && reader[key].is_null() { local[key]=json!(8); continue; }
+            if !reader[key].is_u64() {
+                return Err(io::Error::other("Incomplete server reader policy"));
+            }
+            local[key] = reader[key].clone();
+        }
+    }
+    Ok(values(&render_mode(&local,true).map_err(io::Error::other)?))
+}
+
+/// Idle Manager snapshots the server's title policy at the start of each
+/// preparation slice. Local values are fallback only; no Home restage is
+/// needed to change these two Manager-only settings.
+pub(crate) fn offline_options_for_title(endpoint:std::net::SocketAddrV4,title:&str)
+    ->io::Result<crate::ssd_control::OfflineOptions> {
+    let v=match crate::ssd_control::settings_exchange(endpoint,&json!({"title_id":title,"action":"get"})) {
+        Ok(response)=>effective_settings(&response)?,
+        Err(_)=>get()?,
+    };
+    let batch_mib=v["ssd_batch_mib"].as_u64().and_then(|n|u32::try_from(n).ok())
+        .filter(|n|matches!(*n,1|2|4|8|16)).ok_or_else(||io::Error::other("Invalid saved offline batch"))?;
+    let sorted=v["ssd_sorted"].as_u64().filter(|n|*n<=1)
+        .ok_or_else(||io::Error::other("Invalid saved offline read order"))?==1;
+    Ok(crate::ssd_control::OfflineOptions{batch_mib,sorted})
 }
 
 pub(crate) fn saved_text_for_title(endpoint: std::net::SocketAddrV4, title: &str) -> String {
@@ -185,8 +234,27 @@ pub(crate) fn title_settings(body: &[u8]) -> io::Result<Value> {
     let effective = effective_settings(&response)?;
     let mut values = Map::new();
     for key in SSD_FIELDS { values.insert(key.to_owned(), effective[key].clone()); }
+    let mut reader = Map::new();
+    for key in READER_FIELDS { reader.insert(key.to_owned(), effective[key].clone()); }
+    values.insert("reader".to_owned(), Value::Object(reader));
     response["effective"] = Value::Object(values);
     Ok(response)
+}
+
+/// Runtime tuning uses the existing peer-scoped CONTROL connection.
+/// HTTP management remains loopback-only on the server.
+pub(crate) fn engine_settings(body:Option<&[u8]>) -> io::Result<Value> {
+    let request=match body {
+        Some(data) if data.len() <= 4096 => Some(serde_json::from_slice::<Value>(data).map_err(io::Error::other)?),
+        Some(_) => return Err(io::Error::other("Engine settings too large")),
+        None => None,
+    };
+    let cfg=crate::network::load()?;
+    if cfg["enabled"] != true { return Err(io::Error::other("Network is disabled")); }
+    let endpoint=crate::network::runtime_endpoint(&json!({
+        "host":cfg["host"], "port":cfg["port"], "options":{"timeout_sec":cfg["timeout_sec"]}
+    }))?;
+    crate::ssd_control::engine_exchange(endpoint,request.as_ref())
 }
 
 fn merge_settings(
@@ -244,6 +312,31 @@ mod persistence_tests {
     use super::*;
 
     #[test]
+    fn server_reader_policy_overrides_local_and_inherits_independently_of_ssd() {
+        let local=values(&render_mode(&json!({"usb_reader":0,"lanes":4}),true).unwrap());
+        let mut response=json!({
+            "settings":{"ssd":1,"ssd_update":0,"ssd_min_mib":20480,"ssd_mib":32768,"ssd_max_mib":40960},
+            "defaults":{"reader":{"lanes":2,"ssd_lanes":2,"usb_reader":1,"usb_lanes":2,
+                "adaptive":1,"min":1048576,"initial":2097152,"max":8388608,
+                "grow_ms":18,"shrink_ms":30,"fill":75,"gap_mib":32}}
+        });
+        let effective=merge_server_policy(local.clone(),&response).unwrap();
+        assert_eq!(effective["usb_reader"],1);
+        assert_eq!(effective["usb_lanes"],2);
+        assert_eq!(effective["lanes"],2);
+        assert!(render(&effective).unwrap().contains("usb_reader=1\n"));
+        assert_eq!(effective["ssd_update"],0);
+        response["settings"]["reader"]=response["defaults"]["reader"].clone();
+        response["settings"]["reader"]["usb_reader"]=json!(0);
+        assert_eq!(merge_server_policy(local.clone(),&response).unwrap()["usb_reader"],0);
+        response["settings"]["reader"]["grow_ms"]=json!(0);
+        assert!(merge_server_policy(local.clone(),&response).is_err());
+        response["settings"]["reader"]=Value::Null;
+        response["defaults"]["reader"]=Value::Null;
+        assert_eq!(merge_server_policy(local,&response).unwrap()["usb_reader"],0);
+    }
+
+    #[test]
     fn reader_limits_default_and_validation() {
         let defaults = values(
             &render_mode(&json!({}), true).unwrap()
@@ -251,6 +344,13 @@ mod persistence_tests {
 
         assert_eq!(defaults["lanes"], json!(4));
         assert_eq!(defaults["ssd_lanes"], json!(4));
+        assert_eq!(defaults["usb_reader"], json!(0));
+        assert_eq!(defaults["usb_lanes"],json!(1));
+        assert!(render(&json!({"usb_reader":1,"usb_lanes":4})).unwrap().contains("usb_lanes=4\n"));
+        assert!(render(&json!({"usb_lanes":5})).is_err());
+        assert!(!render(&json!({})).unwrap().contains("usb_reader="));
+        assert!(render(&json!({"usb_reader":1})).unwrap().contains("usb_reader=1\n"));
+        assert!(render(&json!({"usb_reader":2})).is_err());
 
         for lan in 1..=4 {
             for ssd in 1..=4 {
@@ -267,7 +367,7 @@ mod persistence_tests {
                 assert_eq!(parsed["ssd_lanes"], json!(ssd));
 
                 let staged = render(&v).unwrap();
-                assert!(staged.len() < 256);
+                assert!(staged.len() < 512);
 
                 if ssd != 4 {
                     assert!(staged.contains(
@@ -348,8 +448,8 @@ mod persistence_tests {
         assert!(staged.contains("ssd_mib=2048\n"));
         assert!(staged.contains("ssd_max_mib=8192\n"));
 
-        // The runtime reads the staged settings into a 256 byte buffer.
-        assert!(staged.len() < 256);
+        // The runtime reads the staged settings into a 512 byte buffer.
+        assert!(staged.len() < 512);
 
         let mut disabled = v.clone();
         disabled["ssd"] = json!(0);
@@ -411,6 +511,21 @@ mod persistence_tests {
 
 
     #[test]
+    fn offline_tunables_are_persistent_but_not_staged() {
+        let v=json!({"ssd":1,"ssd_batch_mib":16,"ssd_sorted":0,"ssd_update":1});
+        let saved=values(&render_mode(&v,true).unwrap());
+        assert_eq!(saved["ssd_batch_mib"],16);
+        assert_eq!(saved["ssd_sorted"],0);
+        assert_eq!(saved["ssd_update"],0);
+        let staged=render(&saved).unwrap();
+        assert!(!staged.contains("ssd_batch_mib="));
+        assert!(!staged.contains("ssd_sorted="));
+        assert!(!staged.contains("ssd_update="));
+        assert!(render_mode(&json!({"ssd_batch_mib":3}),true).is_err());
+        assert!(render_mode(&json!({"ssd_sorted":2}),true).is_err());
+    }
+
+    #[test]
     fn legacy_settings_default_to_outside_game() {
         let v = json!({"ssd": 1, "ssd_mib": 1024});
 
@@ -422,13 +537,14 @@ mod persistence_tests {
     }
 
     #[test]
-    fn game_time_update_requires_explicit_opt_in() {
+    fn old_live_update_preference_is_normalized_to_offline() {
         let outside = json!({"ssd": 1, "ssd_update": 0});
         let during = json!({"ssd": 1, "ssd_update": 1});
 
         assert!(!render(&outside).unwrap().contains("ssd_update="));
 
-        assert!(render(&during).unwrap().contains("ssd_update=1\n"));
+        assert!(!render(&during).unwrap().contains("ssd_update="));
+        assert_eq!(values(&render_mode(&during,true).unwrap())["ssd_update"],json!(0));
 
         for bad in [json!(2), json!(-1), json!(1.5), json!(true), json!("1")] {
             assert!(render_mode(&json!({
@@ -439,11 +555,11 @@ mod persistence_tests {
     }
 
     #[test]
-    fn disabled_ssd_preserves_update_preference() {
+    fn disabled_ssd_cannot_reenable_live_update() {
         let disabled = json!({"ssd": 0, "ssd_update": 1});
 
         let stored = render_mode(&disabled, true).unwrap();
-        assert!(stored.contains("ssd_update=1\n"));
+        assert!(stored.contains("ssd_update=0\n"));
 
         let staged = render(&values(&stored)).unwrap();
         assert!(!staged.contains("ssd_update="));
@@ -455,11 +571,11 @@ mod persistence_tests {
             enable.as_object().unwrap(),
         );
 
-        assert!(render(&merged).unwrap().contains("ssd_update=1\n"));
+        assert!(!render(&merged).unwrap().contains("ssd_update="));
     }
 
     #[test]
-    fn changing_learning_does_not_change_map_update_mode() {
+    fn changing_learning_cannot_enable_live_map_update() {
         let stored = render_mode(&json!({
             "ssd": 1,
             "ssd_update": 1,
@@ -475,7 +591,7 @@ mod persistence_tests {
 
         let staged = render(&merged).unwrap();
 
-        assert!(staged.contains("ssd_update=1\n"));
+        assert!(!staged.contains("ssd_update="));
         assert!(!staged.contains("telemetry="));
     }
 
@@ -505,10 +621,13 @@ mod persistence_tests {
             "free": 1,
             "lanes": 4,
             "adaptive": 1,
-            "initial": 8388608,
-            "min": 8388608,
-            "max": 8388608,
+            "initial": 33554432,
+            "min": 33554432,
+            "max": 33554432,
+            "usb_batch_windows":32,
             "ssd_lanes": 3,
+            "usb_reader": 1,
+            "usb_lanes": 4,
             "grow_ms": 9999,
             "shrink_ms": 10000,
             "fill": 100,
@@ -524,8 +643,8 @@ mod persistence_tests {
 
         let staged = render(&v).unwrap();
 
-        assert!(staged.len() < 256, "length={}", staged.len());
-        assert!(staged.contains("ssd_update=1\n"));
+        assert!(staged.len() < 512, "length={}", staged.len());
+        assert!(!staged.contains("ssd_update="));
     }
 
     #[test]

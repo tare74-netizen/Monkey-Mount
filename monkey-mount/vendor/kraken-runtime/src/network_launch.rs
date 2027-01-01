@@ -1015,6 +1015,7 @@ fn prepare_registered(
         &app0,
         &replica,
         bounds,
+        crate::dual_free::offline_options_for_title(endpoint,tid)?,
         allowed,
         published,
         evicted,

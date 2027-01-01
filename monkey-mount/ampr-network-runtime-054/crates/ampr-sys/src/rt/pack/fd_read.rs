@@ -1146,7 +1146,7 @@ pub(crate) unsafe fn complete_dual_window_locked(
 /// completion state. The physical read must have finished before
 /// calling this function. The caller must not hold PACK_M.
 ///
-/// expected_claim: 2 = LAN, 3 = SSD.
+/// expected_claim: 2 = LAN, 3 = local reader (SSD or USB).
 /// result: bytes read on success, negative kernel error on failure.
 pub(crate) unsafe fn complete_dual_window(
     state: *mut PackState,
@@ -1332,6 +1332,132 @@ pub(crate) unsafe fn dual_drain_one_ssd(state: *mut PackState, lane: u32) -> boo
         }
     }
     true
+}
+
+
+/// One USB batch, claimed from the same FREE queue as LAN and SSD.
+/// No USB or SSD reads while PACK_M is held. A failed physical USB batch
+/// is never published: park this reader and return its windows to LAN/SSD.
+#[cfg(all(not(test), target_os = "freebsd"))]
+pub(crate) unsafe fn dual_drain_one_usb(
+    state: *mut PackState,
+    slot: u32,
+    adaptive: &mut Option<(u32, super::super::banana_network::UsbAdaptive)>,
+) -> usize {
+    use super::super::banana_network as net;
+    const MAX_BATCH: usize = 32;
+    let mut claimed = [INVALID_INDEX; MAX_BATCH];
+    let observed = net::TELEMETRY.enabled.load(Ordering::Relaxed);
+    let mut jobs = [(
+        0u32, 0u32, 0u16, 0u64, 0usize, core::ptr::null_mut::<u8>(),
+        net::telemetry::DispatchTiming::UNKNOWN,
+    ); MAX_BATCH];
+
+    let (count, priority) = {
+        let _lock = PACK_M.lock();
+        if !super::worker::dual_readers::usb_reader_enabled(slot)
+            || WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+        {
+            return 0;
+        }
+        unsafe {
+            let Some(head) = super::schedule::dual_head_locked(state) else {
+                return 0;
+            };
+            let range = (*state).pipelines[head].io_range;
+            if !super::worker::dual_readers::refresh_usb_adaptive(adaptive) { return 0; }
+            let Some((_, adaptive)) = adaptive.as_mut() else { return 0; };
+            adaptive.before_read(range.pack_id, range.offset);
+            let n = super::schedule::claim_dual_usb_locked(
+                state, adaptive.limit() as usize,
+                &mut claimed[..super::worker::dual_readers::usb_batch_windows().min(MAX_BATCH)],
+            );
+            if n == 0 { return 0; }
+            let (now, queued, inflight) = dual_claim_snapshot(state, observed);
+            for i in 0..n {
+                let p = &(*state).pipelines[claimed[i] as usize];
+                jobs[i] = (
+                    claimed[i], p.owner, p.io_range.pack_id, p.io_range.offset,
+                    p.io_range.length as usize, p.io_scratch,
+                    net::telemetry::DispatchTiming::from_claim(
+                        p.dual_queued_ns, now, queued, inflight,
+                    ),
+                );
+            }
+            // Publish direct-reader demand before surrendering PACK_M.
+            (n, net::UsbReadPriority::new())
+        }
+    };
+    let jobs = &jobs[..count];
+    let mut iov = [SceKernelIovec {
+        iov_base: core::ptr::null_mut(), iov_len: 0,
+    }; MAX_BATCH];
+    let mut usable = true;
+    for (v, job) in iov.iter_mut().zip(jobs) {
+        usable &= !job.5.is_null() && job.4 != 0;
+        *v = SceKernelIovec { iov_base: job.5.cast(), iov_len: job.4 };
+    }
+    let total: usize = jobs.iter().map(|j| j.4).sum();
+    let (volume, begin) = (jobs[0].2, jobs[0].3);
+    let started = super::super::sys::monotonic_ns();
+    let ok = usable && net::read_usb_vectored_for_dual(
+        volume, begin, &mut iov[..count],
+    ).is_ok();
+    let finished = super::super::sys::monotonic_ns();
+    drop(priority);
+
+    if ok {
+        if let Some((_, adaptive)) = adaptive.as_mut() {
+            adaptive.completed(volume, begin + total as u64, total as u32,
+                finished.saturating_sub(started));
+        }
+    } else {
+        // Do not immediately reclaim the same failed window on this source.
+        // The independently authorized filler can still obtain a fresh read.
+        { let _lock=PACK_M.lock(); net::disable_usb_direct_reader(); DUAL_CV.notify_all(); }
+    }
+    if net::dual_config().metering() {
+        net::sample(started, true, total, ok);
+    }
+    let request_id = if observed { net::telemetry::next_request_id() } else { 0 };
+    for &(index, owner, pack_id, offset, length, _, dispatch) in jobs {
+        if observed {
+            net::telemetry_record_at(
+                pack_id, offset, length, started, finished,
+                net::telemetry::SOURCE_USB, ok, request_id, dispatch,
+            );
+        }
+        if ok {
+            // Claim 3 is the existing local-reader reservation (USB or SSD).
+            unsafe { complete_dual_window(state, index, owner, 3, length as i64) };
+        } else if !usable {
+            unsafe { complete_dual_window(state, index, owner, 3, SCE_KERNEL_ERROR_EIO as i64) };
+        } else {
+            let requeued = {
+                let _lock = PACK_M.lock();
+                unsafe {
+                    let p = &mut (*state).pipelines[index as usize];
+                    let job = &(*state).virtual_aio[owner as usize];
+                    if !WORKER_STOP_REQUESTED.load(Ordering::Acquire)
+                        && !job.cancel_requested.load(Ordering::Acquire)
+                        && job.phase == VirtualAioPhase::IoQueued
+                        && p.active && p.owner == owner && p.dual_claim == 3
+                        && p.native_accepted && !p.native_completion_ready
+                    {
+                        p.dual_claim = 1;
+                        DUAL_CV.notify_all();
+                        true
+                    } else { false }
+                }
+            };
+            if !requeued {
+                unsafe { complete_dual_window(
+                    state, index, owner, 3, SCE_KERNEL_ERROR_ECANCELED as i64,
+                ) };
+            }
+        }
+    }
+    count
 }
 
 pub(crate) unsafe extern "C" fn complete_pack_backing_aio(

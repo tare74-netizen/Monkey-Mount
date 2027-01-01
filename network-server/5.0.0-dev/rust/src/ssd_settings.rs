@@ -13,18 +13,64 @@ pub const MAX_REQUEST: usize = 1024;
 #[serde(deny_unknown_fields)]
 struct Policy {
     ssd: u8,
+    // Kept in wire/storage for old clients; normalized to zero.
+    #[serde(default)]
     ssd_update: u8,
+    #[serde(default="default_batch")]
+    ssd_batch_mib:u8,
+    #[serde(default="default_sorted")]
+    ssd_sorted:u8,
     ssd_min_mib: u32,
     ssd_mib: u32,
     ssd_max_mib: u32,
+    // Optional for old persisted files and SSD-only clients. A title
+    // without a reader override inherits the server default reader policy.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    reader: Option<ReaderPolicy>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReaderPolicy {
+    lanes: u8,
+    ssd_lanes: u8,
+    usb_reader: u8,
+    usb_lanes: u8,
+    adaptive: u8,
+    #[serde(default="default_windows", skip_serializing_if="is_default_windows")]
+    usb_batch_windows: u32,
+    min: u32,
+    initial: u32,
+    max: u32,
+    grow_ms: u32,
+    shrink_ms: u32,
+    fill: u8,
+    gap_mib: u32,
+}
+impl ReaderPolicy {
+    fn valid(&self) -> bool {
+        [self.lanes,self.ssd_lanes,self.usb_lanes].iter().all(|n|(1..=4).contains(n))
+            && self.usb_reader<=1 && self.adaptive<=1
+            && [self.min,self.initial,self.max].iter().all(|n|
+                matches!(*n,1048576|2097152|4194304|8388608|12582912|16777216|20971520|25165824|29360128|33554432))
+            && (4..=32).contains(&self.usb_batch_windows) && self.usb_batch_windows%4==0
+            && self.min<=self.initial && self.initial<=self.max
+            && self.grow_ms>=1 && self.grow_ms<self.shrink_ms && self.shrink_ms<=10000
+            && (1..=100).contains(&self.fill) && self.gap_mib<=4096
+    }
+}
+fn default_windows()->u32 {8}
+fn is_default_windows(n:&u32)->bool {*n==8}
+fn default_batch()->u8 {4}
+fn default_sorted()->u8 {1}
 impl Policy {
     fn valid(&self) -> bool {
         self.ssd <= 1 && self.ssd_update <= 1
+            && matches!(self.ssd_batch_mib,1|2|4|8|16) && self.ssd_sorted<=1
             && 64 <= self.ssd_min_mib
             && self.ssd_min_mib <= self.ssd_mib
             && self.ssd_mib <= self.ssd_max_mib
             && self.ssd_max_mib <= 40960
+            && self.reader.as_ref().is_none_or(ReaderPolicy::valid)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,16 +114,22 @@ impl Store {
         let mut bytes = Vec::new();
         file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_FILE { return Err(invalid()); }
-        let data: BTreeMap<String, Record> = serde_json::from_slice(&bytes)
+        let mut data: BTreeMap<String, Record> = serde_json::from_slice(&bytes)
             .map_err(io::Error::other)?;
         if data.len() > MAX_TITLES || data.iter().any(|(title, r)| {
             !valid_title(title) || r.revision == 0 || !r.settings.valid()
         }) { return Err(invalid()); }
+        // Old policies are migrated in memory on read; future saves persist
+        // the normalized values. Revision/ownership semantics are unchanged.
+        for r in data.values_mut() { r.settings.ssd_update=0; }
         Ok(data)
     }
     pub fn exchange(&self, body: &[u8]) -> io::Result<Value> {
         if body.is_empty() || body.len() > MAX_REQUEST { return Err(invalid()); }
         let req: Request = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let raw: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let reader_present = raw["settings"].as_object()
+            .is_some_and(|s| s.contains_key("reader"));
         if !valid_title(&req.title_id) { return Err(invalid()); }
         match req.action.as_str() {
             "get" if req.revision.is_none() && req.settings.is_none() => {}
@@ -94,10 +146,15 @@ impl Store {
             } else {
                 if revision == 0 && data.len() >= MAX_TITLES { return Err(invalid()); }
                 let revision = revision.checked_add(1).ok_or_else(invalid)?;
-                data.insert(req.title_id.clone(), Record {
-                    revision,
-                    settings: req.settings.ok_or_else(invalid)?,
-                });
+                let mut settings=req.settings.ok_or_else(invalid)?;
+                settings.ssd_update=0;
+                // Old SSD-only clients cannot erase a reader override.
+                // An explicit JSON null from a new client removes it.
+                if !reader_present {
+                    settings.reader=data.get(&req.title_id)
+                        .and_then(|r| r.settings.reader.clone());
+                }
+                data.insert(req.title_id.clone(), Record {revision,settings});
                 let bytes = serde_json::to_vec(&data).map_err(io::Error::other)?;
                 crate::persistent_learning::atomic_write(&self.path, &bytes)?;
             }
@@ -109,6 +166,7 @@ impl Store {
             "settings": record.map(|r| &r.settings),
             "defaults": data.get("default").map(|r| &r.settings),
             "conflict": conflict,
+            "reader_policy_supported": true,
         }))
     }
 }
@@ -128,6 +186,9 @@ mod tests {
         assert_eq!(s.exchange(get).unwrap()["revision"], 0);
         assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"], 1);
         assert_eq!(s.exchange(get).unwrap()["defaults"]["ssd_mib"], 32768);
+        assert_eq!(s.exchange(get).unwrap()["defaults"]["ssd_update"],0);
+        assert_eq!(s.exchange(get).unwrap()["defaults"]["ssd_batch_mib"],4);
+        assert_eq!(s.exchange(get).unwrap()["defaults"]["ssd_sorted"],1);
         let (sender, _receiver) = crate::telemetry_queue::channel(8);
         let dispatcher = crate::control_dispatch::ControlDispatcher::new(sender)
             .with_ssd_settings(s.clone());
@@ -145,11 +206,73 @@ mod tests {
         assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["conflict"], true);
         set["title_id"] = json!("PPSA12345");
         set["settings"]["ssd_mib"] = json!(24576);
+        set["settings"]["ssd_batch_mib"]=json!(16);
+        set["settings"]["ssd_sorted"]=json!(0);
         assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"], 1);
-        assert_eq!(Store::new(path).exchange(get).unwrap()["settings"]["ssd_mib"], 24576);
+        let saved=Store::new(path).exchange(get).unwrap();
+        assert_eq!(saved["settings"]["ssd_mib"],24576);
+        assert_eq!(saved["settings"]["ssd_batch_mib"],16);
+        assert_eq!(saved["settings"]["ssd_sorted"],0);
+        assert_eq!(saved["settings"]["ssd_update"],0);
+        set["settings"]["ssd_batch_mib"]=json!(3);
+        assert!(s.exchange(&serde_json::to_vec(&set).unwrap()).is_err());
+        set["settings"]["ssd_batch_mib"]=json!(4);
         set["settings"]["ssd_max_mib"] = json!(40961);
         assert!(s.exchange(&serde_json::to_vec(&set).unwrap()).is_err());
         assert!(s.exchange(br#"{"title_id":"../bad","action":"get"}"#).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn expanded_reader_policy_round_trip() {
+        let v=json!({"lanes":4,"ssd_lanes":2,"usb_reader":1,"usb_lanes":4,
+            "adaptive":1,"min":12582912,"initial":25165824,"max":33554432,
+            "usb_batch_windows":32,"grow_ms":18,"shrink_ms":30,"fill":75,"gap_mib":32});
+        let p:ReaderPolicy=serde_json::from_value(v.clone()).unwrap();
+        assert!(p.valid());
+        assert_eq!(serde_json::to_value(p).unwrap(),v);
+        let mut bad=v;
+        bad["usb_batch_windows"]=json!(30);
+        assert!(!serde_json::from_value::<ReaderPolicy>(bad.clone()).unwrap().valid());
+        bad["usb_batch_windows"]=json!(32);
+        bad["max"]=json!(30<<20);
+        assert!(!serde_json::from_value::<ReaderPolicy>(bad).unwrap().valid());
+    }
+    #[test]
+    fn reader_policy_is_optional_validated_and_preserved_by_legacy_edits() {
+        let dir = std::env::temp_dir().join(format!("monkey-reader-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let s = Store::new(path.clone());
+        let get=br#"{"action":"get","title_id":"PPSA12345"}"#;
+        let reader=json!({"lanes":2,"ssd_lanes":2,"usb_reader":1,"usb_lanes":2,
+            "adaptive":1,"min":1048576,"initial":2097152,"max":8388608,
+            "grow_ms":18,"shrink_ms":30,"fill":75,"gap_mib":32});
+        let mut set=json!({"title_id":"default","action":"set","revision":0,
+            "settings":{"ssd":1,"ssd_min_mib":20480,"ssd_mib":32768,"ssd_max_mib":40960,
+                "reader":reader.clone()}});
+        assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"],1);
+        assert_eq!(Store::new(path.clone()).exchange(get).unwrap()["defaults"]["reader"],reader);
+        set["revision"]=json!(1);
+        set["settings"]["reader"]["usb_lanes"]=json!(5);
+        assert!(s.exchange(&serde_json::to_vec(&set).unwrap()).is_err());
+        set["settings"]["reader"]=reader.clone();
+        set["settings"]["reader"]["grow_ms"]=json!(0);
+        assert!(s.exchange(&serde_json::to_vec(&set).unwrap()).is_err());
+        set["settings"].as_object_mut().unwrap().remove("reader");
+        assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"],2);
+        assert_eq!(s.exchange(get).unwrap()["defaults"]["reader"],reader);
+        set["title_id"]=json!("PPSA12345");
+        set["revision"]=json!(0);
+        assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"],1);
+        let inherited=s.exchange(get).unwrap();
+        assert!(inherited["settings"]["reader"].is_null());
+        assert_eq!(inherited["defaults"]["reader"],reader);
+        set["title_id"]=json!("default");
+        set["revision"]=json!(2);
+        set["settings"]["reader"]=Value::Null;
+        assert_eq!(s.exchange(&serde_json::to_vec(&set).unwrap()).unwrap()["revision"],3);
+        assert!(s.exchange(get).unwrap()["defaults"]["reader"].is_null());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 }

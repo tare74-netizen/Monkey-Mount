@@ -505,6 +505,13 @@ fn route(state: &State, head: &str, body: &[u8], peer: Option<SocketAddr>, local
             }
         },
         (_, p) if p.starts_with("/api/banana-network/") => {
+            if p=="/api/banana-network/engine-settings" {
+                let configured=crate::network::load().ok().as_ref()
+                    .and_then(|v|v["host"].as_str()).and_then(|v|v.parse::<IpAddr>().ok());
+                if !title_control_allowed(peer,local,head,method=="POST",configured) {
+                    return reply(409,"application/json",serde_json::json!({"error":"Live tuning requires the console or configured server, numeric Manager address and same-origin JSON"}).to_string());
+                }
+            }
             // Network mutation owns the existing work lock, preventing local
             // scanning/registration from racing the network install.
             let _work = if (method=="POST" && matches!(p,"/api/banana-network/settings"|"/api/banana-network/profile")) || matches!(p,"/api/banana-network/read-modes"|"/api/banana-network/stage"|"/api/banana-network/install"|"/api/banana-network/uninstall"|"/api/banana-network/repair"|"/api/banana-network/clear-old-cache") {
@@ -549,6 +556,8 @@ fn route(state: &State, head: &str, body: &[u8], peer: Option<SocketAddr>, local
                 ("GET","/api/banana-network/dual-free") => Some(crate::dual_free::get()),
                 ("POST","/api/banana-network/dual-free") => Some(crate::dual_free::set(body)),
                 ("POST","/api/banana-network/ssd-settings") => Some(crate::dual_free::title_settings(body)),
+                ("GET","/api/banana-network/engine-settings") => Some(crate::dual_free::engine_settings(None)),
+                ("POST","/api/banana-network/engine-settings") => Some(crate::dual_free::engine_settings(Some(body))),
                 ("POST","/api/banana-network/dual-meter") => Some((||{let v:serde_json::Value=serde_json::from_slice(body).map_err(std::io::Error::other)?;let tid=v["title_id"].as_str().ok_or_else(||std::io::Error::other("missing title id"))?;crate::network_launch::dual_meter(tid)})()),
                 _ => None,
             };

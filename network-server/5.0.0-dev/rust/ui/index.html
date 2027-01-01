@@ -333,6 +333,40 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  min-width:0;
 }
 
+
+/* Engine Tuning: one compact, responsive work area. */
+.tune-shell{width:100%;max-width:1080px;margin:0 auto;min-width:0}
+.tune-shell [hidden]{display:none!important}
+.tune-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:5px;border:1px solid var(--line,#343044);background:var(--panel,#171625);border-radius:12px;margin:0 0 16px}
+.tune-tabs button{flex:1 1 155px;min-width:0;border:1px solid transparent;border-radius:8px;padding:10px 12px;cursor:pointer;background:transparent;color:var(--muted);font:inherit;font-weight:650;text-align:center}
+.tune-tabs button[aria-pressed=true]{background:var(--panel2,#242035);color:var(--text);border-color:var(--accent,#a28bff)}
+.tune-shell .panel{padding:18px;margin:0 0 14px;min-width:0}
+.tune-shell .panel>summary{font-size:15px;font-weight:700;cursor:pointer;padding:0 0 10px}
+.tune-shell p{overflow-wrap:anywhere;line-height:1.55}
+.tune-shell .form-grid,.tune-shell .settings-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tune-shell .form-grid>label,.tune-shell .settings-grid>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;color:var(--muted)}
+.tune-shell input:not([type=checkbox]),.tune-shell select,.tune-shell textarea{width:100%;min-width:0;max-width:100%;background:var(--panel2,#242035);color:var(--text);border:1px solid var(--line,#343044);border-radius:8px;padding:8px;min-height:36px;font:inherit}
+.tune-shell .numeric-picker{min-width:0}
+.tune-shell h3{margin:18px 0 10px;font-size:14px}
+.tune-sources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 18px}
+.tune-source{min-width:0;border:1px solid var(--line,#343044);border-radius:12px;padding:14px;background:var(--panel2,#1d1b2c);display:flex;flex-direction:column;gap:12px}
+.tune-source h3{margin:0;font-size:16px;line-height:1.2}
+.tune-source.lan h3{color:#60cadd}.tune-source.usb h3{color:#68ce9a}.tune-source.ssd h3{color:#b397ef}
+.tune-source label:not(.tune-switch){display:flex;flex-direction:column;gap:5px;color:var(--muted);font-size:12px}
+.tune-fixed{font-size:12px;color:var(--muted);min-height:32px;display:flex;align-items:center}
+.tune-switch{display:flex!important;flex-direction:row!important;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;min-height:32px;color:var(--text)!important;font-size:12px!important}
+.tune-switch input[type=checkbox]{appearance:auto;width:20px;height:20px;min-width:20px;margin:0;padding:0;accent-color:#68ce9a;cursor:pointer}
+.tune-switch input+span:after{content:"OFF";color:var(--muted);font-size:11px;font-weight:750}
+.tune-switch input:checked+span:after{content:"ON";color:#68ce9a}
+.tune-switch input:disabled+span{opacity:.55}
+.tune-switch input:disabled{cursor:not-allowed}
+.tune-observed{border-left:3px solid #60cadd;padding:9px 12px;background:var(--panel2,#1d1b2c);border-radius:6px;margin:8px 0;font-size:13px}
+.tune-help{color:var(--muted);font-size:12px}
+.tune-shell .form-actions,.tune-shell .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tune-shell .form-actions button,.tune-shell .toolbar button{width:auto;max-width:100%}
+.tune-shell pre{overflow:auto;max-width:100%}
+@media(max-width:1000px){.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.tune-shell .tune-sources{grid-template-columns:1fr}.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:1fr}.tune-shell .panel{padding:13px}.tune-tabs button{flex-basis:125px}}
 </style>
 </head>
 <body>
@@ -356,7 +390,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  <button data-page="serverMonitor">Server Monitor</button>
  <button data-page="storageSources">Storage &amp; Sources</button>
  <button data-page="library">Library</button>
- <button data-page="settings">Settings</button>
+ <button data-page="settings">Engine Tuning</button>
  <button data-page="learning">Intelligence</button>
  <button data-page="events">Event Log</button>
 </nav>
@@ -919,25 +953,80 @@ footer{padding:16px;color:var(--muted);font-size:12px}
 </section>
 
 
-<section class="page" id="settings" hidden>
- <h2>Server Settings</h2>
-<details class="panel" id="ssd-title-panel"><summary>Server-synced SSD settings</summary>
+<section class="page" id="settings" hidden><div class="tune-shell"><h2>Engine Tuning</h2><p class="muted">Live PS5 readers, saved game policy and Windows server resources.</p><div class="tune-tabs" role="group" aria-label="Settings scope"><button type="button" data-tune-tab="live" aria-controls="tune-live" aria-pressed="true">Live session</button><button type="button" data-tune-tab="policy" aria-controls="tune-policy" aria-pressed="false">Saved game policy</button><button type="button" data-tune-tab="resources" aria-controls="tune-resources" aria-pressed="false">Server resources</button></div><div id="tune-live" data-tune-pane="live"><details class="panel" id="engine-tuning-panel" open><summary>Active game · FREE readers</summary>
+<p id="engine-target">Waiting for an active FREE session.</p>
+<p class="tune-observed" id="engine-observed" role="status">No runtime report.</p>
+<p id="engine-control-admission" class="muted" role="status">CONTROL admission counters unavailable.</p>
+<form id="engine-form">
+<div class="tune-sources"><article class="tune-source lan"><h3>LAN</h3><span class="tune-fixed">Required for recovery</span><label>LAN readers <select name="lan_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article><article class="tune-source usb"><h3>USB</h3><label class="tune-switch"><span>Direct reader</span><input type="checkbox" name="usb_reader"><span aria-hidden="true"></span></label><label>USB readers <select name="usb_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article><article class="tune-source ssd"><h3>Internal SSD</h3><label class="tune-switch"><span>SSD Assist</span><input type="checkbox" name="ssd_assist"><span aria-hidden="true"></span></label><label>SSD readers <select name="ssd_readers" required><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></article></div><h3>USB batch settings</h3><label class="tune-switch"><span>Adaptive batching</span><input type="checkbox" name="adaptive"><span aria-hidden="true"></span></label><div class="settings-grid">
+
+
+
+
+
+
+
+<label>USB minimum target <select name="min_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB initial / fixed target <select name="initial_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB maximum target <select name="max_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="12">12 MiB</option><option value="16">16 MiB</option><option value="20">20 MiB</option><option value="24">24 MiB</option><option value="28">28 MiB</option><option value="32">32 MiB</option></select></label>
+<label>USB batch windows <select name="batch_windows"><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></label>
+</div>
+<p id="engine-budget">Reader capacity unavailable.</p>
+<p class="muted">Changes apply between reads. LAN remains available for recovery. SSD must be provisioned and the USB source verified at mount. Batch targets and window counts cap contiguous merging; the existing shared pool and queued reads determine actual batch size. Only reading is available during gameplay. USB → internal SSD preparation runs when the console is idle. This panel changes the current reading session, not saved defaults.</p>
+<button type="submit" class="action primary" id="engine-apply" disabled>Apply to running game</button>
+<p id="engine-message" role="status"></p>
+</form>
+</details><details class="panel" id="live-source-panel" hidden><summary>PS5 live FREE sources</summary>
+<p id="live-source-target" class="muted">Waiting for an active Dual FREE session.</p>
+<form id="live-source-form"><div class="settings-grid">
+<label>USB direct reader <input name="usb_reader" type="checkbox" disabled></label>
+
+<label>Internal SSD Assist <input name="ssd_assist" type="checkbox" disabled></label>
+<label>LAN readers <input name="lan_readers" type="number" min="1" max="4" value="4" required disabled></label>
+<label>SSD readers <input name="ssd_readers" type="number" min="1" max="4" value="4" required disabled></label>
+</div><div class="toolbar">
+<button class="action primary" type="button" id="live-source-apply" disabled>Apply source roles</button>
+<button class="action" type="button" id="live-reader-apply" disabled>Apply reader counts</button>
+</div>
+<p class="muted">Requires 05C8A or newer for source roles; SSD must have been provisioned at mount. Commands apply to the selected running session only. Saved title defaults are separate.</p>
+<p id="live-source-status" role="status">No active command.</p>
+<p id="live-source-observed" class="muted">Runtime policy unavailable.</p>
+</form></details></div><div id="tune-policy" data-tune-pane="policy" hidden><details class="panel" id="ssd-title-panel"><summary>Saved server title policy · next mount &amp; idle SSD</summary>
 <form id="ssd-title-form"><div class="settings-grid">
 <label>Title ID (or default) <input name="title_id" value="default" maxlength="9" required pattern="default|[A-Z]{4}[0-9]{5}"></label>
 <label>SSD Assist <input name="ssd" type="checkbox"></label>
-<label>During-game USB filling <input name="ssd_update" type="checkbox"></label>
+<label>Offline SSD batch maximum <select name="ssd_batch_mib"><option value="1">1 MiB</option><option value="2">2 MiB</option><option value="4">4 MiB</option><option value="8">8 MiB</option><option value="16">16 MiB</option></select><small>Adaptive commit batching, 256 KiB map blocks unchanged.</small></label>
+<label>Sort USB reads by volume and offset <input name="ssd_sorted" type="checkbox"><small>Recommended for external HDDs; server-selected block set and SSD slot order remain unchanged.</small></label>
 <label>Minimum capacity (MiB) <input name="ssd_min_mib" type="number" min="64" max="40960" value="20480" required></label>
 <label>Initial target (MiB) <input name="ssd_mib" type="number" min="64" max="40960" value="32768" required></label>
 <label>Maximum capacity (MiB) <input name="ssd_max_mib" type="number" min="64" max="40960" value="40960" required></label>
-</div><div class="toolbar">
+</div><h3>Reader policy for the next mount</h3>
+<label><input name="reader_override" type="checkbox"> Save reader settings for this title / default policy</label>
+<p id="reader-policy-source" class="muted" role="status">Load policy first.</p>
+<div class="settings-grid">
+<label>LAN readers <select name="r_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>Internal SSD readers <select name="r_ssd_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>USB direct source <input name="r_usb_reader" type="checkbox"></label>
+<label>USB readers <select name="r_usb_lanes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>Adaptive USB batching <input name="r_adaptive" type="checkbox"></label>
+<label>USB minimum <select name="r_min"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB initial / fixed <select name="r_initial"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB maximum <select name="r_max"><option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option><option value="8388608">8 MiB</option><option value="12582912">12 MiB</option><option value="16777216">16 MiB</option><option value="20971520">20 MiB</option><option value="25165824">24 MiB</option><option value="29360128">28 MiB</option><option value="33554432">32 MiB</option></select></label>
+<label>USB batch windows <select name="r_usb_batch_windows"><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></label>
+<label>Grow below (ms) <input name="r_grow_ms" type="number" min="1" max="10000" value="18"></label>
+<label>Shrink above (ms) <input name="r_shrink_ms" type="number" min="2" max="10000" value="30"></label>
+<label>Fill to grow (%) <input name="r_fill" type="number" min="1" max="100" value="75"></label>
+<label>Seek gap limit (MiB) <input name="r_gap_mib" type="number" min="0" max="4096" value="32"></label>
+</div><p class="muted">Unchecked: inherit the server default reader policy, or PS5 local fallback if none is saved. Actual readers depend on provisioned sources and the thread budget. Saving does not change a running session; use Live FREE for that.</p>
+<div class="toolbar">
 <button type="button" class="action" id="ssd-title-load">Load / refresh</button>
 <button type="submit" class="action primary" id="ssd-title-save" disabled>Save title settings</button></div>
-<p id="ssd-title-message" role="status">Load current server settings. Applies after Refresh Home mount / Install to Home. Enable LEARN or DEEP LEARN for intelligent filling.</p>
-</form></details>
+<p id="ssd-title-message" role="status">SSD filling runs only outside gameplay. The batch limit and USB read order apply on the next idle preparation slice. SSD capacity/Assist require Home refresh. LEARN or DEEP LEARN collects the data for intelligent preparation.</p>
+</form></details></div><div id="tune-resources" data-tune-pane="resources" hidden>
 
 
  <div class="panel">
-  <h2>Runtime settings</h2>
+  <h2>Server cache &amp; read service</h2>
   <p class="muted">
    Applied after Save without restarting DATA.
   </p>
@@ -953,7 +1042,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
  </div>
 
  <div class="panel">
-  <h2>Network and CONTROL settings</h2>
+  <h2>Network, CONTROL &amp; learning</h2>
   <p class="muted">
    Listener and learning changes require restart.
    CONTROL uses port 18775.
@@ -986,7 +1075,7 @@ footer{padding:16px;color:var(--muted);font-size:12px}
   <h2>Current running configuration</h2>
   <pre id="runningConfig">—</pre>
  </div>
-</section>
+</div></div></section>
 
 <section class="page" id="learning" hidden>
  <h2>Intelligence</h2>
@@ -2360,7 +2449,7 @@ function renderIoMonitor(){
  show('ioTelemetry',!available?'Unavailable':
   fresh?'Measured on PS5':'Stale or unavailable');
  const mode=({1:'Single',2:'Dual FREE'})[sample?.client?.activeMode]||'Unknown';
- const usb=({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready'})[sample?.client?.usbState]||'Unknown';
+ const usb=({1:'Unavailable / failed',2:'Reader',3:'Parked / off',4:'Map Builder',6:'SSD Filler Ready'})[sample?.client?.usbState]||'Unknown';
  show('ioRuntime',fresh?mode+' · USB '+usb:'—');
 
  for(const [name,id] of [
@@ -3015,8 +3104,189 @@ function renderTimingStatistics(d){
 // END KABOOM 10H3
 
 
+// Session-bound live controls. Never silently retarget a pending edit.
+const liveSource = { target:null, pending:null, sending:false, busy:false };
+function renderLiveSourceControls(registry){
+ const form=$('live-source-form'), f=form.elements, r=registry.latest;
+ const eligible=registry.available===true && r?.active===true &&
+   r.active_mode===2 && r.wire_version==='MCS2' &&
+   typeof r.session==='string' && typeof r.archive==='string' && typeof r.root==='string';
+ const key=eligible?JSON.stringify([r.session,r.archive,r.root]):null;
+ const old=liveSource.target?.key??null;
+ if(key!==old){
+   if(liveSource.pending) $('live-source-status').textContent='Session changed; previous command outcome is unknown.';
+   liveSource.pending=null;
+   liveSource.target=eligible?{key,session:r.session,archive:r.archive,root:r.root}:null;
+   if(eligible){
+     f.usb_reader.checked=r.policy?.usb_adaptive===0||r.policy?.usb_adaptive===1;
+     f.ssd_assist.checked=r.policy?.ssd_enabled===true;
+     if(Number.isInteger(r.policy?.lan_lanes)&&r.policy.lan_lanes>=1&&r.policy.lan_lanes<=4)f.lan_readers.value=r.policy.lan_lanes;
+     f.ssd_readers.value=4;
+   }
+ }
+ liveSource.busy=eligible&&r.pending_id!=null;
+ if(eligible&&liveSource.pending){
+   if(r.ack_id===liveSource.pending.id && [3,4,5,6].includes(r.ack_state)){
+     $('live-source-status').textContent='Command #'+r.ack_id+' '+({3:'acknowledged',4:'rejected',5:'failed',6:'cancelled'})[r.ack_state]+'.';
+     liveSource.pending=null;
+   }else if(performance.now()>liveSource.pending.deadline){
+     $('live-source-status').textContent='No terminal acknowledgement; verify actual runtime settings before retrying.';
+     liveSource.pending=null;
+   }
+ }
+ $('live-source-target').textContent=eligible?'Session '+r.session+' · '+r.root:'Waiting for an active Dual FREE MCS2 session.';
+ const p=eligible?r.policy:null;
+ $('live-source-observed').textContent=p?
+   'Reported SSD: '+(p.ssd_enabled?'on':'off')+' · SSD writes: '+(p.update_during_game?'legacy live fill reported — refresh runtime':'offline only')+
+   ' · LAN requested: '+p.lan_lanes+' · USB state: '+(({2:'reader',4:'legacy copy active',6:'legacy filler ready'})[r.usb_state]||'—')+
+   ' · Effective SSD reader count not reported.':'Runtime policy unavailable.';
+ const disabled=!eligible||liveSource.busy||liveSource.sending||!!liveSource.pending;
+ for(const k of ['usb_reader','ssd_assist','lan_readers','ssd_readers'])f[k].disabled=disabled;
+ $('live-source-apply').disabled=disabled;
+ $('live-reader-apply').disabled=disabled;
+}
+async function sendLiveSourceSettings(kind){
+ const target=liveSource.target;
+ if(!target||liveSource.sending||liveSource.pending||liveSource.busy)return;
+ const f=$('live-source-form').elements;
+ const req={session:target.session,archive:target.archive,root:target.root,kind};
+ if(kind==='source_roles'){
+   Object.assign(req,{usb_reader:f.usb_reader.checked,usb_filler:false,ssd_assist:f.ssd_assist.checked});
+ }else{
+   if(!$('live-source-form').reportValidity())return;
+   Object.assign(req,{lan_readers:Number(f.lan_readers.value),ssd_readers:Number(f.ssd_readers.value)});
+ }
+ liveSource.sending=true;
+ $('live-source-apply').disabled=true; $('live-reader-apply').disabled=true;
+ $('live-source-status').textContent='Queueing command for session '+target.session+'…';
+ try{
+   const result=await managementApi('/api/runtime-settings',true,req);
+   if(liveSource.target?.key===target.key&&result.session===target.session&&result.queued===true){
+     liveSource.pending={id:result.command_id,deadline:performance.now()+8000};
+     $('live-source-status').textContent='Queued #'+result.command_id+' — waiting for runtime acknowledgement.';
+   }else $('live-source-status').textContent='Session changed; command outcome unknown.';
+ }catch(error){$('live-source-status').textContent=String(error.message||error);}
+ finally{liveSource.sending=false;}
+}
+$('live-source-form').addEventListener('submit',e=>e.preventDefault());
+$('live-source-apply').addEventListener('click',()=>void sendLiveSourceSettings('source_roles'));
+$('live-reader-apply').addEventListener('click',()=>void sendLiveSourceSettings('reader_limits'));
+
+
+// MCS3/MCS5 is the authoritative report. Do not copy stale settings into a new session.
+const enginePanel = (() => {
+ const panel=document.getElementById('engine-tuning-panel'), form=document.getElementById('engine-form');
+ const el=id=>document.getElementById(id), f=form.elements;
+ const nums=['lan_readers','ssd_readers','usb_readers','min_mib','initial_mib','max_mib','batch_windows'];
+ const flags=['ssd_assist','usb_reader','adaptive'];
+ const keys=[...nums,...flags];
+ let target=null, observed=null, pending=null, sending=false, dirty=false, busy=false, stale=true;
+ function read(){
+   const v={};for(const k of nums)v[k]=Number(f[k].value);
+   for(const k of flags)v[k]=f[k].checked;return v;
+ }
+ function load(v){
+   for(const k of nums)f[k].value=String(k==='batch_windows'?(v[k]??8):v[k]);
+   for(const k of flags)f[k].checked=v[k]===true;
+   dirty=false;
+ }
+ function controls(){
+   const v=read(), total=v.lan_readers+(v.ssd_assist?v.ssd_readers:0)+(v.usb_reader?v.usb_readers:0);
+   const capacity=observed?.capacity;
+   const valid=Number.isInteger(capacity)&&total<=capacity&&[v.lan_readers,v.ssd_readers,v.usb_readers].every(x=>Number.isInteger(x)&&x>=1&&x<=4)&&
+     [v.min_mib,v.initial_mib,v.max_mib].every(x=>(target?.expanded?[1,2,4,8,12,16,20,24,28,32]:[1,2,4,8]).includes(x))&&(target?.expanded?[4,8,12,16,20,24,28,32].includes(v.batch_windows):v.batch_windows===8)&&v.min_mib<=v.initial_mib&&v.initial_mib<=v.max_mib;
+   el('engine-budget').textContent=capacity==null?'Reader capacity unavailable.':
+      'Requested active slots: '+total+' / '+capacity+(total>capacity?' — reduce reader counts.':v.min_mib>v.initial_mib||v.initial_mib>v.max_mib?' — check batch target order.':'');
+   const blocked=stale||!target||sending||!!pending||busy;
+   for(const k of keys)f[k].disabled=blocked;
+   f.ssd_readers.disabled=blocked||!v.ssd_assist;
+   f.usb_readers.disabled=blocked||!v.usb_reader;
+   f.batch_windows.disabled=blocked||!target?.expanded;
+   for(const name of ['min_mib','initial_mib','max_mib'])
+     for(const option of f[name].options)option.disabled=!!target&&!target.expanded&&Number(option.value)>8;
+   el('engine-apply').disabled=blocked||!valid||!dirty;
+ }
+ function unavailable(reason){
+   stale=true;
+   // Transport/heartbeat loss is not evidence that the game changed.
+   // Preserve the draft, pending ID and last successful assignment.
+   el('engine-target').textContent=target?'Live status temporarily unavailable · last session '+target.session:'Waiting for an active FREE session.';
+   el('engine-observed').textContent=reason+' Changes paused until a fresh report.';
+   controls();
+ }
+ function render(registry){
+   if(registry?.available!==true){unavailable('CONTROL status unavailable.');return;}
+   const r=registry.latest,e=r?.engine;
+   const eligible=r?.active===true&&r.active_mode===2&&['MCS3','MCS5'].includes(r.wire_version)&&
+     e&&Number.isInteger(e.capacity)&&typeof r.session==='string'&&typeof r.archive==='string'&&typeof r.root==='string';
+   if(!eligible){unavailable('No current FREE reader assignment.');return;}
+   const key=JSON.stringify([r.session,r.archive,r.root]);
+   if(key!==(target?.key??null)){
+     el('engine-message').textContent=pending||sending?'Session changed; previous command outcome is unknown.':'';
+     pending=null;dirty=false;
+     target={key,session:r.session,archive:r.archive,root:r.root,expanded:r.wire_version==='MCS5'};
+   }
+   stale=false;observed={...e,batch_windows:e.batch_windows??8};busy=r.pending_id!=null;
+   el('engine-target').textContent='Active session '+r.session+' · '+r.root;
+   const usb=e.usb_assigned>0?'reader':!e.usb_reader?'off':r.usb_state===1?'unavailable / failed':'requested, no assigned reader';
+   el('engine-observed').textContent='LAN '+e.lan_assigned+' / '+e.lan_readers+
+     ' · USB '+e.usb_assigned+' / '+(e.usb_reader?e.usb_readers:0)+' ('+usb+')'+
+     ' · SSD '+e.ssd_assigned+' / '+(e.ssd_assist?e.ssd_readers:0)+
+     ' · USB target '+e.initial_mib+' MiB / '+(e.batch_windows??8)+' windows ('+(e.adaptive?'adaptive':'fixed')+')'+
+     (e.usb_filler?' · Legacy live filling reported — refresh runtime':'');
+   if(pending&&r.ack_id===pending.id&&[3,4,5,6].includes(r.ack_state)){
+     el('engine-message').textContent='Command #'+pending.id+' '+({3:'applied',4:'rejected',5:'failed',6:'cancelled'})[r.ack_state]+'.'+
+       (r.ack_state===4?' Check source availability, mount provisioning and reader capacity.':'');
+     if(r.ack_state===3){
+       const matches=keys.every(k=>observed[k]===pending.requested[k]);
+       if(!matches)el('engine-message').textContent='Command #'+pending.id+' acknowledged, but reported settings differ. Review runtime status.';
+       else if(!e.ssd_assist&&e.ssd_assigned>0||!e.usb_reader&&e.usb_assigned>0)
+         el('engine-message').textContent='Command #'+pending.id+' applied; disabled reader slots have not yet drained.';
+       load(e);
+     }
+     pending=null;
+   }else if(pending&&performance.now()>pending.deadline){
+     el('engine-message').textContent='No terminal acknowledgement. Review the observed runtime settings before retrying.';
+     pending=null;
+   }
+   if(!dirty&&!sending&&!pending)load(e);
+   controls();
+ }
+ form.addEventListener('change',()=>{dirty=true;controls();});
+ form.addEventListener('submit',async ev=>{
+   ev.preventDefault();if(stale||!target||!dirty||sending||pending||busy||el('engine-apply').disabled)return;
+   const t=target,v=read();sending=true;controls();
+   el('engine-message').textContent='Sending settings…';
+   try{
+     const answer=await requestEngineSettings({session:t.session,archive:t.archive,root:t.root,kind:'engine_tuning',usb_filler:false,...v});
+     if(target?.key!==t.key||answer.session!==t.session||answer.queued!==true)
+       throw Error('Session changed; command outcome unknown.');
+     pending={id:answer.command_id,deadline:performance.now()+8000,requested:v};
+     el('engine-message').textContent='Queued #'+answer.command_id+' — waiting for runtime.';
+   }catch(e){if(target?.key===t.key){
+     el('engine-message').textContent='Command response uncertain: '+String(e.message||e);
+     unavailable('Waiting for a fresh report after the command.');
+   }}
+   finally{sending=false;controls();}
+ });
+ controls();
+ return { render, unavailable, panel };
+})();
+
+function requestEngineSettings(req){return managementApi('/api/runtime-settings',true,req);}
 function renderControlSync(d){
  const registry=d.control_sync || {};
+ const a=d.control_admission;
+ const admission=$('engine-control-admission');
+ admission.textContent=a?.available===true?'CONTROL sockets: '+a.active+' / '+a.limit+' · rejected connections: '+a.rejected:'CONTROL admission counters unavailable.';
+ renderLiveSourceControls(registry);
+ enginePanel.render(registry);
+ if(registry.available===true){
+  const legacy=registry.latest?.wire_version==='MCS2';
+  $('live-source-panel').hidden=!legacy;
+  $('engine-tuning-panel').hidden=legacy;
+  if(legacy&&!$('tune-live').hidden)$('live-source-panel').open=true;
+ }
  const reported=registry.latest;
 
  const live=registry.available===true &&
@@ -3036,7 +3306,7 @@ function renderControlSync(d){
    ({1:'Single FREE',2:'Dual FREE',3:'SSD preparation'})[s.active_mode] || '—');
 
  show('intSyncUsb',
-   ({1:'Unavailable',2:'Reader',3:'Parked',4:'Map Builder',6:'SSD Filler Ready',5:'Manager preparation'})[
+   ({1:'Unavailable / failed',2:'Reader',3:'Parked / off',4:'Map Builder',6:'SSD Filler Ready',5:'Manager preparation'})[
       s.usb_state
    ] || '—');
 
@@ -3235,8 +3505,8 @@ function render(d){
 
 const settingDefinitions = [
  ['connections','DATA connections','number',1,32,'live'],
- ['cache_mib','RAM Cache (MiB)','number',0,65536,'live'],
- ['prefetch_mib','Prefetch (MiB)','number',0,64,'live'],
+ ['cache_mib','Server RAM cache (MiB; 0 = off)','number',0,65536,'live'],
+ ['prefetch_mib','Server prefetch (MiB; 0 = off)','number',0,64,'live'],
  ['adaptive','Adaptive prefetch','boolean',0,0,'live'],
  ['memory_guard','Memory Guard','boolean',0,0,'live'],
  ['reserve_mib','Memory reserve (MiB)','number',128,32768,'live'],
@@ -3691,50 +3961,90 @@ poll();
  const form=document.getElementById('ssd-title-form'),panel=document.getElementById('ssd-title-panel');
  const message=document.getElementById('ssd-title-message'),save=document.getElementById('ssd-title-save');
  const load=document.getElementById('ssd-title-load'),f=form.elements;
- const fields=['ssd_min_mib','ssd_mib','ssd_max_mib'],flags=['ssd','ssd_update'];
+ const fields=['ssd_min_mib','ssd_mib','ssd_max_mib','ssd_batch_mib'],flags=['ssd','ssd_sorted'];
+ const readerNums=['lanes','ssd_lanes','usb_lanes','usb_batch_windows','min','initial','max','grow_ms','shrink_ms','fill','gap_mib'];
+ const readerFlags=['usb_reader','adaptive'],readerKeys=[...readerNums,...readerFlags];
+ const readerDefaults={lanes:2,ssd_lanes:2,usb_reader:0,usb_lanes:2,usb_batch_windows:8,adaptive:1,
+   min:1048576,initial:2097152,max:8388608,grow_ms:18,shrink_ms:30,fill:75,gap_mib:32};
+ const rf=k=>f.namedItem('r_'+k),override=f.namedItem('reader_override');
+ let readerSupported=false;
  let revision=null,loadedTitle='',busy=false,dirty=false,quietBusy=false,epoch=0,seenPolicy=null;
+ function readerSignature(p){return p?readerKeys.map(k=>p[k]??null):null;}
+ function readerControls(){
+  override.disabled=busy||!readerSupported||revision===null;
+  for(const k of readerKeys)rf(k).disabled=override.disabled||!override.checked;
+ }
+ function loadReader(v){
+  readerSupported=v.reader_policy_supported===true;
+  const own=v.settings?.reader, inherited=v.defaults?.reader;
+  const settings=own||inherited||v.effective?.reader||readerDefaults;
+  override.checked=!!own;
+  for(const k of readerNums)rf(k).value=String(settings[k]??readerDefaults[k]);
+  for(const k of readerFlags)rf(k).checked=settings[k]===1;
+  document.getElementById('reader-policy-source').textContent=!readerSupported?
+    'Reader policy not supported by this server version. SSD settings are still available.':
+    own?'Saved server reader override.':inherited?'Inherited server reader defaults.':
+    v.effective?.reader?'PS5 local reader fallback (no server override).':'No saved reader policy; draft values shown.';
+  readerControls();
+ }
+ function readReader(){
+  if(!override.checked)return null;
+  const p={};for(const k of readerNums)p[k]=String(rf(k).value).trim()===''?NaN:Number(rf(k).value);
+  for(const k of readerFlags)p[k]=rf(k).checked?1:0;
+  if(readerNums.some(k=>!Number.isSafeInteger(p[k]))||
+    ['lanes','ssd_lanes','usb_lanes'].some(k=>p[k]<1||p[k]>4)||
+    ['min','initial','max'].some(k=>![1048576,2097152,4194304,8388608,12582912,16777216,20971520,25165824,29360128,33554432].includes(p[k]))||
+    ![4,8,12,16,20,24,28,32].includes(p.usb_batch_windows)||p.min>p.initial||p.initial>p.max||p.grow_ms<1||p.grow_ms>=p.shrink_ms||p.shrink_ms>10000||
+    p.fill<1||p.fill>100||p.gap_mib<0||p.gap_mib>4096)throw Error('Reader values out of range; check USB target/latency order.');
+  if(p.usb_batch_windows===8)delete p.usb_batch_windows;
+  return p;
+ }
  const exchange=payload=>managementApi('/api/ssd-settings',true,payload);
  function signature(v){
   const policy=v.settings||v.defaults||v.effective||null;
   const source=v.settings?'title':v.defaults?'default':v.effective?'fallback':'draft';
-  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null)]);
+  return JSON.stringify([v.revision,source,...[...fields,...flags].map(k=>policy?.[k]??null),
+    readerSignature(v.settings?.reader),readerSignature(v.settings?.reader||v.defaults?.reader||v.effective?.reader)]);
  }
  function sync(v){
   const policy=v.settings||v.defaults;
-  const p=policy||v.effective||{ssd:0,ssd_update:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960};
-  for(const k of fields)f.namedItem(k).value=p[k];
-  for(const k of flags)f.namedItem(k).checked=p[k]===1;
-  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;
+  const p=policy||v.effective||{ssd:0,ssd_min_mib:20480,ssd_mib:32768,ssd_max_mib:40960,ssd_batch_mib:4,ssd_sorted:1};
+  for(const k of fields)f.namedItem(k).value=p[k]??(k==='ssd_batch_mib'?4:'');
+  for(const k of flags)f.namedItem(k).checked=(p[k]??(k==='ssd_sorted'?1:0))===1;
+  loadedTitle=v.title_id;revision=v.revision;seenPolicy=signature(v);dirty=false;loadReader(v);
   const source=v.settings?'Saved server policy loaded.':
     v.defaults?'Inherited server default policy.':
     v.effective?'No server policy. Showing the PS5 local fallback preferences.':
     'No server policy. These are draft values; the PS5 local fallback is unknown. Save to establish a server policy.';
   message.textContent=(v.conflict?'Changed elsewhere. Review before saving. ':'')+
-    source+' Running settings are not confirmed here. Saved policy applies after Refresh Home mount.';
+    source+' Reader policy, capacity and SSD Assist require Home refresh; offline tuning applies on the next idle preparation slice.';
  }
  async function request(action){
   const title=f.namedItem('title_id').value.trim();
   if(busy||!form.reportValidity()|| (action==='set'&&(title!==loadedTitle||revision===null)))return;
   const req={title_id:title,action};
   if(action==='set'){
-   const settings={};for(const k of fields)settings[k]=Number(f.namedItem(k).value);
+   const settings={ssd_update:0};for(const k of fields)settings[k]=Number(f.namedItem(k).value);
    for(const k of flags)settings[k]=f.namedItem(k).checked?1:0;
    if(settings.ssd_min_mib>settings.ssd_mib||settings.ssd_mib>settings.ssd_max_mib){
     message.textContent='Minimum must be <= target <= maximum.';return;
    }
+   if(readerSupported){
+    try{settings.reader=readReader();}catch(e){message.textContent=e.message;return;}
+   }
    Object.assign(req,{revision,settings});
   }
   ++epoch;busy=true;save.disabled=true;load.disabled=true;f.namedItem('title_id').disabled=true;
-  for(const k of [...fields,...flags])f.namedItem(k).disabled=true;
-  try{sync(await exchange(req));if(action==='set'&&!dirty)message.textContent+=' Refresh the Home mount to apply.';}
+  for(const k of [...fields,...flags])f.namedItem(k).disabled=true;readerControls();
+  try{sync(await exchange(req));if(action==='set'&&!dirty)message.textContent+=' Refresh Home on PS5 if you changed reader policy, capacity or SSD Assist.';}
   catch(e){revision=null;message.textContent='SSD settings unavailable: '+String(e.message||e);}
-  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;}
+  finally{busy=false;load.disabled=false;f.namedItem('title_id').disabled=false;for(const k of [...fields,...flags])f.namedItem(k).disabled=false;save.disabled=revision===null||f.namedItem('title_id').value.trim()!==loadedTitle;readerControls();}
  }
  // Read only the saved revision while this panel is visible. This is
  // not an acknowledgement from the running game. Never overwrite edits
  // or race a manual request with an older background response.
  async function refreshSaved(){
-  if(!panel.open||document.hidden||busy||quietBusy||dirty||revision===null
+  if($('settings').hidden||!panel.open||document.hidden||busy||quietBusy||dirty||revision===null
     ||f.namedItem('title_id').value.trim()!==loadedTitle)return;
   const title=loadedTitle,token=epoch;
   quietBusy=true;
@@ -3746,12 +4056,30 @@ poll();
   }catch(e){/* Existing manual status remains; no false runtime acknowledgement. */}
   finally{quietBusy=false;}
  }
- setInterval(()=>void refreshSaved(),1000);
- load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved SSD settings?'))void request('get');});
+ setInterval(()=>void refreshSaved(),5000);
+ override.addEventListener('change',()=>{dirty=true;readerControls();});readerControls();
+ load.addEventListener('click',()=>{if(!dirty||confirm('Discard unsaved title settings?'))void request('get');});
  form.addEventListener('submit',e=>{e.preventDefault();void request('set');});
  form.addEventListener('input',e=>{++epoch;dirty=true;if(e.target===f.namedItem('title_id'))save.disabled=true;});
  panel.addEventListener('toggle',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
- window.addEventListener('focus',()=>{if(panel.open&&!busy&&!dirty)void request('get');});
+ window.addEventListener('focus',()=>{if(!$('settings').hidden&&panel.open&&!busy&&!dirty)void request('get');});
+})();
+</script>
+
+<script>
+(()=> {
+ const root=document.querySelector('.tune-shell');
+ const buttons=[...root.querySelectorAll('[data-tune-tab]')];
+ const panes=[...root.querySelectorAll('[data-tune-pane]')];
+ function select(key){
+   for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.tuneTab===key));
+   for(const pane of panes){
+     const visible=pane.dataset.tunePane===key;
+     pane.hidden=!visible;
+     for(const panel of pane.querySelectorAll('details.panel'))panel.open=visible&&!panel.hidden;
+   }
+ }
+ for(const b of buttons)b.addEventListener('click',()=>select(b.dataset.tuneTab));
 })();
 </script>
 </body>
