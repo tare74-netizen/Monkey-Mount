@@ -390,15 +390,23 @@ pub(crate) unsafe fn grow_cache_from_index(state: *mut PackState) {
     {
         return;
     }
-    let moved = im::move_index_room_to_cache(PACK_CACHE_PAGE_BYTES);
-    if moved == 0 {
-        return;
-    }
     let old = (*state).cache_bytes;
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    let (goal, limit) = if zstd_mode() && crate::rt::banana_network::split_enabled() {
+        let c = crate::rt::banana_network::dual_config();
+        (c.window_goal(), (c.decoded_cache_mib as usize) << 20)
+    } else { (0,0usize) };
+    #[cfg(not(all(not(test), target_os = "freebsd")))]
+    let (goal, limit) = (0usize,0usize);
+    let needed = if limit == 0 { usize::MAX } else { limit.saturating_sub(old) };
+    if needed == 0 { return; }
+    let loan = im::share_windows(goal, needed);
+    let moved = if loan < needed { im::move_index_room_to_cache(PACK_CACHE_PAGE_BYTES) } else { 0 };
+    let mut extra = (loan + moved).min(needed);
+    if extra == 0 { return; }
     unsafe { im::cache_free((*state).cache_base.cast(), c"apr.pack.decoded-cache.regrow".as_ptr()) };
     (*state).cache_base = null_mut();
-    let step = (moved / 8).max(PACK_CACHE_PAGE_BYTES) / PACK_CACHE_PAGE_BYTES * PACK_CACHE_PAGE_BYTES;
-    let mut extra = moved;
+    let step = (extra / 8).max(PACK_CACHE_PAGE_BYTES) / PACK_CACHE_PAGE_BYTES * PACK_CACHE_PAGE_BYTES;
     loop {
         (*state).decoded_cache_target_bytes = old + extra;
         unsafe { initialize_decoded_cache(state) };
@@ -408,7 +416,7 @@ pub(crate) unsafe fn grow_cache_from_index(state: *mut PackState) {
         extra = extra.saturating_sub(step);
     }
     let got = if (*state).cache_base.is_null() { 0 } else { (*state).cache_bytes };
-    im::return_cache_room_to_index(moved.saturating_sub(got.saturating_sub(old)));
+    im::return_cache_room_to_index(moved.saturating_sub(got.saturating_sub(old + loan)));
     stats::set(stats::Stat::CacheGrownBytes, got.saturating_sub(old) as u64);
 }
 

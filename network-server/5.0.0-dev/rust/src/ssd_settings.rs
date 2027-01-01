@@ -100,6 +100,20 @@ fn is_default_usb2_fill(n:&u32)->bool { *n==75 }
 fn default_usb2_gap_mib()->u32 { 32 }
 fn is_default_usb2_gap_mib(n:&u32)->bool { *n==32 }
 impl ReaderPolicy {
+    // Existing policies stay readable. Check combinations only on explicit edits.
+    fn check_budget(&self) -> io::Result<()> {
+        let count = u32::from(self.lanes) + u32::from(self.usb_reader)*u32::from(self.usb_lanes)
+            + self.usb2_reader*self.usb2_lanes;
+        let err=|s: &'static str|io::Error::new(io::ErrorKind::InvalidInput,s);
+        if count>10 {return Err(err("At most 10 enabled LAN and USB readers"));}
+        if self.lan_batch_mib>self.lan_batch_windows {return Err(err("Increase LAN batch windows or lower LAN MiB"));}
+        let first=if self.adaptive!=0 {self.max} else {self.initial};
+        let second=if self.usb2_adaptive!=0 {self.usb2_max} else {self.usb2_initial};
+        if self.usb_reader!=0 && first>self.usb_batch_windows<<20 {return Err(err("Increase USB 1 windows or lower USB 1 target"));}
+        if self.usb2_reader!=0 && second>self.usb2_batch_windows<<20 {return Err(err("Increase USB 2 windows or lower USB 2 target"));}
+        Ok(())
+    }
+
     fn valid(&self) -> bool {
         [self.lanes,self.ssd_lanes,self.usb_lanes].iter().all(|n|(1..=4).contains(n))
             && self.usb_reader<=1 && self.adaptive<=1
@@ -208,6 +222,7 @@ impl Store {
                 if revision == 0 && data.len() >= MAX_TITLES { return Err(invalid()); }
                 let revision = revision.checked_add(1).ok_or_else(invalid)?;
                 let mut settings=req.settings.ok_or_else(invalid)?;
+                if let Some(reader)=settings.reader.as_ref() { reader.check_budget()?; }
                 settings.ssd_update=0;
                 // Old SSD-only clients cannot erase a reader override.
                 // An explicit JSON null from a new client removes it.
@@ -290,6 +305,16 @@ mod tests {
             "usb_batch_windows":32,"grow_ms":18,"shrink_ms":30,"fill":75,"gap_mib":32});
         let p:ReaderPolicy=serde_json::from_value(v.clone()).unwrap();
         assert!(p.valid());
+        assert!(p.check_budget().is_ok());
+        let mut copy=p.clone();
+        copy.usb2_lanes=4;
+        assert!(copy.check_budget().is_err());
+        copy.usb2_reader=0;
+        assert!(copy.check_budget().is_ok());
+        copy.usb_batch_windows=24;
+        assert!(copy.check_budget().is_err());
+        copy.adaptive=0;
+        assert!(copy.check_budget().is_ok());
         assert_eq!(serde_json::to_value(p).unwrap(),v);
         let mut bad=v;
         for n in [0,1,2,3,4,6,8,32,33] {

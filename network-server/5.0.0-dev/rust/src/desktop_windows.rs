@@ -984,6 +984,21 @@ impl App{
                 let title=text(self.ssd_title).trim().to_owned();if v["title_id"]!=title{return;}
                 if let Some(rev)=v["revision"].as_u64().and_then(|n|u32::try_from(n).ok()){match self.read_fields(&self.ssd_fields,&model::saved_reader_values(v),true){
                     Ok(reader)=>{
+                        let n=|k:&str| reader[k].as_u64().unwrap_or(0);
+                        if n("lanes")+n("usb_reader")*n("usb_lanes")+n("usb2_reader")*n("usb2_lanes")>10 {
+                            self.show_notice("Reduce enabled readers to 10 total.");return;
+                        }
+                        if n("lan_batch_mib")>n("lan_batch_windows"){
+                            self.show_notice("Increase LAN windows to match LAN MiB.");return;
+                        }
+                        for (enabled,adaptive,initial,max,windows,msg) in [
+                            ("usb_reader","adaptive","usb1_initial_mib","usb1_max_mib","usb_batch_windows","Increase USB 1 windows or lower its target."),
+                            ("usb2_reader","usb2_adaptive","usb2_initial_mib","usb2_max_mib","usb2_batch_windows","Increase USB 2 windows or lower its target.")
+                        ] {
+                            if n(enabled)!=0 && n(if n(adaptive)!=0 {max}else{initial})>n(windows){
+                                self.show_notice(msg);return;
+                            }
+                        }
                         let policy=model::with_saved_readers(v,reader);
                         let peer=text(self.manager_peer);
                         let refresh=if policy!=model::policy_values(v)&&self.manager_title_peer.as_ref()==Some(&peer)&&self.manager_titles.contains(&title){Some(peer)}else{None};

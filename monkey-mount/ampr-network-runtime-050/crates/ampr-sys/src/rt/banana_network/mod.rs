@@ -402,6 +402,7 @@ pub(crate) fn read_usb_vectored_source(source:usize,volume:u16,offset:u64,iov:&m
     })
 }
 
+pub(crate) static FREE_ACTUAL:AtomicU32=AtomicU32::new(0);
 static DUAL_CONFIG_INIT:Once=Once::new();
 static DUAL_CONFIG:SyncCell<Option<DualConfig>>=SyncCell::new(None);
 pub(crate) fn dual_config()->DualConfig {
@@ -429,6 +430,7 @@ pub(crate) fn dual_report_active(c:&DualConfig,usb_readers:u32,lan_readers:u32) 
     if write!(&mut line,"A1 {} {} {} {} {} {} {} {} {} {} {} {} END",
         u8::from(c.free),usb_readers,lan_readers,u8::from(u.adaptive),u.initial_bytes,u.min_bytes,u.max_bytes,
         u.grow_ns/1_000_000,u.shrink_ns/1_000_000,u.fill_percent,u.seek_gap_bytes>>20,u8::from(c.meter)).is_err(){return}
+    if write!(&mut line," Q1 {} {}",dual_config().window_goal(),FREE_ACTUAL.load(Ordering::Acquire)).is_err(){return}
     let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.active".as_ptr(),0x101,0)};
     if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}
 }
@@ -450,6 +452,13 @@ static MICROS:AtomicU64=AtomicU64::new(0);
 static PEAK:AtomicU64=AtomicU64::new(0);
 static LAST:AtomicU64=AtomicU64::new(0);
 static REPORT:Mutex=Mutex::new();
+static CACHE_HITS:AtomicU64=AtomicU64::new(0);
+static CACHE_MISSES:AtomicU64=AtomicU64::new(0);
+pub(crate) fn cache_lookup(hit: bool) {
+    if !TELEMETRY.enabled.load(Ordering::Relaxed) { return; }
+    let count = if hit { &CACHE_HITS } else { &CACHE_MISSES };
+    count.fetch_add(1, Ordering::Relaxed);
+}
 
 /// The meter's API for DEEP LEARN: the same counters its page shows.
 pub(crate) fn meter_snapshot()->[u64;7]{
@@ -477,6 +486,11 @@ pub(crate) fn sample(start:u64,local:bool,bytes:usize,ok:bool){
     if write!(&mut line,"D1 {} {} {} {} {} {} {} {} {} {} END",
         now/1_000_000,USB_BYTES.load(o),LAN_BYTES.load(o),READS.load(o),
         MICROS.load(o),PEAK.load(o),LONG.load(o),LOCAL_FAILED.load(o),ERRORS.load(o),LAN_FAILED.load(o)).is_err(){return}
+    let (cache,index) = super::index_memory::allocated_cache_and_index();
+    let end = line.len;
+    if write!(&mut line," C1 {} {} {} {}",CACHE_HITS.load(o),CACHE_MISSES.load(o),cache,index).is_err(){
+        line.buf[end..].fill(b' ');
+    }
     // Fixed-size management file created while staging. Never create a source file.
     let fd=unsafe{sys::real_posix_open(c"/app0/banana-dual.stats".as_ptr(),0x101,0)};
     if fd>=0{unsafe{let _=super::index::write_all(fd,&line.buf);sys::real_physical_close(fd);}}

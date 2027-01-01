@@ -12,6 +12,8 @@ pub struct DualConfig {
     pub usb_reader: bool,
     pub usb_lanes: u32,
     pub usb_batch_windows: u32,
+    pub free_windows: u32,
+    pub decoded_cache_mib: u32,
     pub cpu_affinity: u8,
     pub thread_priority: u8,
     pub meter: bool,
@@ -33,6 +35,15 @@ pub struct DualConfig {
 }
 
 impl DualConfig {
+    // The shared pool follows the largest configured window count, not the sum.
+    pub fn window_goal(&self) -> usize {
+        if self.free_windows != 0 { return self.free_windows as usize; }
+        let mut n = self.lan_batch_windows;
+        if self.usb_reader { n = n.max(self.usb_batch_windows); }
+        if self.usb2_reader { n = n.max(self.usb2_batch_windows); }
+        match n { 0..=12 => 12, 13..=16 => 16, 17..=24 => 24, _ => 32 }
+    }
+
     /// DEEP LEARN needs the meter's counters even when its page is off.
     pub fn metering(&self) -> bool {
         self.meter || self.telemetry == 2
@@ -52,7 +63,7 @@ impl DualConfig {
     }
 
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, lan_batch_mib:1,lan_batch_windows:1,ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, cpu_affinity: 0, thread_priority: 0, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default(), usb2: FreeSettings::default(), usb2_reader:true, usb2_lanes:2, usb2_batch_windows:8 }
+        Self { free: true, lan_lanes: 4, lan_batch_mib:1,lan_batch_windows:1,ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, free_windows: 12, decoded_cache_mib: 0, cpu_affinity: 0, thread_priority: 0, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default(), usb2: FreeSettings::default(), usb2_reader:true, usb2_lanes:2, usb2_batch_windows:8 }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -97,6 +108,8 @@ impl DualConfig {
                 "usb2_shrink_ms" => c.usb2.shrink_ns = n.checked_mul(1_000_000)?,
                 "usb2_fill" => c.usb2.fill_percent = u32::try_from(n).ok()?,
                 "usb2_gap_mib" => c.usb2.seek_gap_bytes = n.checked_mul(1 << 20)?,
+                "decoded_cache_mib" => c.decoded_cache_mib = u32::try_from(n).ok().filter(|v| matches!(*v,0|24|32|36|40|44))?,
+                "free_windows" => c.free_windows = u32::try_from(n).ok().filter(|v| matches!(*v,0|12|16|24|32))?,
                 "cpu_affinity" => c.cpu_affinity = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "thread_priority" => c.thread_priority = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "meter" => c.meter = flag()?,
@@ -139,6 +152,31 @@ impl DualConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_window_profiles() {
+        let mut c = DualConfig::parse(b"lanes=2").unwrap();
+        assert_eq!(c.window_goal(),12);
+        assert_eq!(c.decoded_cache_mib, 0);
+        assert!(DualConfig::parse(b"decoded_cache_mib=28").is_none());
+        assert_eq!(DualConfig::parse(b"decoded_cache_mib=36").unwrap().decoded_cache_mib,36);
+        assert!(DualConfig::parse(b"free_windows=33").is_none());
+        c = DualConfig::parse(b"free_windows=0").unwrap();
+        c.usb_reader = true;
+        for (n,want) in [(1,12),(12,12),(16,16),(20,24),(24,24),(28,32),(32,32)] {
+            c.usb_batch_windows=n;
+            assert_eq!(c.window_goal(),want);
+        }
+        c.usb_reader=false;
+        assert_eq!(c.window_goal(),12);
+        c.usb2_reader=true;
+        c.usb2_batch_windows=32;
+        assert_eq!(c.window_goal(),32);
+        for n in [12,16,24,32] {
+            c.free_windows=n;
+            assert_eq!(c.window_goal(),n as usize);
+        }
+    }
 
     #[test]
     fn cpu_modes() {

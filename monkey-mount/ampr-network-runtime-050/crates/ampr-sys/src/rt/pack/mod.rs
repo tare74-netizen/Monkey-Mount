@@ -752,20 +752,10 @@ const _: () = assert!(
 );
 pub(crate) const AMPR_EMU_PACK_WORKER_CAPACITY: usize = 16;
 pub(crate) const AMPR_EMU_PACK_DECODED_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
-/// Pipeline slots, from the Makefile's `AMPR_PACK_PIPELINES` (default 12,
-/// at most AMPR_EMU_PACK_PIPELINE_MAX) in both builds: each pipeline keeps a
-/// 2 MiB I/O window from the worker start to shutdown, from the pool under
-/// the Buffer ledger, which holds 12 of them (rt/index_memory.rs); only
-/// pipelines whose window was granted are used (worker.rs `buffer_split`).
-/// Work waits in the queue while all pipelines are busy (schedule.rs). The
-/// debug build starts up to `tune::pipelines()` of them; built outside the
-/// Makefile it keeps room for 32.
-pub(crate) const AMPR_EMU_PACK_PIPELINE_SLOTS: usize =
-    if super::tune::ON && option_env!("AMPR_PACK_PIPELINES").is_none() {
-        AMPR_EMU_PACK_PIPELINE_MAX
-    } else {
-        super::tune::RELEASE_PIPELINES as usize
-    };
+/// Split uses the full set of slots with compact windows. Ordinary
+/// reads keep the configured pipeline count and the original 2 MiB windows.
+pub(crate) const AMPR_EMU_PACK_PIPELINE_SLOTS: usize = AMPR_EMU_PACK_PIPELINE_MAX;
+pub(crate) const FREE_WINDOW_BYTES: usize = 1 << 20;
 /// Most pipeline slots a build can have (the debug `high` profile's 32).
 pub(crate) const AMPR_EMU_PACK_PIPELINE_MAX: usize = 32;
 const _: () = assert!(

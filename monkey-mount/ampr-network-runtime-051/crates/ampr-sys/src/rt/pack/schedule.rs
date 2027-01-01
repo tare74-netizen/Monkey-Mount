@@ -638,6 +638,36 @@ mod tests {
     }
 
     #[test]
+    fn free32_claim_all_window_limits() {
+        for windows in [1usize,2,4,8,12,16,20,24,28,32] {
+            for mib in [1usize,2,4,8,12,16,20,24,28,32] {
+                let state = queue_state();
+                unsafe {
+                    (*state).pipeline_capacity = 32;
+                    for i in 0..32 {
+                        let p = &mut (*state).pipelines[i];
+                        p.active = true;
+                        p.owner = i as u32;
+                        p.dual_claim = 1;
+                        p.dual_seq = i as u64;
+                        p.io_range.pack_id = 0;
+                        p.io_range.offset = (i * FREE_WINDOW_BYTES) as u64;
+                        p.io_range.length = FREE_WINDOW_BYTES as u32;
+                        let job = &mut (*state).virtual_aio[i];
+                        job.pipeline_index = i as u32;
+                        job.phase = VirtualAioPhase::IoQueued;
+                    }
+                    let mut out = [INVALID_INDEX; 32];
+                    let n = claim_dual_usb_locked(state, mib << 20, &mut out[..windows]);
+                    assert_eq!(n, windows.min(mib));
+                    for i in 0..n { assert_eq!(out[i], i as u32); }
+                    std::alloc::dealloc(state.cast(), std::alloc::Layout::new::<PackState>());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dual_claim_lan_and_usb_contiguous_ranges() {
         const MIB: usize = 1024 * 1024;
 

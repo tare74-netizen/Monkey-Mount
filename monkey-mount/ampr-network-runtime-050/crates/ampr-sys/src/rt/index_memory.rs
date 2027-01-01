@@ -57,12 +57,8 @@ pub(crate) const INDEX_MEMORY_MAX: usize = 80 * MIB;
 
 /// Cap on cache memory: what the pool has left after the Index and Buffer
 /// caps, the fixed sites budget and the thread stack block, rounded down to
-/// a 16 KiB cache page. The cache is the only part whose size changes
-/// behaviour (more I/O windows, 12 vs 16, and more decode workers, 4 vs 8,
-/// measured flat: 312 vs 315 us game wait per read), so the PRX total is a
-/// fixed pool and the cache takes the rest: 30.64 MiB in the debug pool,
-/// 32 MiB in the release one, before it grows into the Index ledger's
-/// idle room (debug pool fitted from a `dist` build, Makefile).
+/// a 16 KiB cache page. FREE reserves 8 MiB more of the existing
+/// pool for windows. The default release cache starts at 24 MiB.
 /// The decoded cache default is this whole cap (rt/pack/mod.rs
 /// `AMPR_EMU_PACK_DECODED_CACHE_BYTES`); a runtime profile or debug knob
 /// asking less gets that (pack/manifest.rs `cache_region`).
@@ -87,15 +83,19 @@ pub(crate) const STACK_MEMORY_MAX: usize = 2 * MIB;
 
 /// Cap on buffer memory: a 1 MiB decode buffer and a 112 KiB zstd decoder
 /// workspace for each build worker (Makefile `AMPR_PACK_WORKERS`, default
-/// 4), a 2 MiB I/O window for each build pipeline (`AMPR_PACK_PIPELINES`,
-/// default 12): 28.44 MiB at the defaults (rt/pack/mod.rs).
+/// 4) and one shared window budget for either read mode.
 /// Buffers past it are refused: a worker without one does not start, a
 /// pipeline without a window is not used (worker.rs `buffer_split`).
 pub(crate) const BUFFER_MEMORY_MAX: usize = BUFFER_WORKERS * crate::rt::pack::PACK_MAX_BLOCK_BYTES
-    + BUFFER_PIPELINES * crate::rt::pack::PACK_PIPELINE_IO_BYTES
+    + WINDOW_BUDGET
     + BUFFER_DECODERS * ampr_codec::ZSTD_DECODER_WORKSPACE;
 const BUFFER_WORKERS: usize = crate::rt::pack::AMPR_EMU_PACK_WORKERS as usize;
-const BUFFER_PIPELINES: usize = crate::rt::tune::RELEASE_PIPELINES as usize;
+const BUFFER_PIPELINES: usize = crate::rt::pack::AMPR_EMU_PACK_PIPELINE_SLOTS;
+const WINDOW_BUDGET: usize = {
+    let single = crate::rt::tune::RELEASE_PIPELINES as usize * crate::rt::pack::PACK_PIPELINE_IO_BYTES;
+    let free = BUFFER_PIPELINES * crate::rt::pack::FREE_WINDOW_BYTES;
+    if single > free { single } else { free }
+};
 /// zstd decoder workspaces: one per build worker.
 const BUFFER_DECODERS: usize = BUFFER_WORKERS;
 // A workspace is whole pages, so the ledger counts it at its size.
@@ -271,6 +271,18 @@ impl Ledgers {
         let b = bytes.min(self.cache.cap - self.cache.used);
         self.cache.cap -= b;
         self.index.cap += b;
+    }
+
+    // Once, before any worker starts. Preserve worker scratch, decoder
+    // workspaces and every window requested for this mount.
+    fn share_windows(&mut self, goal: usize, needed: usize) -> usize {
+        if self.buffer.used != 0 || self.buffer.cap != BUFFER_MEMORY_MAX
+            || !matches!(goal, 12 | 16 | 24 | 32) { return 0; }
+        let keep = goal * crate::rt::pack::FREE_WINDOW_BYTES;
+        let loan = WINDOW_BUDGET.saturating_sub(keep).min(needed);
+        self.buffer.cap -= loan;
+        self.cache.cap += loan;
+        loan
     }
 
     fn get(&mut self, kind: Kind) -> &mut Ledger {
@@ -557,6 +569,32 @@ pub(crate) fn move_index_room_to_cache(page: usize) -> usize {
     with_all(|l| l.move_index_room(page))
 }
 
+pub(crate) fn share_windows(goal: usize, needed: usize) -> usize {
+    with_all(|l| l.share_windows(goal, needed))
+}
+
+pub(crate) fn allocated_cache_and_index() -> (usize, usize) {
+    with_all(|l| (l.cache.used, l.index.used))
+}
+
+#[test]
+fn shared_memory_profiles() {
+    for w in [12,16,24,32] {
+        for target in [0,24,32,36,40,44] {
+            let mut l = Ledgers::new();
+            let need = if target == 0 { usize::MAX } else { (target * MIB).saturating_sub(CACHE_MEMORY_MAX) };
+            let loan = l.share_windows(w,need);
+            assert_eq!(loan, ((32-w)*MIB).min(need));
+            assert_eq!(l.buffer.cap + l.cache.cap + l.index.cap, LEDGER_MEMORY_MAX);
+            assert!(l.buffer.cap >= BUFFER_MEMORY_MAX - WINDOW_BUDGET + w * MIB);
+            if loan > 0 { assert_eq!(l.share_windows(w,need),0); }
+        }
+    }
+    let mut l = Ledgers::new();
+    l.buffer.used = MIB;
+    assert_eq!(l.share_windows(12,usize::MAX),0);
+}
+
 /// Debug /metrics: the Index and Cache caps now, after any room moved.
 #[cfg(feature = "mem_report")]
 pub(crate) fn live_caps() -> (usize, usize) {
@@ -663,7 +701,7 @@ mod tests {
     fn caps_and_sites_fit_the_pool() {
         assert_eq!(INDEX_MEMORY_MAX, 80 << 20);
         assert_eq!(BUFFER_DECODERS, 4);
-        assert_eq!(BUFFER_MEMORY_MAX, ((4 + 12 * 2) << 20) + 4 * (112 << 10));
+        assert_eq!(BUFFER_MEMORY_MAX, ((4 + 32) << 20) + 4 * (112 << 10));
         assert_eq!(STACK_MEMORY_MAX, 2 << 20);
         // Host tests build with the debug pool, the smaller of the two.
         assert_eq!(
@@ -716,12 +754,11 @@ mod tests {
         let fixed = INDEX_MEMORY_MAX + BUFFER_MEMORY_MAX + POOL_SITES_BUDGET + STACK_MEMORY_MAX;
         assert_eq!(CACHE_MEMORY_MAX, (STATIC_POOL_SIZE - fixed) / PAGE * PAGE);
         assert_eq!(CACHE_MEMORY_MAX % PAGE, 0);
-        // The debug pool next to the 32 MiB-cache release pool, 0x8ed4000
-        // (142.83 MiB): 80 + 28.44 + 1.75 + 2 MiB fixed, the cache 30.64 MiB.
+        // Debug pool with 32 MiB for I/O windows.
         assert_eq!(STATIC_POOL_SIZE, 0x8ed_4000);
         assert_eq!(POOL_SITES_BUDGET, 0x1c_0000);
         assert_eq!(CACHE_MEMORY_MAX, 0x8ed_4000 - fixed);
-        assert_eq!(CACHE_MEMORY_MAX, 32_129_024);
+        assert_eq!(CACHE_MEMORY_MAX, 23_740_416);
     }
 
     #[test]
@@ -749,7 +786,7 @@ mod tests {
         );
         assert_eq!(page_round(PACK_PIPELINE_IO_BYTES), PACK_PIPELINE_IO_BYTES);
         // Host tests build with the default knobs.
-        assert_eq!((BUFFER_WORKERS, BUFFER_PIPELINES), (4, 12));
+        assert_eq!((BUFFER_WORKERS, BUFFER_PIPELINES), (4, 32));
         let mut l = Ledgers::new();
         // Decode buffers are taken at the worker start, before the windows; a zstd
         // worker takes its decoder workspace when it starts.
@@ -764,20 +801,20 @@ mod tests {
                 .fill(d, 0x9000_0000 + i * ampr_codec::ZSTD_DECODER_WORKSPACE);
         }
         for i in 0..BUFFER_PIPELINES {
-            let b = l.buffer.reserve(PACK_PIPELINE_IO_BYTES).unwrap();
-            l.buffer.fill(b, 0x1000_0000 + i * PACK_PIPELINE_IO_BYTES);
+            let b = l.buffer.reserve(crate::rt::pack::FREE_WINDOW_BYTES).unwrap();
+            l.buffer.fill(b, 0x1000_0000 + i * crate::rt::pack::FREE_WINDOW_BYTES);
         }
         assert_eq!(l.buffer.used, BUFFER_MEMORY_MAX);
-        // A 13th window (debug `pipelines` knob) is refused.
+        // A 33rd window is refused.
         assert_eq!(
-            l.buffer.reserve(PACK_PIPELINE_IO_BYTES),
+            l.buffer.reserve(crate::rt::pack::FREE_WINDOW_BYTES),
             Err(Refusal::LedgerCap)
         );
         assert_eq!(
             l.buffer.take(0x1000_0000).unwrap().mapped,
-            PACK_PIPELINE_IO_BYTES
+            crate::rt::pack::FREE_WINDOW_BYTES
         );
-        assert!(l.buffer.reserve(PACK_PIPELINE_IO_BYTES).is_ok());
+        assert!(l.buffer.reserve(crate::rt::pack::FREE_WINDOW_BYTES).is_ok());
     }
 
     /// The startup carve through the real pool (host: no mprotect), then
@@ -786,7 +823,7 @@ mod tests {
     fn caches_carve_at_startup_and_every_ledger_fits_the_pool() {
         let _pool = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use crate::rt::pack::{
-            initialize_caches, PackState, PACK_MAX_BLOCK_BYTES, PACK_PIPELINE_IO_BYTES,
+            initialize_caches, PackState, PACK_MAX_BLOCK_BYTES,
         };
         let layout = std::alloc::Layout::new::<PackState>();
         let state = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<PackState>();
@@ -822,7 +859,7 @@ mod tests {
             });
         }
         for _ in 0..BUFFER_PIPELINES {
-            buffers.push(unsafe { buffer_alloc(PACK_PIPELINE_IO_BYTES, c"test.window".as_ptr()) });
+            buffers.push(unsafe { buffer_alloc(crate::rt::pack::FREE_WINDOW_BYTES, c"test.window".as_ptr()) });
         }
         assert!(buffers.iter().all(|b| !b.0.is_null()));
         let (used, _, size) = crate::rt::runtime_memory::pool_usage();

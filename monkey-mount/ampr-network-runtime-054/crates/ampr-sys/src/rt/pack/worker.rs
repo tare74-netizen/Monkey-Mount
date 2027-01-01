@@ -1165,19 +1165,17 @@ unsafe fn park_on_fd_locked(
     }
 }
 
-/// Workers and pipelines that fit `room` bytes of the Buffer ledger: a
-/// worker takes its 1 MiB decode buffer at the start and later its 112 KiB
-/// zstd decoder workspace (counted for LZ4 too, so the fit is one bound),
-/// and a pipeline its 2 MiB I/O window. Workers are cut until each has a pipeline,
-/// so a large worker ask still keeps pipelines for every worker. At the
-/// defaults (28.44 MiB) that is 4 workers and 12 pipelines, 8 workers get
-/// 9. (0, 0) when not one worker fits.
+/// Keep the same decoder reserve in both modes.
 pub(crate) fn buffer_split(room: usize, workers: u32, pipelines: usize) -> (u32, usize) {
+    fit_windows(room, workers, pipelines, PACK_PIPELINE_IO_BYTES)
+}
+
+fn fit_windows(room: usize, workers: u32, pipelines: usize, window: usize) -> (u32, usize) {
     let per_worker = PACK_MAX_BLOCK_BYTES + ampr_codec::ZSTD_DECODER_WORKSPACE;
     let mut workers = workers;
     while workers != 0 {
         let left = room.saturating_sub(workers as usize * per_worker);
-        let fit = pipelines.min(left / PACK_PIPELINE_IO_BYTES);
+        let fit = pipelines.min(left / window);
         if workers as usize <= fit {
             return (workers, fit);
         }
@@ -1245,13 +1243,22 @@ pub(crate) unsafe fn ensure_workers_locked(state: *mut PackState) -> bool {
             .iter()
             .map(|w| w.decoded_scratch_size)
             .sum();
-        let (workers, pipelines) = buffer_split(
-            crate::rt::index_memory::buffer_room() + held,
-            (*state)
-                .requested_workers
-                .min(AMPR_EMU_PACK_WORKER_CAPACITY as u32),
-            super::super::tune::pipelines().min(AMPR_EMU_PACK_PIPELINE_SLOTS),
-        );
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        let split = zstd_mode() && super::super::banana_network::split_enabled();
+        #[cfg(not(all(not(test), target_os = "freebsd")))]
+        let split = false;
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        let goal = if split { super::super::banana_network::dual_config().window_goal() } else { 0 };
+        #[cfg(not(all(not(test), target_os = "freebsd")))]
+        let goal = 0usize;
+        let window = if split { FREE_WINDOW_BYTES } else { PACK_PIPELINE_IO_BYTES };
+        let room = crate::rt::index_memory::buffer_room() + held;
+        let requested = (*state).requested_workers.min(AMPR_EMU_PACK_WORKER_CAPACITY as u32);
+        let (workers, pipelines) = if split {
+            fit_windows(room, requested, goal.min(AMPR_EMU_PACK_PIPELINE_SLOTS), window)
+        } else {
+            buffer_split(room, requested, super::super::tune::pipelines().min(AMPR_EMU_PACK_PIPELINE_SLOTS))
+        };
         if workers == 0 {
             return false;
         }
@@ -1262,7 +1269,7 @@ pub(crate) unsafe fn ensure_workers_locked(state: *mut PackState) -> bool {
         // fail the game read ENOMEM (window_aio.rs `prepare_exact_window_aio`).
         for i in 0..pipelines {
             let pipeline = &mut (*state).pipelines[i];
-            if !unsafe { super::window_aio::ensure_pipeline_io_scratch(pipeline) } {
+            if !unsafe { super::window_aio::reserve_window(pipeline, window) } {
                 break;
             }
             pipeline.io_window_pack_id = u16::MAX;
@@ -1273,6 +1280,10 @@ pub(crate) unsafe fn ensure_workers_locked(state: *mut PackState) -> bool {
         }
         if (*state).pipeline_capacity == 0 {
             return false;
+        }
+        #[cfg(all(not(test), target_os = "freebsd"))]
+        if split {
+            super::super::banana_network::FREE_ACTUAL.store((*state).pipeline_capacity, core::sync::atomic::Ordering::Release);
         }
         // Each worker needs a pipeline; a window the ledger refused cuts one.
         (*state).requested_workers = workers.min((*state).pipeline_capacity);
@@ -1337,14 +1348,15 @@ mod tests {
         )
     }
 
-    /// Defaults keep 4 workers and 12 pipelines; the debug medium profile
-    /// keeps its 8 workers with the 9 windows left; high (16) is cut until
-    /// each worker has a pipeline.
+    /// Both layouts fit, and a short allocation lowers capacity.
     #[test]
     fn buffer_split_fits_the_buffer_cap() {
         assert_eq!(split(4, 12), (4, 12));
-        assert_eq!(split(8, 16), (8, 9));
-        assert_eq!(split(16, 16), (9, 9));
+        assert_eq!(split(8, 16), (8, 13));
+        let room = crate::rt::index_memory::BUFFER_MEMORY_MAX;
+        assert_eq!(fit_windows(room, 4, 32, FREE_WINDOW_BYTES), (4, 32));
+        assert_eq!(fit_windows(room - 1, 4, 32, FREE_WINDOW_BYTES), (4, 31));
+        assert_eq!(split(16, 16), (11, 12));
         assert_eq!(split(1, 0), (0, 0));
         let one = PACK_MAX_BLOCK_BYTES + ampr_codec::ZSTD_DECODER_WORKSPACE;
         assert_eq!(buffer_split(one + PACK_PIPELINE_IO_BYTES, 4, 12), (1, 1));

@@ -69,14 +69,18 @@ pub(crate) unsafe fn pipeline_window_contains(
 }
 
 pub(crate) unsafe fn ensure_pipeline_io_scratch(pipeline: &mut ReadPipelineContext) -> bool {
+    unsafe { reserve_window(pipeline, PACK_PIPELINE_IO_BYTES) }
+}
+
+pub(crate) unsafe fn reserve_window(pipeline: &mut ReadPipelineContext, bytes: usize) -> bool {
     if !pipeline.io_scratch.is_null() {
-        return pipeline.io_scratch_size >= PACK_PIPELINE_IO_BYTES;
+        return pipeline.io_scratch_size >= bytes;
     }
     // The worker start (worker.rs `ensure_workers_locked`) gives every
     // pipeline its window, so this is a defensive check: refused, the
     // read fails ENOMEM.
     let (scratch, actual) = crate::rt::index_memory::buffer_alloc(
-        PACK_PIPELINE_IO_BYTES,
+        bytes,
         c"apr.pack.pipeline.io-window".as_ptr(),
     );
     if scratch.is_null() {
@@ -114,7 +118,9 @@ pub(crate) unsafe fn prepare_exact_window_aio(
         pipeline.io_window_valid = false;
         pipeline.io_window_data = null();
         pipeline.io_range = *range;
-        if !ensure_pipeline_io_scratch(pipeline) {
+        if (pipeline.io_scratch.is_null() && !ensure_pipeline_io_scratch(pipeline))
+            || range.length as usize > pipeline.io_scratch_size
+        {
             pipeline.io_range = PipelineIoRange::EMPTY;
             set_error_out(error_out, SCE_KERNEL_ERROR_ENOMEM);
             return PipelineStep::Failed;

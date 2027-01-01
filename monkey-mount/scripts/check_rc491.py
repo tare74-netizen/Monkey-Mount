@@ -51,6 +51,8 @@ for i, folder in enumerate(["ampr-network-runtime-050","ampr-network-runtime-051
           and b'fn usb_filler_requested() -> bool { false }' in reader,
           folder+' independent verified USB sources; no SSD worker')
     check(b'ROUTES.take(' not in reader and b'banana-dual.stats' in reader
-          and 'current.saturating_add(4)' in virtual, folder+' FREE shared pool logic')
+          and 'FREE_WINDOW_BYTES as u64' in virtual and '(count, split)' in virtual
+          and 'fit_windows(room, requested, goal.min(AMPR_EMU_PACK_PIPELINE_SLOTS), window)' in workers
+          and 'free32_claim_all_window_limits' in schedule, folder+' FREE shared pool logic')
     check('dual-meter' in ui and 'dual_meter(tid)' in (src/'web.rs').read_text(), 'meter wiring')
     print('Dual reader OK', version)

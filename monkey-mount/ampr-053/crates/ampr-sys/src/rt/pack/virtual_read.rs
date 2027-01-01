@@ -614,6 +614,8 @@ unsafe fn acquire_task_decoded_chunk(
         CacheAcquireKind::Load | CacheAcquireKind::Bypass => {
             let repeat =
                 cfg!(feature = "mem_report") && stats::chunk_seen_before(chunk_key_hash(chunk));
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            crate::rt::banana_network::cache_lookup(false);
             stats::add(stats::Stat::CacheMisses, 1);
             stats::add(
                 if repeat {
@@ -624,7 +626,11 @@ unsafe fn acquire_task_decoded_chunk(
                 1,
             );
         }
-        CacheAcquireKind::Ready => stats::add(stats::Stat::CacheHits, 1),
+        CacheAcquireKind::Ready => {
+            #[cfg(all(not(test), target_os = "freebsd"))]
+            crate::rt::banana_network::cache_lookup(true);
+            stats::add(stats::Stat::CacheHits, 1);
+        }
         CacheAcquireKind::Pending | CacheAcquireKind::Failed => {}
     }
     match cache.kind {
@@ -720,7 +726,7 @@ unsafe fn prepare_exact_task_window(
         let Some((end, _)) = ampr_format::run::exact_run_end(
             begin,
             chunk.stored_size as u64,
-            if split { (PACK_PIPELINE_IO_BYTES as u64).min(1 << 20) } else { PACK_PIPELINE_IO_BYTES as u64 },
+            if split { FREE_WINDOW_BYTES as u64 } else { PACK_PIPELINE_IO_BYTES as u64 },
             if split {0} else {EXACT_READ_GAP_MAX_BYTES},
             next,
         ) else {
@@ -1072,7 +1078,9 @@ mod tests {
 
 // Dual routes each checked window at issue time. Preserve ordinary Single reads.
 fn split_window(split: bool, _chunk: u32, current: usize, count: usize) -> (usize, bool) {
-    if split { (current.saturating_add(4).min(count),true) } else { (count,false) }
+    // exact_run_end stops at the byte cap, a gap, a cache hit or a volume change.
+    let _ = current;
+    (count, split)
 }
 #[cfg(test)]
 #[test]
@@ -1081,7 +1089,7 @@ fn dual_window_bounds(){
         for count in 1..16 {
             for cur in 0..count {
                 assert_eq!(split_window(false,chunk,cur,count),(count,false));
-                assert_eq!(split_window(true,chunk,cur,count),((cur+4).min(count),true));
+                assert_eq!(split_window(true,chunk,cur,count),(count,true));
             }
         }
     }

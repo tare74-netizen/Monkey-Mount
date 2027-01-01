@@ -13,7 +13,7 @@ pub(crate) fn generation() -> u64 {
 }
 const SIZES: [u64; 10] = [1 << 20, 2 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 20 << 20, 24 << 20, 28 << 20, 32 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 38] = [
+const KEYS: [(&str, u64, u64, u64); 40] = [
     ("free", 1, 0, 1),
     ("lan_batch_mib", 1, 1, 4),
     ("lan_batch_windows", 1, 1, 32),
@@ -42,6 +42,8 @@ const KEYS: [(&str, u64, u64, u64); 38] = [
     ("shrink_ms", 30, 2, 10_000),
     ("fill", 75, 1, 100),
     ("gap_mib", 32, 0, 4096),
+    ("free_windows", 12, 0, 32),
+    ("decoded_cache_mib", 0, 0, 44),
     ("cpu_affinity", 0, 0, 2),
     ("thread_priority", 0, 0, 2),
     ("meter", 0, 0, 1),
@@ -81,6 +83,8 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
         all.insert(key.to_owned(), json!(if key=="ssd_update" {0} else {n}));
     }
     let get = |k: &str| all[k].as_u64().unwrap_or(0);
+    if !matches!(get("decoded_cache_mib"),0|24|32|36|40|44) { return Err("Invalid decoded cache target".into()); }
+    if !matches!(get("free_windows"),0|12|16|24|32) { return Err("Invalid FREE window profile".into()); }
     if !matches!(get("ssd_batch_mib"),1|2|4|8|16) { return Err("Offline SSD batch: 1, 2, 4, 8 or 16 MiB".into()); }
     if !["initial", "min", "max"].iter().all(|k| SIZES.contains(&get(k))) {
         return Err("USB sizes: 1, 2, and 4–32 MiB in steps of 4".into());
@@ -111,7 +115,8 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
     Ok(KEYS
         .iter()
         .filter(|(k, ..)| persistent || match *k {
-            "cpu_affinity" | "thread_priority" => get(k) != 0,
+            "free_windows" => get(k) != 12,
+            "decoded_cache_mib" | "cpu_affinity" | "thread_priority" => get(k) != 0,
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
             "ssd_lanes" => get("ssd") != 0 && get(k) != 4,
@@ -322,6 +327,20 @@ pub(crate) fn set(body: &[u8]) -> io::Result<Value> {
 
     let text =
         render_mode(&merged, true).map_err(io::Error::other)?;
+    if fields.keys().any(|key| READER_FIELDS.contains(&key.as_str())) {
+        let v=values(&text);
+        let n=|key:&str|v[key].as_u64().unwrap_or(0);
+        if n("lanes")+n("usb_reader")*n("usb_lanes")+n("usb2_reader")*n("usb2_lanes")>10 {
+            return Err(io::Error::other("At most 10 enabled readers"));
+        }
+        if n("lan_batch_mib")>n("lan_batch_windows"){return Err(io::Error::other("Increase LAN windows"));}
+        for (on,a,i,m,w) in [("usb_reader","adaptive","initial","max","usb_batch_windows"),
+                             ("usb2_reader","usb2_adaptive","usb2_initial","usb2_max","usb2_batch_windows")] {
+            if n(on)!=0 && n(if n(a)!=0 {m}else{i})>n(w)<<20 {
+                return Err(io::Error::other(format!("Increase {w} or lower the target")));
+            }
+        }
+    }
     if let Some(parent) = Path::new(PATH).parent() {
         fs::create_dir_all(parent)?;
     }
@@ -644,6 +663,20 @@ mod persistence_tests {
             .contains("ssd_update=0\n"));
     }
 
+    #[test]
+    fn free_window_profiles_stage() {
+        for n in [0,24,32,36,40,44] {
+            let v=values(&render_mode(&json!({"decoded_cache_mib":n}),true).unwrap());
+            assert_eq!(v["decoded_cache_mib"],n);
+        }
+        assert!(render(&json!({"decoded_cache_mib":28})).is_err());
+        assert!(!render(&json!({})).unwrap().contains("free_windows="));
+        for n in [0,16,24,32] {
+            let v=values(&render(&json!({"free_windows":n})).unwrap());
+            assert_eq!(v["free_windows"],n);
+        }
+        assert!(render(&json!({"free_windows":20})).is_err());
+    }
     #[test]
     fn largest_staged_configuration_fits_runtime_buffer() {
         let v = json!({

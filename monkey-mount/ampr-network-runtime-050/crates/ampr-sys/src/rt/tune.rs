@@ -29,8 +29,8 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 pub(crate) const ON: bool = cfg!(feature = "mem_report");
 pub(crate) const TUNE_PATH: &CStr = c"/app0/banana-network-tune.txt";
 /// Pipelines a build starts, from the Makefile's `AMPR_PACK_PIPELINES`
-/// (default 12, also when built outside the Makefile); it is the release
-/// build's slot count too (pack/mod.rs). A zstd title used at most 9-10 at
+/// (default 12, also when built outside the Makefile); FREE uses 32 compact
+/// windows separately (pack/mod.rs). A zstd title used at most 9-10 at
 /// once, and 12 against 16 gave the same game wait per read, 312 vs 315 us
 /// (debug /metrics).
 pub(crate) const RELEASE_PIPELINES: u32 = match option_env!("AMPR_PACK_PIPELINES") {
@@ -231,7 +231,7 @@ pub(crate) fn pipelines() -> usize {
     if ON {
         (get(PIPELINES) as usize).min(AMPR_EMU_PACK_PIPELINE_SLOTS)
     } else {
-        AMPR_EMU_PACK_PIPELINE_SLOTS
+        RELEASE_PIPELINES as usize
     }
 }
 /// 1: pack physical reads go to the pread pool (reactor/pread_pool.rs); 0: kernel AIO.
