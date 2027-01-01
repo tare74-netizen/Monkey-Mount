@@ -8,7 +8,7 @@
 [Setup]
 AppId=MonkeyNetworkServer-Rust
 AppName=Monkey Network Server
-AppVersion=4.4-dev-rc49free
+AppVersion=6.0 FREE 05C10
 AppPublisher=Monkey Incorporate
 DefaultDirName={localappdata}\Programs\Monkey Network Server
 DefaultGroupName=Monkey Network Server

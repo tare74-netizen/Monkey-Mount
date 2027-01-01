@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-VERSION = "4.4.0~dev.rc49free"
+VERSION = "6.0.0+05c10"
 ARCH = {"amd64": 62, "arm64": 183}
 
 

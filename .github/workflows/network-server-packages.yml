@@ -2,7 +2,7 @@ name: Network Server Rust distribution
 on:
   workflow_dispatch:
   push:
-    branches: [dev/rc491-next]
+    branches: [dev/rc491-next, 'work/monkey-6-cpu-*']
     paths:
       - 'packaging/**'
       - 'network-server/5.0.0-dev/rust/**'
