@@ -159,6 +159,17 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 .tune-shell pre{overflow:auto;max-width:100%}
 @media(max-width:1000px){.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.tune-shell .tune-sources{grid-template-columns:1fr}.tune-shell .form-grid,.tune-shell .settings-grid{grid-template-columns:1fr}.tune-shell .panel{padding:13px}.tune-tabs button{flex-basis:125px}}
+#cpu-form{max-width:880px;margin:0 auto;padding:20px}
+#cpu-form fieldset{margin:18px 0;padding:0;border:0;min-width:0}
+#cpu-form legend{padding:0;margin-bottom:8px;font-weight:700}
+#cpu-form .cpu-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+#cpu-form label{cursor:pointer;display:flex;align-items:flex-start;gap:9px;border-radius:10px;padding:13px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font-size:14px}
+#cpu-form label.selected{border-color:#65dfce;background:#14343c}
+#cpu-form input{appearance:auto;width:16px;height:16px;flex:none;margin:2px 0;accent-color:#65dfce}
+#cpu-form small{display:block;color:#bbc6dc;font-size:13px;line-height:1.45;margin-top:5px}
+#cpu-form p{line-height:1.5;margin:8px 0;color:#bbc6dc}
+#cpu-form #cpu-status{color:#81e7d8}
+@media(max-width:740px){#cpu-form .cpu-row{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -207,7 +218,10 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 <h3>Runtime profile defaults (reinstall to apply per-game changes)</h3><div class="form-grid"><label>PlayGo Fix <input id="bn-playgo" type="checkbox"><small>Reports content as available; may resolve content errors or loading freezes. Does not restore missing files.</small></label><label>Workers <input id="bn-workers" type="number" min="1" max="8"></label><label>PS5 RAM preference (not server cache; fixed pool) <input id="bn-ram_mib" type="number" min="32" max="512"></label><label>PS5 prefetch preference (not applied) <input id="bn-prefetch" type="checkbox"></label><label>Reconnect <input id="bn-reconnect" type="checkbox"></label></div><div class="slot-actions"><button class="btn secondary" type="button" id="bn-browse">Browse / scan</button><button class="btn ghost" type="button" id="bn-up">All / parent sources</button></div></details><div class="slot-actions"><button class="btn primary" type="submit">Save &amp; check connection</button><button class="btn secondary" type="button" id="bn-test">Check saved connection</button><button class="btn secondary" type="button" id="bn-settings-reload">Reload settings</button></div></form></details>
 <details class="panel"><summary>Server sources (optional)</summary><div id="bn-folders">Check connection first.</div></details><details class="panel"><summary>Network catalog (maintenance)</summary><input id="bn-search" type="search" placeholder="Search name or Title ID" aria-label="Search network games"><div id="bn-games" class="bn-list">No scan yet.</div></details><div class="panel"><h2>Status / diagnostic result</h2><button class="btn secondary" type="button" id="bn-logs">Read log</button><pre id="bn-result" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">Ready.</pre><p>Log: /data/MonkeyNetwork/logs/network.jsonl (when enabled). Prepare stages files only; Install to Home mounts the game. ZSTD network runtime is the first supported format.</p></div>
 <div style="display:none" aria-hidden="true"><div id="slot-card" class="slot-visual"><div class="slot-icon"><svg><use href="#i-disc"/></svg></div><div><h2>Reading slot…</h2></div></div><div class="slot-actions"><button id="launch-active" class="btn primary">Launch mounted game</button><button id="unmount" class="btn danger">Unmount selected game</button><button id="recover" class="btn secondary">Recover uncertain slot</button><button class="btn ghost" data-view="library">Choose another game</button></div><div class="overview-grid"><div class="metric"><small>Virtual slots</small><b>01</b><p>One banana at a time — safely managed</p></div><div class="metric"><small>Home registration</small><b id="home-metric">—</b><p>Only confirmed native status counts</p></div><div class="metric"><small>Active game</small><b id="active-metric">—</b><p>Games installed normally are unaffected</p></div></div><div class="panel"><h2>Safe switching</h2><p>If a game is already mounted, switching releases that virtual slot before the new title can appear. If the target path is unsafe, Monkey Mount stops rather than deleting or overwriting anything.</p></div></div></section>
-<section id="view-engine" class="view" aria-labelledby="engine-tuning-title"><div class="tune-shell"><div class="heading"><h1 id="engine-tuning-title">Engine Tuning</h1><p>Configure readers for the next mount. Server policies override PS5 local defaults. Live status is read-only.</p></div><div class="tune-tabs" role="group" aria-label="Settings scope"><button type="button" data-tune-tab="live" aria-controls="tune-live" aria-pressed="false">Live status</button><button type="button" data-tune-tab="policy" aria-controls="tune-policy" aria-pressed="true">Reader settings</button><button type="button" data-tune-tab="fallback" aria-controls="tune-fallback" aria-pressed="false">PS5 local defaults</button></div><div id="tune-live" data-tune-pane="live" hidden><details class="panel" id="engine-tuning-panel"><summary>Active game · FREE readers</summary>
+<section id="view-engine" class="view" aria-labelledby="engine-tuning-title"><div class="tune-shell"><div class="heading"><h1 id="engine-tuning-title">Engine Tuning</h1><p>Configure readers for the next mount. Server policies override PS5 local defaults. Live status is read-only.</p></div><div class="tune-tabs" role="group" aria-label="Settings scope"><button type="button" data-tune-tab="live" aria-controls="tune-live" aria-pressed="false">Live status</button><button type="button" data-tune-tab="policy" aria-controls="tune-policy" aria-pressed="true">Reader settings</button><button type="button" data-tune-tab="fallback" aria-controls="tune-fallback" aria-pressed="false">PS5 local defaults</button><button type="button" data-tune-tab="cpu" aria-controls="tune-cpu" aria-pressed="false">CPU settings</button></div><div id="tune-cpu" data-tune-pane="cpu" hidden><form id="cpu-form" class="panel">
+<h2>Decode workers</h2><p>Applies to all network games on this PS5. Server reader profiles do not override these settings. LAN and USB reader threads stay unchanged.</p><fieldset><legend>CPU affinity · Where can decoding run?</legend><div class="cpu-row"><label><input type="radio" name="cpu_affinity" value="0"><span><strong>Auto · System</strong><small>Keep the inherited CPU set. The system chooses among those CPUs.</small></span></label><label><input type="radio" name="cpu_affinity" value="1"><span><strong>Lower · CPUs 0–5</strong><small>Limit decoding to allowed CPUs in the lower group. This was the previous target.</small></span></label><label><input type="radio" name="cpu_affinity" value="2"><span><strong>Upper · CPUs 8–12</strong><small>Limit decoding to allowed CPUs in the upper group. If none are available, keep Auto.</small></span></label></div></fieldset><fieldset><legend>Thread priority · How urgently should decoding run?</legend><div class="cpu-row"><label><input type="radio" name="thread_priority" value="0"><span><strong>Auto · System</strong><small>Keep the priority inherited when each decode thread starts.</small></span></label><label><input type="radio" name="thread_priority" value="1"><span><strong>384 · Legacy</strong><small>Request the previous fixed priority. Use this to compare with earlier builds.</small></span></label><label><input type="radio" name="thread_priority" value="2"><span><strong>256 · Experimental</strong><small>Request higher priority than 384. Decoding may compete more with game or audio threads.</small></span></label></div></fieldset><p>These are requests. If the CPU set cannot be read or a change is refused, that setting stays inherited.</p>
+<div class="form-actions"><button type="submit" class="btn primary" id="cpu-save" disabled>Save CPU settings</button><button type="button" class="btn secondary" id="cpu-auto">Reset both to Auto</button><button type="button" class="btn secondary" id="cpu-reload">Reload</button></div>
+<p role="status" id="cpu-status">Loading CPU settings…</p></form></div><div id="tune-live" data-tune-pane="live" hidden><details class="panel" id="engine-tuning-panel"><summary>Active game · FREE readers</summary>
 <p id="engine-target">Waiting for an active FREE session.</p>
 <p class="tune-observed" id="engine-observed" role="status">No runtime report.</p>
 <div class="tune-sources"><article class="tune-source lan"><h3>LAN</h3><span class="tune-fixed" id="engine-lan-status">Not reported</span><strong id="engine-lan-readers">—</strong><span id="engine-lan-batch">—</span></article><article class="tune-source usb"><h3>USB 1</h3><span class="tune-fixed" id="engine-usb1-status">Not reported</span><strong id="engine-usb1-readers">—</strong><span id="engine-usb1-batch">—</span></article><article class="tune-source usb2"><h3>USB 2</h3><span class="tune-fixed" id="engine-usb2-status">Not reported</span><strong id="engine-usb2-readers">—</strong><span id="engine-usb2-batch">—</span></article></div>
@@ -1521,6 +1535,48 @@ $('df-form').onsubmit=async e=>{
  finally{dfSaving=false;dfDriveEpoch++;controls.forEach(([e,was])=>e.disabled=was);}
 };
 void dfLoad();
+// CPU mount preferences
+(()=>{
+ const form=$('cpu-form'),status=$('cpu-status'),keys=['cpu_affinity','thread_priority'];
+ let base=null,busy=false;
+ const radios=Array.from(form.querySelectorAll('input'));
+ const read=()=>Object.fromEntries(keys.map(k=>[k,Number(form.elements.namedItem(k).value||'-1')]));
+ const valid=v=>v&&keys.every(k=>[0,1,2].includes(v[k]));
+ const dirty=()=>base&&keys.some(k=>read()[k]!==base[k]);
+ function render(){
+  for(const r of radios){r.disabled=busy||!base;r.parentElement.classList.toggle('selected',r.checked);}
+  $('cpu-save').disabled=busy||!dirty();
+  $('cpu-auto').disabled=busy||!base;
+  $('cpu-reload').disabled=busy;
+ }
+ function show(v){for(const r of radios)r.checked=Number(r.value)===v[r.name];render();}
+ function changed(){render();status.textContent=dirty()?'Unsaved changes. Save, refresh Home and restart the game.':'Saved preferences · Next mount';}
+ async function exchange(save){
+  if(busy)return;
+  const draft=read();busy=true;render();
+  status.textContent=save?'Checking and saving…':'Loading…';
+  try{
+   let v=await bnReq('dual-free');
+   if(!valid(v))throw Error('CPU settings unavailable. Check the PS5 build.');
+   if(save){
+    if(!valid(draft))throw Error('Choose both settings.');
+    const patch=drivePatch(keys,base,draft,v);
+    if(Object.keys(patch).length)v=await bnReq('dual-free',patch);
+    if(!valid(v)||Object.keys(patch).some(k=>v[k]!==patch[k]))throw Error('Save not confirmed. Reload to verify.');
+   }
+   base=v;show(v);
+   status.textContent=save?'Saved. Close the game, refresh Home and launch again.':'Saved preferences · Changes apply after Refresh Home and a new game launch.';
+  }catch(e){status.textContent=String(e.message||e);}
+  finally{busy=false;render();}
+ }
+ form.onchange=changed;
+ form.onsubmit=e=>{e.preventDefault();if(dirty())void exchange(true);};
+ $('cpu-auto').onclick=()=>{show({cpu_affinity:0,thread_priority:0});changed();};
+ $('cpu-reload').onclick=()=>{if(!dirty()||confirm('Discard CPU changes?'))void exchange(false);};
+ document.querySelector('[data-tune-tab="cpu"]').addEventListener('click',()=>{if(!dirty())void exchange(false);});
+ render();
+})();
+// End CPU mount preferences
 let driveSettingsPolling=false;
 setInterval(async()=>{
  if(document.hidden||!['drive','engine'].includes(ui.view)||driveSettingsPolling||bnBusy||dfSaving||ui.busy)return;

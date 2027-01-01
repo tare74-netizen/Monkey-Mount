@@ -12,6 +12,8 @@ pub struct DualConfig {
     pub usb_reader: bool,
     pub usb_lanes: u32,
     pub usb_batch_windows: u32,
+    pub cpu_affinity: u8,
+    pub thread_priority: u8,
     pub meter: bool,
     /// Read metadata to the Network Server: 0 off, 1 LEARN, 2 DEEP LEARN.
     pub telemetry: u8,
@@ -35,8 +37,22 @@ impl DualConfig {
     pub fn metering(&self) -> bool {
         self.meter || self.telemetry == 2
     }
+    pub fn decode_mask(&self, inherited: u64) -> Option<u64> {
+        let group = match self.cpu_affinity {
+            1 => 0x3f,
+            2 => 0x1f00,
+            _ => return None,
+        };
+        let mask = group & inherited;
+        (mask != 0 && mask != inherited).then_some(mask)
+    }
+
+    pub fn decode_priority(&self) -> Option<i32> {
+        match self.thread_priority { 1 => Some(384), 2 => Some(256), _ => None }
+    }
+
     pub fn defaults() -> Self {
-        Self { free: true, lan_lanes: 4, lan_batch_mib:1,lan_batch_windows:1,ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default(), usb2: FreeSettings::default(), usb2_reader:true, usb2_lanes:2, usb2_batch_windows:8 }
+        Self { free: true, lan_lanes: 4, lan_batch_mib:1,lan_batch_windows:1,ssd_lanes: 4, usb_reader: false, usb_lanes: 1, usb_batch_windows:8, cpu_affinity: 0, thread_priority: 0, meter: false, telemetry: 0, ssd: false, ssd_update_during_game: false, ssd_mib: 32768, ssd_min_mib: 20480, ssd_max_mib: 40960, usb: FreeSettings::default(), usb2: FreeSettings::default(), usb2_reader:true, usb2_lanes:2, usb2_batch_windows:8 }
     }
 
     /// Configured minimum, initial target and maximum in MiB.
@@ -81,6 +97,8 @@ impl DualConfig {
                 "usb2_shrink_ms" => c.usb2.shrink_ns = n.checked_mul(1_000_000)?,
                 "usb2_fill" => c.usb2.fill_percent = u32::try_from(n).ok()?,
                 "usb2_gap_mib" => c.usb2.seek_gap_bytes = n.checked_mul(1 << 20)?,
+                "cpu_affinity" => c.cpu_affinity = u8::try_from(n).ok().filter(|v| *v <= 2)?,
+                "thread_priority" => c.thread_priority = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "meter" => c.meter = flag()?,
                 "telemetry" => c.telemetry = u8::try_from(n).ok().filter(|v| *v <= 2)?,
                 "ssd" => c.ssd = flag()?,
@@ -121,6 +139,22 @@ impl DualConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_modes() {
+        let a = DualConfig::parse(b"lanes=2").unwrap();
+        assert_eq!(a.decode_mask(0xffff), None);
+        assert_eq!(a.decode_priority(), None);
+        let b = DualConfig::parse(b"cpu_affinity=1\nthread_priority=2").unwrap();
+        assert_eq!(b.decode_mask(0xff), Some(0x3f));
+        assert_eq!(b.decode_priority(), Some(256));
+        let c = DualConfig::parse(b"cpu_affinity=2\nthread_priority=1").unwrap();
+        assert_eq!(c.decode_mask(0x3f), None);
+        assert_eq!(c.decode_mask(0xffff), Some(0x1f00));
+        assert_eq!(c.decode_priority(), Some(384));
+        assert!(DualConfig::parse(b"cpu_affinity=3").is_none());
+        assert!(DualConfig::parse(b"thread_priority=256").is_none());
+    }
 
     #[test]
     fn reader_lane_settings() {

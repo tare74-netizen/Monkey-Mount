@@ -13,7 +13,7 @@ pub(crate) fn generation() -> u64 {
 }
 const SIZES: [u64; 10] = [1 << 20, 2 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 20 << 20, 24 << 20, 28 << 20, 32 << 20];
 /// key, default, lowest, highest
-const KEYS: [(&str, u64, u64, u64); 36] = [
+const KEYS: [(&str, u64, u64, u64); 38] = [
     ("free", 1, 0, 1),
     ("lan_batch_mib", 1, 1, 4),
     ("lan_batch_windows", 1, 1, 32),
@@ -42,6 +42,8 @@ const KEYS: [(&str, u64, u64, u64); 36] = [
     ("shrink_ms", 30, 2, 10_000),
     ("fill", 75, 1, 100),
     ("gap_mib", 32, 0, 4096),
+    ("cpu_affinity", 0, 0, 2),
+    ("thread_priority", 0, 0, 2),
     ("meter", 0, 0, 1),
     // Read metadata to Network Server 5: 0 off, 1 LEARN, 2 DEEP LEARN.
     ("telemetry", 0, 0, 2),
@@ -109,6 +111,7 @@ pub(crate) fn render_mode(v: &Value, persistent: bool) -> Result<String, String>
     Ok(KEYS
         .iter()
         .filter(|(k, ..)| persistent || match *k {
+            "cpu_affinity" | "thread_priority" => get(k) != 0,
             "telemetry" | "ssd" => get(k) != 0,
             "ssd_mib" => get("ssd") != 0,
             "ssd_lanes" => get("ssd") != 0 && get(k) != 4,

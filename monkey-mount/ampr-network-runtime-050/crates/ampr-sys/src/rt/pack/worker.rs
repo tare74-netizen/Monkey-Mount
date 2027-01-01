@@ -795,10 +795,26 @@ pub(crate) unsafe extern "C" fn pack_worker_entry(argument: *mut c_void) -> *mut
         return null_mut();
     }
     let sp: *mut PackState = unsafe { pack_state() };
-    unsafe {
-        let _ = scePthreadSetprio(scePthreadSelf(), AMPR_EMU_PACK_WORKER_PRIORITY);
-        if AMPR_EMU_PACK_WORKER_AFFINITY != 0 {
-            let _ = scePthreadSetaffinity(scePthreadSelf(), AMPR_EMU_PACK_WORKER_AFFINITY);
+    // Only at decode thread startup. Auto never calls the corresponding setter.
+    #[cfg(all(not(test), target_os = "freebsd"))]
+    {
+        let config = crate::rt::banana_network::dual_config();
+        if let Some(priority) = config.decode_priority() {
+            let _ = unsafe { scePthreadSetprio(scePthreadSelf(), priority) };
+        }
+        if config.cpu_affinity != 0 {
+            // A missing getter or an empty intersection leaves affinity inherited.
+            type GetAffinity = unsafe extern "C" fn(ScePthread, *mut u64) -> i32;
+            static GET: sys::LazySym = sys::LazySym::new(c"scePthreadGetaffinity");
+            if let Some(get) = unsafe { GET.get::<GetAffinity>() } {
+                let thread = unsafe { scePthreadSelf() };
+                let mut inherited = 0u64;
+                if unsafe { get(thread, &mut inherited) } == 0 {
+                    if let Some(mask) = config.decode_mask(inherited) {
+                        let _ = unsafe { scePthreadSetaffinity(thread, mask) };
+                    }
+                }
+            }
         }
     }
     let worker_index = unsafe { (*worker).index };
