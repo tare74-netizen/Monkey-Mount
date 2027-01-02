@@ -41,11 +41,11 @@ install -D -m644 "$old/original-inputs/$f" "$f"
 echo "61ad78cf0bcb8baa5f64d356139b501e696818dcf58dcd64828d0b1b2c753e15  $f" | sha256sum -c -
 echo "842e4cc51b43dfd3c2635ef1e8bc3c2e95a9332842108c8ed0485c2652c4ddde  kraken-reader/src/lib.rs" | sha256sum -c -
 install -D -m644 kraken-reader/src/lib.rs vendor/kraken-runtime/target/ps5/.kraken-reader-src/lib.rs
-test "$(cat vendor/kraken-runtime/src/monkey_version.txt)" = 4.4-rc49.1-dual-ll
+test "$(cat vendor/kraken-runtime/src/monkey_version.txt)" = 6.0-free-05C13
 python3 scripts/check_rc491.py
 python3 scripts/check_rendered_ui.py vendor/kraken-runtime/src/ui.html newui/monkey-kraken-home-uninstall-ready.html
 work=$PWD
-elf="build/monkey mount v4.4-rc49.1-dual-ll.elf"
+elf="build/monkey mount v6.0-free-05C13.elf"
 verified="$out/NETWORK-SHA256SUMS"
 for i in 0 1 2 3 4; do
   dir=ampr-network-runtime-05$i
@@ -77,9 +77,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 python3 scripts/verify_rc491_elf.py "$PWD" "$elf"
 cp "$elf" "$out/"
 cd "$out"
-sha256sum "monkey mount v4.4-rc49.1-dual-ll.elf" | tee elf.sha256
+sha256sum "monkey mount v6.0-free-05C13.elf" | tee elf.sha256
 echo "=== RC49.1 DUAL LL BUILD PASS ==="
-echo "ELF: $out/monkey mount v4.4-rc49.1-dual-ll.elf"
+echo "ELF: $out/monkey mount v6.0-free-05C13.elf"
 sha256sum -c elf.sha256
 printf '%s\n' "$out" > "$HOME/.monkey-dualll-release-build-latest"
 echo "=== SHAZAM ==="

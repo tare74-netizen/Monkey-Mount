@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     version = subprocess.check_output([binary, "--version"], text=True).strip()
-    if "v4.4-dev-rc49free (Rust)" not in version:
+    if "v6.0 (05C13) (Rust)" not in version:
         raise RuntimeError(f"Unexpected version: {version}")
     ports = (18773, 18774, 18775)
     for port in ports:

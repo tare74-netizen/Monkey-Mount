@@ -1,6 +1,6 @@
-# Monkey Network Server v4.4-dev-rc49free (Rust)
+# Monkey Network Server v6.0 (05C13) (Rust)
 
-Monkey Incorporate · Development preview for Monkey Network Server 5.
+Monkey Incorporate · Development preview for Monkey Network Server 6.
 
 The Rust server keeps DATA (BNP2 TCP 18773) separate from the local HTTP
 Management dashboard (TCP 18774) and optional CONTROL (TCP 18775).

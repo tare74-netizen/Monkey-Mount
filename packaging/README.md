@@ -1,4 +1,4 @@
-# Monkey Network Server 4.4-dev-rc49free — distribution
+# Monkey Network Server 6.0 (05C13) — distribution
 
 Development release candidate. All four editions contain the same Rust engine and
 local web dashboard, with different launch/service integration. No Go engine,
