@@ -130,6 +130,21 @@ pub(crate) fn settings_exchange(endpoint: SocketAddrV4, request: &serde_json::Va
     Ok(response)
 }
 
+/// Read the same interval summary as the server dashboard. No settings mutation.
+pub(crate) fn monitor_io(endpoint: SocketAddrV4, root: &[u8]) -> io::Result<serde_json::Value> {
+    if root.is_empty() || root.len() > 4000 { return Err(error("Invalid monitor root")); }
+    let mut body = b"GET_IO\0".to_vec();
+    body.extend_from_slice(root);
+    let response = TcpControl::connect(endpoint)?.request(OP_ENGINE_SETTINGS, &body)?;
+    let v: serde_json::Value = serde_json::from_slice(&response).map_err(io::Error::other)?;
+    if v["available"] != true || v["source_layout"] != "lan_usb1_usb2"
+        || !v["span_us"].as_u64().is_some_and(|n| n > 0)
+        || !v["age_ms"].as_u64().is_some_and(|n| n <= 3000) {
+        return Err(error("No fresh server sample for this title"));
+    }
+    Ok(v)
+}
+
 pub(crate) fn engine_exchange(endpoint: SocketAddrV4, request: Option<&serde_json::Value>)
     -> io::Result<serde_json::Value> {
     let _guard = SETTINGS_EXCHANGE.lock().map_err(|_| error("Settings exchange lock poisoned"))?;

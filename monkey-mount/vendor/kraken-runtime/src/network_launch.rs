@@ -810,7 +810,16 @@ pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
     use std::io::Read;
     let v=read_record(tid)?;
     let dir=owner_path(tid,&v)?;
-    let io=io_sample(&dir)?;
+    let from_server = || -> io::Result<Value> {
+        let root = network::string(&v, "remote_root")?.as_bytes();
+        let endpoint = crate::ssd_idle::staged_endpoint(
+            &preparation_file(&dir.join("banana-network.bin"), 4020)?, root)?;
+        crate::ssd_control::monitor_io(endpoint, root)
+    };
+    let (io, origin) = match from_server() {
+        Ok(sample) => (sample, "server"),
+        Err(_) => (io_sample(&dir)?, "local"),
+    };
     // Legacy values are optional compatibility output, never a dependency
     // of the new measurement display.
     let old_text = |name: &str| -> String {
@@ -825,7 +834,7 @@ pub(crate) fn dual_meter(tid:&str)->io::Result<Value>{
         std::str::from_utf8(&bytes).unwrap_or("").trim().to_owned()
     };
     Ok(json!({"sample":old_text("banana-dual.stats"),
-        "active":old_text("banana-dual.active"),"io":io}))
+        "active":old_text("banana-dual.active"),"io":io,"origin":origin}))
 }
 
 /// Enqueue only. The existing maintenance worker owns physical writes.

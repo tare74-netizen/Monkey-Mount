@@ -247,7 +247,7 @@ body{background:radial-gradient(circle at 68% -18%,#52318a55,transparent 56%),ra
 aria-labelledby="io-title">
 <div class="heading">
 <h1 id="io-title">I/O Control &amp; Monitor</h1>
-<p>Displays the same runtime measurement sent on CONTROL. Opening or closing this display does not change measurement or learning.</p>
+<p>Uses the server’s I/O Monitor sample for this title. If unavailable, reads the local runtime sample. Enable I/O meter before refreshing Home.</p>
 </div>
 
 <div class="panel">
@@ -1672,6 +1672,7 @@ async function ioLoad(){
  $('io-status').textContent='Loading titles…';
  try{
   const data=await bnReq('installed');
+  await titleControlPoll();
   if(epoch!==ioEpoch||ui.view!=='io')return;
   select.replaceChildren();
   for(const game of data.games||[]){
@@ -1681,8 +1682,10 @@ async function ioLoad(){
                    +' · '+game.title_id;
    select.append(opt);
   }
-  if([...select.options].some(o=>o.value===previous))
-   select.value=previous;
+  const running=titleControlState?.running;
+  const active=Array.isArray(running)?[...select.options].filter(o=>running.includes(o.value)):[];
+  if(active.length===1)select.value=active[0].value;
+  else if([...select.options].some(o=>o.value===previous))select.value=previous;
   $('io-status').textContent=select.options.length
    ?'Ready. Select title and start display.'
    :'No installed network titles.';
@@ -1704,7 +1707,7 @@ async function ioPoll(epoch){
   ioReset();
   const valid=n=>Number.isFinite(n)&&n>=0;
   if(!sample||sample.available!==true){
-    $('io-status').textContent='Waiting for shared runtime measurements.';
+    $('io-status').textContent='No fresh server or local sample. Check the running title, I/O meter and Home refresh.';
   }else if(!valid(sample.age_ms)||sample.age_ms>3000){
     $('io-status').textContent='Runtime measurement stale.';
   }else if(!valid(sample.span_us)||sample.span_us===0){
@@ -1741,7 +1744,7 @@ async function ioPoll(epoch){
       cacheText='Last I/O report · Decoded cache '+(allocated/1048576).toFixed(2)+' MiB allocated · Index '+(indexBytes/1048576).toFixed(2)+' MiB · Hit rate '+ratio+' ('+hits+' hits, '+misses+' misses)';
     }
     $('io-cache').textContent=cacheText;
-    $('io-status').textContent='Measured '+(sample.span_us/1000000).toFixed(2)+
+    $('io-status').textContent=(msg.origin==='server'?'Server · ':'Local · ')+(sample.span_us/1000000).toFixed(2)+
       ' s · age '+(sample.age_ms/1000).toFixed(1)+' s';
   }
  }catch(e){

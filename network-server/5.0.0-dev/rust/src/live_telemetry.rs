@@ -281,6 +281,10 @@ impl LiveTelemetry {
     }
 
     /// Base I/O samples bypass learning and its event counters entirely.
+    pub(crate) fn monitor_sample(&self) -> Option<(&crate::control_wire::IoSnapshot, bool)> {
+        self.io_snapshot.as_ref().map(|(s, _)| (s, self.io_multi))
+    }
+
     pub fn io_summary(&self) -> serde_json::Value {
         let Some((s, received)) = self.io_snapshot.as_ref() else {
             return serde_json::json!({"available": false});

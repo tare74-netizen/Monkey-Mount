@@ -230,6 +230,28 @@ impl ControlDispatcher {
         }
         match classify_control(&request) {
             Ok(Some(ControlOperation::EngineSettings)) => {
+                // Read-only monitor query. No policy changes, no learning events.
+                if let Some(root) = request.payload.strip_prefix(b"GET_IO\0") {
+                    if root.is_empty() || root.len() > 4000 { return Reply::error(STATUS_INVALID); }
+                    let Some(planner) = &self.planner else { return Reply::error(STATUS_INVALID); };
+                    let Ok(engine) = planner.try_lock() else { return Reply::error(STATUS_OVERFLOW); };
+                    let Some((sample, multi)) = engine.monitor_sample() else {
+                        return Reply::ok(0, br#"{"available":false}"#.to_vec());
+                    };
+                    let Ok(registry) = self.sync.try_lock() else { return Reply::error(STATUS_OVERFLOW); };
+                    let now = std::time::Instant::now();
+                    let valid = registry.accepts_source_io(peer, sample, now, multi)
+                        && registry.plan_session(peer, &sample.archive, root, now)
+                            .is_some_and(|key| key.session == sample.session);
+                    drop(registry);
+                    if !valid { return Reply::ok(0, br#"{"available":false}"#.to_vec()); }
+                    let summary = engine.io_summary();
+                    drop(engine);
+                    return match serde_json::to_vec(&summary) {
+                        Ok(data) if data.len() <= crate::control_wire::MAX_BODY => Reply::ok(0,data),
+                        _ => Reply::error(STATUS_OVERFLOW),
+                    };
+                }
                 let Ok(mut registry)=self.sync.try_lock() else { return Reply::error(STATUS_OVERFLOW); };
                 match registry.engine_exchange(peer,&request.payload,std::time::Instant::now())
                     .and_then(|v| serde_json::to_vec(&v).map_err(std::io::Error::other)) {
@@ -973,6 +995,19 @@ mod ssd_live_tests {
         assert_eq!(dispatcher.execute_from(request(OP_TELEMETRY, snapshot.clone()), other).status, STATUS_INVALID);
         assert_eq!(dispatcher.execute(request(OP_TELEMETRY, snapshot)).status, STATUS_OK);
         assert_eq!(engine.lock().unwrap().io_summary()["span_us"], 1_000_000);
+        let query = || request(OP_ENGINE_SETTINGS, b"GET_IO\0fixture".to_vec());
+        let parse = |r: Reply| {
+            assert_eq!(r.status, STATUS_OK);
+            serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()
+        };
+        let got = parse(dispatcher.execute(query()));
+        let expected = engine.lock().unwrap().io_summary();
+        for field in ["available","session","sample_us","span_us","lan","usb","ssd"] {
+            assert_eq!(got[field], expected[field]);
+        }
+        assert_eq!(parse(dispatcher.execute_from(query(), other))["available"], false);
+        assert_eq!(parse(dispatcher.execute(request(OP_ENGINE_SETTINGS,b"GET_IO\0wrong".to_vec())))["available"], false);
+        assert_eq!(dispatcher.execute(request(OP_ENGINE_SETTINGS,b"GET_IO\0".to_vec())).status, STATUS_INVALID);
         assert_eq!(rx.try_receive().unwrap(), vec![1]);
     }
 
