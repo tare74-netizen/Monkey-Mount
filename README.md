@@ -4,33 +4,29 @@
 <!-- MONKEY_DOWNLOADS_BEGIN -->
 ## Downloads
 
-### Monkey Mount v4.4 RC49.1 Dual FREE All — Latest
+### Monkey Mount 6.0 FREE (05C13) · Monkey Network Server 6.0 (05C13)
 
-[Download PS5 ELF](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc49.1-dual-free-all/Monkey-Mount-v4.4-RC49.1-Dual-Free-All.elf) · [SHA-256](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v4.4-rc49.1-dual-free-all/SHA256SUMS) · [Release page](https://github.com/tare74-netizen/Monkey-Mount/releases/latest)
-
-### Monkey Network Server v1.3.0-dev
-
-[Download all platforms](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip) · [SHA-256](https://github.com/tare74-netizen/Monkey-Mount/releases/download/network-v1.3.0-dev/Monkey-Network-Server-v1.3.0-dev-DESKTOP.zip.sha256)
-
-| Platform | Edition |
+| Platform | Direct download |
 | --- | --- |
-| Windows x64 | Native Desktop |
-| Linux x64 | GTK Desktop |
-| Linux x64 | Headless Server |
-| Linux ARM64 | Headless Server |
+| **PS5** | [**Monkey Mount 6.0 FREE ELF**](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/Monkey-Mount-6.0-FREE-05C13.elf) |
+| **Windows x64 Desktop** | [**Setup.exe**](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/Monkey-Network-Server-6.0-05C13-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/Monkey-Network-Server-6.0-05C13-Windows-x64-Portable.zip) |
+| **Linux x64 Desktop** | [Desktop installer (.deb)](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/monkey-network-server-desktop_6.0.0%2B05c13_amd64.deb) |
+| **Linux x64 Server** | [Server installer (.deb)](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/monkey-network-server_6.0.0%2B05c13_amd64.deb) |
+| **Linux ARM64 Server** | [Server installer (.deb)](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/monkey-network-server_6.0.0%2B05c13_arm64.deb) |
 
-Extract the ZIP and follow the included English setup instructions for your platform. The package includes source code and checksums. The server is needed for network storage, not USB-only use.
+[Release notes and tuning guide](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v6.0.0-free-05c13) · [Installation and migration](https://github.com/tare74-netizen/Monkey-Mount/blob/v6.0.0-free-05c13/packaging/README.md) · [SHA-256 checksums](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/SHA256SUMS) · [Server source](https://github.com/tare74-netizen/Monkey-Mount/releases/download/v6.0.0-free-05c13/MonkeyNetworkServer-source.tar.gz)
+
+Choose one server edition for network storage. Windows Setup is unsigned. Linux packages target Ubuntu 24.04 or compatible systems with glibc 2.39 or newer. Preserve your settings and learning data before upgrading.
+
+[Previous Mount release](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/v4.4-rc49.1-dual-free-all) · [Previous Network Server 1.3.0-dev](https://github.com/tare74-netizen/Monkey-Mount/releases/tag/network-v1.3.0-dev)
 
 <!-- MONKEY_DOWNLOADS_END -->
-
 
 **Monkey Incorporate**
 
 ## Current release
 
-Monkey Mount v4.4 RC49.1 Dual FREE All — latest development release.
-
-Companion host software: Monkey Network Server v1.3.0-dev.
+05C13 adds adjustable shared I/O windows, decoded cache targets and cache hit reporting to FREE network reads. Start with **Auto** for both settings. Refresh the Home mount after saving. Check the actual allocation and cache hits in **I/O Monitor**. Manual targets range from 24 to 44 MiB. Auto can grow beyond 44 MiB when the game index and I/O buffers leave enough memory.
 
 ## Project overview
 
@@ -61,7 +57,7 @@ data delivery and practical management tools.
 - Settings take effect after refreshing the Home mount or installing to Home.
 - FREE integration across runtime versions 0.5.0–0.5.4.
 
-The release build and initial physical-console operation have been verified. Extended stability and compatibility testing remain open. Historical benchmark results describe their respective tested configurations, not guaranteed performance of this release.
+Physical-console testing of 05C13 remains open. Extended stability and compatibility testing remain open. Historical benchmark results describe their respective tested configurations, not guaranteed performance of this release.
 
 ## Performance testing
 
@@ -169,7 +165,7 @@ See the [complete benchmark 0.5 report](docs/BENCHMARK-05.md) for all 120 summar
 | Version | Status | Source |
 |---|---|---|
 | 1.3.0-dev | Development | [Source code and documentation](network-server/1.3.0-dev/) |
-| 5.0.0-dev | Experimental development | [Source code and documentation](network-server/5.0.0-dev/) |
+| 6.0 (05C13) | Rust | [Source code and documentation](https://github.com/tare74-netizen/Monkey-Mount/tree/v6.0.0-free-05c13/network-server/5.0.0-dev/) |
 
 Both versions include their source code, tests, documentation and license.
-Network 5 is an experimental development version.
+The 6.0 source retains the historical directory name for build compatibility.
