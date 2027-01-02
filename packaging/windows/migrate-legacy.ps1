@@ -170,7 +170,12 @@ try {
         }
         if (!$isReady) { [void]$failed.Set(); throw 'Legacy migration preparation did not complete.' }
         try {
-            $start = Start-Process -FilePath $ps -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $launcher + '" -Action Start') -WindowStyle Hidden -Wait -PassThru
+            # Wait for the launcher alone. Its server child must stay running.
+            $start = Start-Process -FilePath $ps -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $launcher + '" -Action Start') -WindowStyle Hidden -PassThru
+            if (!$start.WaitForExit(100000)) {
+                if (!$start.HasExited) { $start.Kill() }
+                throw 'Server launcher timed out during migration.'
+            }
             if ($start.ExitCode -ne 0 -or !(New-Healthy)) { throw 'New Rust server failed its readiness check.' }
             [void]$passed.Set()
         } catch {

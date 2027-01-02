@@ -97,11 +97,13 @@ jobs:
           $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(),$_.Name }
           $lines | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
       - name: Test silent installation, launch and uninstall
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $setup = (Resolve-Path dist/MonkeyNetworkServer-Windows-x64-Setup.exe).Path
           $app = Join-Path $env:RUNNER_TEMP 'monkey-installer-test'
           $log = Join-Path $env:RUNNER_TEMP 'monkey-installer.log'
+          Write-Host 'Installation'
           $installation = Start-Process $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="" /DIR="' + $app + '" /LOG="' + $log + '"') -Wait -PassThru
           if ($installation.ExitCode -ne 0) { Get-Content $log; throw 'Installer failed' }
           if ((Get-FileHash (Join-Path $app 'MonkeyNetworkServer.exe')).Hash -ne (Get-FileHash payload/MonkeyNetworkServer.exe).Hash) { throw 'Installed binary mismatch' }
@@ -121,6 +123,7 @@ jobs:
               & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Action Stop
               if ($LASTEXITCODE -ne 0) { throw 'Stop failed' }
           }
+          Write-Host 'Tray'
           $tray = Join-Path $app 'tray.ps1'
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tray -SmokeTest
           if ($LASTEXITCODE -ne 0) { throw 'Tray icon initialization failed' }
@@ -154,12 +157,14 @@ jobs:
           $migration = Join-Path $app 'migrate-legacy.ps1'
           try {
               # Force the replacement to fail; the prior task and file must survive.
+              Write-Host 'Rollback test'
               $occupied = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,18774)
               $occupied.Start()
               try {
                   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $migration -Accept
                   if ($LASTEXITCODE -eq 0) { throw 'Migration succeeded despite occupied port' }
               } finally { $occupied.Stop() }
+              Write-Host 'Check rollback and migrate'
               $task = Get-ScheduledTask -TaskName $legacyName -TaskPath '\'
               if (!$task.Settings.Enabled -or !(Test-Path $oldExe)) { throw 'Failed migration did not restore the old task' }
               & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $migration -Accept
@@ -176,6 +181,7 @@ jobs:
           $marker = Join-Path $learning 'installer-preservation-test.txt'
           Set-Content $marker 'preserve'
           $uninstaller = Join-Path $app 'unins000.exe'
+          Write-Host 'Uninstall'
           $removal = Start-Process $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($removal.ExitCode -ne 0) { throw 'Uninstall failed' }
           if (!(Test-Path $marker) -or !(Test-Path (Join-Path $data 'monkey-server.json'))) { throw 'Uninstaller removed persistent state' }
