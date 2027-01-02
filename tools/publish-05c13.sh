@@ -3,8 +3,8 @@ set -Eeuo pipefail
 trap 'echo "05C13 STOP at line $LINENO" >&2' ERR
 repo=tare74-netizen/Monkey-Mount
 tag=v6.0.0-free-05c13
-build=b5b53c1ac9757d124b13880dc934282d9d2a3fb4
-run=53278425354
+build=c0d5a23fd65e815488063c45eb83f6f10524cbaf
+run=53296420563
 cd "$(git rev-parse --show-toplevel)"
 docs=$(git rev-parse HEAD)
 test "$(git rev-parse HEAD^)" = "$build"
@@ -12,7 +12,11 @@ git diff --exit-code "$build" HEAD -- monkey-mount network-server packaging .git
 test -z "$(git status --porcelain --untracked-files=no)"
 gh auth status --hostname github.com
 api="repos/$repo"
-test "$(gh api "$api/actions/runs/$run" --jq '.head_sha + ":" + .conclusion')" = "$build:success"
+test "$(gh api "$api/actions/runs/$run" --jq .head_sha)" = "$build"
+if [[ "$(gh api "$api/actions/runs/$run" --jq .status)" != completed ]]; then
+  gh run watch "$run" -R "$repo" --exit-status
+fi
+test "$(gh api "$api/actions/runs/$run" --jq .conclusion)" = success
 work=$(mktemp -d "$HOME/monkey-6-publish-XXXXXXXX")
 echo "Stage $work"
 mkdir "$work/out"
