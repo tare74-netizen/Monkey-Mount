@@ -3,8 +3,8 @@ set -Eeuo pipefail
 trap 'echo "05C13 STOP at line $LINENO" >&2' ERR
 repo=tare74-netizen/Monkey-Mount
 tag=v6.0.0-free-05c13
-build=c0d5a23fd65e815488063c45eb83f6f10524cbaf
-run=53296420563
+build=8b1563041928cf7adfd80f7c7225b32b495456c7
+run=53297155653
 cd "$(git rev-parse --show-toplevel)"
 docs=$(git rev-parse HEAD)
 test "$(git rev-parse HEAD^)" = "$build"
@@ -17,6 +17,8 @@ if [[ "$(gh api "$api/actions/runs/$run" --jq .status)" != completed ]]; then
   gh run watch "$run" -R "$repo" --exit-status
 fi
 test "$(gh api "$api/actions/runs/$run" --jq .conclusion)" = success
+case "${1:---stage}" in
+--stage)
 work=$(mktemp -d "$HOME/monkey-6-publish-XXXXXXXX")
 echo "Stage $work"
 mkdir "$work/out"
@@ -43,6 +45,24 @@ test "$(cat "$dir/revision")" = "$build"
 install -m 644 "$dir/monkey mount v6.0-free-05C13.elf" "$out/$elf"
 grep -aFq '6.0-free-05C13' "$out/$elf"
 (cd "$out" && sha256sum *.elf *.deb *.exe *.zip *.tar.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+dest=$(mktemp -d /mnt/e/KABOOM/Monkey-6.0-05C13-IO-XXXXXXXX)
+cp "$out"/* "$dest/"
+(cd "$dest" && sha256sum --strict -c SHA256SUMS)
+echo "$docs" > "$work/docs"
+printf '%s\n' "$work" > "$(git rev-parse --git-path 05c13-stage)"
+echo "TEST FILES: $dest"
+echo "=== 05C13 IO STAGE PASS (not published) ==="
+exit 0
+;;
+--publish)
+work=$(cat "$(git rev-parse --git-path 05c13-stage)")
+test "$(cat "$work/docs")" = "$docs"
+out="$work/out"
+(cd "$out" && sha256sum --strict -c SHA256SUMS)
+test "$(find "$out" -mindepth 1 -maxdepth 1 | wc -l)" = 8
+;;
+*) exit 2 ;;
+esac
 notes=docs/05C13.md
 test "$(gh api "$api/contents/README.md?ref=main" --jq .sha)" = bb4cd274903e43c39300244826b10052bfb25bc6
 if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
